@@ -1,0 +1,184 @@
+namespace desk
+
+bundle Work = { Transfer, Extraction, HTML, AES }
+
+const LANES: u64 = 4
+
+struct Batch {
+    items: Vec<Item>
+    errors: Vec<str>
+}
+
+struct Fetch { id: u64, source: Source, stage: Stage }
+
+enum RequestWork {
+    Inspect { text: str }
+    Expand { id: u64, decoder: Decoder, archive: Archive, password: str }
+}
+
+enum Update {
+    Speed { id: u64, bytes: u64, size: u64 }
+    Ready { id: u64, receipt: Receipt }
+    Problem { id: u64, issue: Fault }
+    Listed { batch: Batch }
+    Checking { at: u64, of: u64 }
+    Ask { prompt: Challenge }
+    Expanded { id: u64, path: str }
+    Locked { id: u64, issue: Fault }
+}
+
+// Workers never borrow the queue, database, Keychain or AppKit. One owner
+// applies results by stable job ID. No native handle crosses a channel.
+linear struct Bus {
+    jobs: std.sync.Channel<Fetch>
+    tools: std.sync.Channel<RequestWork>
+    updates: std.sync.Channel<Update>
+    answers: std.sync.Channel<Option<str>>
+    cancel: std.sync.Mutex<Set<u64>>
+}
+
+fn Bus.new() -> Bus {
+    Bus { jobs: std.sync.Channel.unbounded<Fetch>(),
+        tools: std.sync.Channel.unbounded<RequestWork>(),
+        updates: std.sync.Channel.unbounded<Update>(),
+        answers: std.sync.Channel.unbounded<Option<str>>(),
+        cancel: std.sync.Mutex.new<Set<u64>>(Set.new()) }
+}
+
+fn Bus.free(move bus: Bus) {
+    let Bus { jobs, tools, updates, answers, cancel } = move bus
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move tools)
+    std.sync.Channel.release(move updates)
+    std.sync.Channel.release(move answers)
+    let _ = std.sync.Mutex.into_inner(move cancel)
+}
+
+fn Bus.stopped(bus: Bus, id: u64) -> bool {
+    stopped(bus.cancel, id)
+}
+
+fn stopped(cancel: std.sync.Mutex<Set<u64>>, id: u64) -> bool {
+    cancel.with({ mut ids => ids.contains(id) || ids.contains(std.u64.MAX) })
+}
+
+fn Bus.interrupt(bus: Bus, id: u64) {
+    let _ = bus.cancel.with({ mut ids => ids.insert(id) })
+}
+
+fn Bus.clear(bus: Bus, id: u64) {
+    let _ = bus.cancel.with({ mut ids => ids.remove(id) })
+}
+
+fn tell(updates: std.sync.Channel<Update>, move update: Update) {
+    let _ = updates.send(move update)
+}
+
+fn transfer(jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, AES } {
+    loop {
+        let job = jobs.recv() ?? return
+        if stopped(cancel, std.u64.MAX) { return }
+        let id = job.id
+        try {
+            let receipt = if job.source.id.is_empty() {
+                direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
+            } else {
+                mega(MEGA_API, job.source, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
+            }
+            tell(updates, .Ready { id, receipt })
+        } catch { Fault { message, retry, wait, quota, .. } => {
+            tell(updates, .Problem { id, issue: Fault { message: message.clone(), retry, wait, quota } })
+        } }
+    }
+}
+
+fn Batch.push(mut b: Batch, item: Item, mut seen: Set<str>) fails { Fault } {
+    if b.items.len() >= MAX_ROWS { fail fault("Selection is larger than 20,000 files") }
+    let key = if item.source.id.is_empty() { item.source.url.clone() } else { item.source.id.clone() }
+    if seen.insert(move key) { b.items.push(item.clone()) }
+}
+
+fn Batch.inspect(mut batch: Batch, link: str, cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } fails { Fault } {
+    let .Some(addr) = moro.address(link) else { fail fault("Invalid web address") }
+    if addr.provider == .Mega {
+        let .Some(share) = moro.share(addr.path) else { fail bad_key() }
+        let listing = list_mega(MEGA_API, share, { => stopped(cancel, 0) })?
+        if listing.len() > MAX_ROWS - batch.items.len() { fail fault("Selection is larger than 20,000 files") }
+        for item in listing { batch.push(item, mut seen)? }
+    } else if addr.provider == .Direct {
+        batch.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
+    }
+}
+
+fn preview(text: str, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) -> Batch needs { Work } {
+    let batch = Batch { items: Vec.new(), errors: Vec.new() }
+    let seen: Set<str> = Set.new()
+    let encoded = moro.decoded_text(text)
+    let links = moro.links("$text\n$encoded")
+    if links.len() >= MAX_ROWS {
+        batch.errors.push("Paste fewer than 20,000 links at a time")
+        return batch
+    }
+    for i in 0..links.len() {
+        if stopped(cancel, 0) { break }
+        let link = links[i]
+        let .Some(addr) = moro.address(link) else { batch.errors.push("Invalid web address"); continue }
+        if addr.provider != .Direct || i % 200 == 0 { tell(updates, .Checking { at: i + 1, of: links.len() }) }
+        try {
+            if addr.provider == .Snahp {
+                if addr.host != "lnk.snahp.eu" && addr.host != "links.snahp.it" {
+                    fail fault("Use the original Snahp domain")
+                }
+                let results = snahp("https://${addr.host}${addr.path}", { => stopped(cancel, 0) }, { prompt =>
+                    tell(updates, .Ask { prompt: prompt.clone() })
+                    answers.recv() ?? .None
+                })?
+                for next in results {
+                    if stopped(cancel, 0) { break }
+                    batch.inspect(next, cancel, mut seen) catch {
+                        Fault { message, .. } => batch.errors.push(message.clone())
+                    }
+                }
+            } else { batch.inspect(link, cancel, mut seen)? }
+        } catch { Fault { message, .. } => batch.errors.push(message.clone()) }
+        if batch.items.len() >= MAX_ROWS { break }
+    }
+    if links.is_empty() { batch.errors.push("Paste one or more HTTP, MEGA or Snahp links") }
+    batch
+}
+
+fn helper(tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
+    loop {
+        let task = tools.recv() ?? return
+        if stopped(cancel, std.u64.MAX) { return }
+        match task {
+            .Inspect { text } => tell(updates, .Listed { batch: preview(text, updates, answers, cancel) })
+            .Expand { id, decoder, archive, password } => {
+                try {
+                    let path = extract(decoder, archive, password, { => stopped(cancel, id) })?
+                    tell(updates, .Expanded { id, path })
+                } catch { Fault { message, password: locked, .. } => {
+                    tell(updates, .Locked { id, issue: Fault { message: message.clone(), password: locked } })
+                } }
+            }
+        }
+    }
+}
+
+fn supervise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, quit: bool,
+        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
+    scope {
+        let helpers = fork { helper(tools, updates, answers, cancel) }
+        let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..LANES { lanes.push_linear(fork { transfer(jobs, updates, cancel) }) }
+        let outcome = try exercise(mut s, bus, db, mut vault, base, quit)
+        let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
+        jobs.close()
+        tools.close()
+        answers.close()
+        helpers.join_ok()
+        Vec.drain_with(move lanes) { move lane => lane.join_ok() }
+        if outcome is .Err(reason) { fail reason.clone() }
+    }
+}

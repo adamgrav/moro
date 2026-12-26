@@ -1,0 +1,47 @@
+namespace desk
+
+fn family(job: Job, other: Job) -> bool {
+    if job.folder != other.folder || job.group != other.group { return false }
+    let .Some(a) = moro.volume(job.name) else { return false }
+    let .Some(b) = moro.volume(other.name) else { return false }
+    a.group == b.group
+}
+
+fn Queue.archive(q: Queue, i: u64) -> Archive fails { Fault } {
+    let entry = q.jobs[i]
+    let parts: Vec<Part> = Vec.new()
+    for job in q.jobs {
+        if !family(entry, job) { continue }
+        if job.phase != .Done { fail fault("Waiting for all archive parts") }
+        parts.push(Part { original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
+    }
+    let dir = std.path.parent(entry.target) ?? fail fault("Missing archive location")
+    let archive = Archive { dir, parts }
+    let _ = part_order(archive)?
+    archive
+}
+
+fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
+    if s.unpacking != 0 { s.notice = "Another archive is being extracted"; return false }
+    let id = s.q.jobs[i].id
+    let archive = s.q.archive(i) catch { Fault { message, .. } => {
+        s.q.jobs[i].issue = message.clone()
+        s.changed = true
+        return false
+    } }
+    s.unpacking = id
+    s.changed = true
+    let _ = bus.tools.send(.Expand { id, archive, decoder: s.decoder.clone(), password: password.clone() })
+    true
+}
+
+fn Session.record_archive(mut s: Session, db: Store, id: u64, path: str, message: str) needs { SQL } fails { Fault } {
+    let .Some(index) = s.q.find(id) else { return }
+    let entry = s.q.jobs[index].clone()
+    for i in 0..s.q.jobs.len() {
+        if s.q.jobs[i].phase != .Done || !family(entry, s.q.jobs[i]) { continue }
+        s.q.jobs[i].issue = message.clone()
+        if !path.is_empty() { s.q.jobs[i].extracted = path.clone() }
+        db.save(s.q.jobs[i])?
+    }
+}

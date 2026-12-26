@@ -1,0 +1,62 @@
+namespace desk
+
+fn check_session(folder: str, origin: str, bin: str, quit: bool) needs { Library, Work, std.tasks.Tasks } fails { Fault } {
+    let db = Store.open("$folder/store")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(folder)?
+    let profile = io(try std.sys.Fs.resolve("resources/extract.sb"))?
+    let s = Session.new(move q, Decoder { bin: io(try std.sys.Fs.resolve(bin))?, profile })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    supervise(mut s, bus, db, mut vault, origin, quit, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    let fresh = db.load(folder)?
+    fresh.recover(db)?
+    if quit { assert fresh.jobs[0].phase == .Queued }
+    else { assert fresh.jobs[0].phase == .Done && fresh.jobs[2].phase == .Done }
+}
+
+fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, quit: bool) needs { Library } fails { Fault } {
+    let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin"
+    s.inspect(bus, input)
+    let start = std.sys.Clock.now()
+    let paused = false
+    let resumed = false
+    loop {
+        if std.sys.Clock.now() - start > 10000000000 { fail fault("Workers stalled") }
+        s.tick(bus, db, mut vault)?
+        if s.result is .Some(batch) {
+            assert batch.errors.is_empty() && batch.items.len() == 4
+            assert s.q.add(db, mut vault, batch.items)? == 4
+            s.schedule = true
+            s.result = .None
+        }
+        if s.q.jobs.len() > 0 {
+            let busy: u64 = 0
+            for j in s.q.jobs { if j.phase == .Busy { busy += 1 } }
+            assert busy <= 2
+            if !paused && s.q.jobs[0].phase == .Busy && s.q.jobs[0].bytes > 0 {
+                if quit { return }
+                s.pause(bus, db, 0)?
+                paused = true
+            }
+            if paused && !resumed && s.q.jobs[0].phase == .Paused {
+                s.resume(db, 0, true)?
+                resumed = true
+            }
+            if s.q.jobs[0].phase == .Done && !s.q.jobs[2].extracted.is_empty() && s.q.jobs[3].phase == .Failed {
+                assert resumed && busy == 0
+                assert s.q.jobs[1].phase == .Done
+                s.forget(bus, db, 3)?
+                return
+            }
+            for i in 0..3 {
+                if s.q.jobs[i].phase == .Failed || (i == 2 && !s.q.jobs[i].issue.is_empty()) {
+                    fail fault(s.q.jobs[i].issue)
+                }
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}

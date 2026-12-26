@@ -1,0 +1,203 @@
+namespace desk
+
+@derive(Copy)
+struct Meter {
+    since: u64
+    last: u64
+    rate: u64 = 0
+}
+
+struct Session {
+    q: Queue
+    decoder: Decoder
+    rates: Map<u64, Meter>
+    remove: Set<u64>
+    pending: Vec<u64>
+    unpacking: u64 = 0
+    locked: u64 = 0
+    checking: str = ""
+    result: Option<Batch> = .None
+    prompt: Option<Challenge> = .None
+    notice: str = ""
+    schedule: bool = true
+    changed: bool = true
+    wake: u64 = 0
+}
+
+fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
+    Session { q, decoder, rates: Map.new(), remove: Set.new(), pending: Vec.new() }
+}
+
+fn Session.inspect(mut s: Session, bus: Bus, text: str) {
+    if !s.checking.is_empty() { return }
+    if text.len() > 4194304 { s.notice = "Paste up to 4 MB of text at once"; return }
+    s.checking = "Checking links…"
+    s.changed = true
+    let _ = bus.tools.send(.Inspect { text: text.clone() })
+}
+
+fn Session.scan_done(mut s: Session, bus: Bus, move batch: Batch) {
+    s.checking = ""
+    if bus.stopped(0) { bus.clear(0); return }
+    if batch.items.is_empty() {
+        s.notice = if batch.errors.is_empty() { "No files found" } else { batch.errors[0].clone() }
+    } else { s.result = .Some(move batch) }
+}
+
+fn Session.rate(s: Session, id: u64) -> u64 {
+    if s.rates.lookup(id) is .Some(m) { return m.rate }
+    0
+}
+
+fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let id = s.q.jobs[i].id
+    let m = s.rates.lookup(id) ?? Meter { since: now, last: bytes }
+    if now > m.since + 100000000 && bytes >= m.last {
+        let span = (now - m.since) / 1000
+        let sample = (bytes - m.last) * 1000000 / span
+        m.rate = if m.rate == 0 { sample } else { (m.rate * 3 + sample) / 4 }
+        m.since = now
+        m.last = bytes
+    }
+    s.rates.insert(id, move m)
+    s.q.jobs[i].bytes = bytes
+    s.q.jobs[i].size = size
+}
+
+fn Session.pause(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL } fails { Fault } {
+    if s.q.jobs[i].phase == .Done || s.q.jobs[i].phase == .Failed { return }
+    let job = s.q.jobs[i].clone()
+    job.phase = .Paused
+    job.after = 0
+    job.issue = ""
+    db.save(job)?
+    if s.q.jobs[i].phase == .Busy {
+        // Keep its slot reserved until the matching worker acknowledges.
+        bus.interrupt(job.id)
+    } else { s.q.jobs[i] = move job }
+    s.changed = true
+}
+
+fn Session.resume(mut s: Session, db: Store, i: u64, promote: bool) needs { SQL } fails { Fault } {
+    let job = s.q.jobs[i].clone()
+    if job.phase == .Done || job.phase == .Busy { return }
+    job.phase = .Queued
+    if promote { job.priority = 1 }
+    job.failures = 0
+    job.after = 0
+    job.issue = ""
+    db.save(job)?
+    s.q.jobs[i] = move job
+    s.schedule = true
+    s.changed = true
+}
+
+fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.sys.Fs } fails { Fault } {
+    let id = s.q.jobs[i].id
+    if s.q.jobs[i].phase == .Busy {
+        s.pause(bus, db, i)?
+        let _ = s.remove.insert(id)
+        return
+    }
+    if s.unpacking == id { bus.interrupt(id) }
+    db.write(id, "")?
+    let old = s.q.jobs.remove(i) ?? return
+    if old.phase != .Done { old.stage.discard() }
+    s.changed = true
+}
+
+fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u64> needs { Library } fails { Fault } {
+    let _ = s.rates.remove(id)
+    s.schedule = true
+    let .Some(i) = s.q.find(id) else { bus.clear(id); return .None }
+    if !bus.stopped(id) { return .Some(i) }
+    bus.clear(id)
+    s.q.jobs[i].phase = .Paused
+    if s.remove.remove(id) {
+        s.forget(bus, db, i)?
+    } else {
+        s.pause(bus, db, i)?
+    }
+    .None
+}
+
+fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    let now = seconds()
+    if !s.schedule && (s.wake == 0 || s.wake > now) { return }
+    s.schedule = false
+    s.wake = 0
+    for _ in 0..LANES {
+        let .Some(i) = s.q.choose(now) else { break }
+        s.changed = true
+        let source = s.q.jobs[i].prepare(db, mut vault) catch { Fault { message, .. } => {
+            s.q.failed(db, i, fault(message))?
+            s.schedule = true
+            continue
+        } }
+        let job = s.q.jobs[i]
+        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone() })
+    }
+    for job in s.q.jobs {
+        if job.phase != .Queued && job.phase != .Waiting { continue }
+        let when = if job.host == "mega.nz" { std.num.max(job.after, s.q.prefs.mega_after) } else { job.after }
+        if when > now && (s.wake == 0 || when < s.wake) { s.wake = when }
+    }
+}
+
+fn Session.apply(mut s: Session, bus: Bus, db: Store, move event: Update) needs { Library } fails { Fault } {
+    s.changed = true
+    match move event {
+        .Speed { id, bytes, size } => {
+            if s.q.find(id) is .Some(i) { s.progress(i, bytes, size) }
+        }
+        .Ready { id, receipt } => {
+            let .Some(i) = s.acknowledge(bus, db, id)? else { return }
+            s.q.jobs[i].publish(db, receipt) catch { Fault { message, .. } => {
+                if s.q.jobs[i].phase == .Done { fail fault(message) }
+                s.q.failed(db, i, fault(message))?
+                return
+            } }
+            if s.q.prefs.automatic && moro.volume(s.q.jobs[i].name).is_some() { s.pending.push(id) }
+        }
+        .Problem { id, issue } => {
+            if s.acknowledge(bus, db, id)? is .Some(i) { s.q.failed(db, i, issue)? }
+        }
+        .Listed { batch } => s.scan_done(bus, move batch)
+        .Checking { at, of } => { s.checking = "Checking link $at of $of…" }
+        .Ask { prompt } => {
+            if bus.stopped(0) { let _ = bus.answers.send(.None) }
+            else { s.prompt = .Some(move prompt) }
+        }
+        .Expanded { id, path } => {
+            s.unpacking = 0
+            bus.clear(id)
+            s.record_archive(db, id, path, "")?
+        }
+        .Locked { id, issue } => {
+            s.unpacking = 0
+            if !bus.stopped(id) && issue.password { s.locked = id }
+            bus.clear(id)
+            s.record_archive(db, id, "", issue.message)?
+        }
+    }
+}
+
+fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    loop {
+        let next = bus.updates.try_recv()
+        match move next {
+            .Ok(event) => s.apply(bus, db, move event)?
+            .Err(_) => break
+        }
+    }
+    s.dispatch(bus, db, mut vault)?
+    if s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
+        while !s.pending.is_empty() {
+            let id = s.pending.pop() ?? break
+            let .Some(i) = s.q.find(id) else { continue }
+            if !s.q.jobs[i].extracted.is_empty() { continue }
+            if s.unpack(bus, i, "") { break }
+        }
+    }
+}
