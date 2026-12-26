@@ -1,0 +1,49 @@
+namespace moro
+
+pub struct Address {
+    pub host: str
+    pub path: str
+    pub provider: Provider
+    pub origin: str
+}
+
+/// Route only unambiguous authorities. libcurl validates the wire URL too.
+pub fn address(url: str) -> Option<Address> from {} {
+    let n = url.len()
+    let prefix = scheme_len_at(url, 0)
+    if prefix == 0 || !valid_authority(url, 0, prefix, n) { return .None }
+    let end = prefix
+    while end < n {
+        let c = url.byte(end)
+        if c == '/' || c == '?' || c == '#' { break }
+        if c <= ' ' || c == 127 || c == '%' || c == '\\' { return .None }
+        end += 1
+    }
+    let auth = url[prefix..end]
+    let separator = if auth.starts_with("[") {
+        std.text.find_byte_in(auth, 0, auth.len(), ']') + 1
+    } else { std.text.find_byte_in(auth, 0, auth.len(), ':') }
+    if separator < auth.len() {
+        let port = auth[separator + 1..]
+        for c in port.chars() { if c < '0' || c > '9' { return .None } }
+        let number = std.num.parse_u64(port) ?? 0
+        if number == 0 || number > 65535 { return .None }
+    }
+    let host = std.text.ascii_lower_str(auth[0..separator].clone())
+    let suffix = url[end..].clone()
+    let path = if suffix.starts_with("/") { suffix.clone() } else { "/$suffix" }
+    .Some(Address { host: host.clone(), path, provider: provider(host), origin: url[..end].clone() })
+}
+
+pub fn Address.name(a: Address) -> str {
+    let clean = a.path[..std.text.find_byte_in(a.path, 0, a.path.len(), '?')]
+    let route = clean[..std.text.find_byte_in(clean, 0, clean.len(), '#')]
+    let start = (std.text.rfind(route, "/") ?? 0) + 1
+    if start >= route.len() { return a.host.clone() }
+    let item = route[start..].clone()
+    save_name(unescape_path(item) ?? item.clone(), 0)
+}
+
+pub fn Address.secure(a: Address) -> bool {
+    std.text.ascii_lower_str(a.origin).starts_with("https://")
+}

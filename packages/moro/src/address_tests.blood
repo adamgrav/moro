@@ -1,0 +1,24 @@
+namespace moro.tests
+
+test "a filename from the path excludes the query and key" {
+    let a = moro.address("https://ExAmple.Org:443/a/hello%20world.bin?x=/abc#foo")
+    assert a.is_some()
+    if a is .Some(url) {
+        assert url.name() == "hello world.bin"
+        assert url.host == "example.org"
+        assert url.secure()
+    }
+    for bad in ["https://", "https://a@b", "http://host:inf", "https://%61.com", "https://host:123456"] {
+        assert moro.address(bad).is_none()
+    }
+}
+
+test "route only exact hosts" {
+    if moro.address("https://mega.nz.evil.test/folder/key#secret") is .Some(a) {
+        assert a.provider == .Direct
+    } else { assert false }
+    if moro.address("https://[::1]:8080/hello") is .Some(a) {
+        assert a.host == "[::1]"
+        assert a.name() == "hello"
+    } else { assert false }
+}
