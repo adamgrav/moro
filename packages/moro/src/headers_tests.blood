@@ -1,0 +1,51 @@
+namespace moro.tests
+
+test "resume_range accepts matching open-ended slice" {
+    assert moro.resume_range("bytes 100-199/200", 100, .Some(100)) == .Some(200)
+    assert moro.resume_range("bytes 100-199/200", 100, .None) == .Some(200)
+    assert moro.resume_range("  BYTES 0-0/1 \t", 0, .Some(1)) == .Some(1)
+}
+
+test "resume_range rejects mismatches and malformed values" {
+    assert moro.resume_range("bytes 100-199/200", 99, .None) == .None
+    assert moro.resume_range("bytes 100-199/200", 100, .Some(99)) == .None
+    assert moro.resume_range("bytes 0-9/10", 0, .Some(11)) == .None
+    assert moro.resume_range("bytes 0-9/*", 0, .None) == .None
+    assert moro.resume_range("bytes 0-8/10", 0, .None) == .None
+    assert moro.resume_range("bytes 0-0/0", 0, .None) == .None
+    assert moro.resume_range("bytes 5-4/5", 5, .None) == .None
+    assert moro.resume_range("bytes 0-9/10 extra", 0, .None) == .None
+    assert moro.resume_range("bytes 0-9/10", 0, .Some(10)) == .Some(10)
+}
+
+test "resume_range checks grammar, unit, and overflow" {
+    assert moro.resume_range("bytes=0-9/10", 0, .None) == .None
+    assert moro.resume_range("bytes0-9/10", 0, .None) == .None
+    assert moro.resume_range("items 0-9/10", 0, .None) == .None
+    assert moro.resume_range("bytes +0-9/10", 0, .None) == .None
+    assert moro.resume_range("bytes 0 -9/10", 0, .None) == .None
+    assert moro.resume_range("bytes 0-9/18446744073709551616", 0, .None) == .None
+    assert moro.resume_range("bytes 0-18446744073709551614/18446744073709551615", 0, .None) == .Some(18446744073709551615)
+    assert moro.resume_range("bytes 0-18446744073709551615/18446744073709551615", 0, .None) == .None
+}
+
+test "strong_tag accepts trimmed strong quotes" {
+    assert moro.strong_tag("\"abc\"") == "\"abc\""
+    assert moro.strong_tag("  \"abc\"  ") == "\"abc\""
+    assert moro.strong_tag("\"\"") == "\"\""
+    assert moro.strong_tag("\"a\\b\"") == "\"a\\b\""
+}
+
+test "strong_tag rejects weak, malformed, whitespace, controls, and quotes" {
+    assert moro.strong_tag("W/\"abc\"") == ""
+    assert moro.strong_tag("w/\"abc\"") == ""
+    assert moro.strong_tag("abc") == ""
+    assert moro.strong_tag("\"abc") == ""
+    assert moro.strong_tag("\"a b\"") == ""
+    assert moro.strong_tag("\"a\tb\"") == ""
+    assert moro.strong_tag("\"a\nb\"") == ""
+    assert moro.strong_tag("\"a\x00b\"") == ""
+    assert moro.strong_tag("\"a\x7fb\"") == ""
+    assert moro.strong_tag("\"a\"b\"") == ""
+    assert moro.strong_tag("\"a\\\"b\"") == ""
+}

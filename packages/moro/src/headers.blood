@@ -1,0 +1,68 @@
+namespace moro
+
+priv fn headers_number(s: str, start: u64) -> Option<(u64, u64)> {
+    let i = start
+    let n: u64 = 0
+    let any = false
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { break }
+        let d = (b - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 { return .None }
+        n = n * 10 + d
+        any = true
+        i += 1
+    }
+    if !any { return .None }
+    .Some((n, i))
+}
+
+priv fn headers_is_bytes_unit(s: str) -> bool {
+    if s.len() < 5 { return false }
+    for k in 0..5 {
+        if std.text.ascii_lower(s.byte(k)) != "bytes".byte(k) { return false }
+    }
+    true
+}
+
+/// Validate a Content-Range response for an open-ended request starting at `offset`.
+pub fn resume_range(value: str, offset: u64, length: Option<u64>) -> Option<u64> {
+    let s = value.trim()
+    if s.len() < 7 || !headers_is_bytes_unit(s) { return .None }
+    if s.byte(5) != ' ' && s.byte(5) != '\t' { return .None }
+    let i = 5
+    while i < s.len() && (s.byte(i) == ' ' || s.byte(i) == '\t') { i += 1 }
+    let first = headers_number(s, i)
+    let .Some(start_part) = first else { return .None }
+    let start = start_part.0
+    let dash = start_part.1
+    if dash >= s.len() || s.byte(dash) != '-' { return .None }
+    let second = headers_number(s, dash + 1)
+    let .Some(end_part) = second else { return .None }
+    let end = end_part.0
+    let slash = end_part.1
+    if slash >= s.len() || s.byte(slash) != '/' { return .None }
+    let third = headers_number(s, slash + 1)
+    let .Some(total_part) = third else { return .None }
+    let total = total_part.0
+    if total_part.1 != s.len() { return .None }
+    if start != offset || total == 0 { return .None }
+    if end != total - 1 || start > end { return .None }
+    if length is .Some(want) {
+        if want != total - start { return .None }
+    }
+    .Some(total)
+}
+
+/// Return a trimmed strong quoted ETag, or "" when it is weak or malformed.
+pub fn strong_tag(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() < 2 || s.byte(0) != '"' || s.byte(s.len() - 1) != '"' {
+        return ""
+    }
+    for i in 1..s.len() - 1 {
+        let b = s.byte(i)
+        if b <= ' ' || b == 127 || b == '"' { return "" }
+    }
+    s
+}
