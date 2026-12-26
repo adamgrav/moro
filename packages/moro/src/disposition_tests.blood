@@ -1,0 +1,49 @@
+namespace moro.tests
+
+test "plain and quoted content-disposition filenames" {
+    assert(moro.disposition("attachment; filename=report.pdf") == "report.pdf")
+    assert(moro.disposition("INLINE; FILENAME=\"a;b.txt\"") == "a;b.txt")
+    assert(moro.disposition(r#"attachment; filename="a\"b.txt""#) == "a\"b.txt")
+    assert(moro.disposition(r#"attachment; filename="a\\b\\c.txt""#) == "c.txt")
+    assert(moro.disposition("attachment") == "")
+    assert(moro.disposition("attachment; size=4") == "")
+}
+
+test "rfc5987 extended filename wins and keeps plus" {
+    assert(moro.disposition("attachment; filename=\"old.txt\"; filename*=UTF-8''caf%C3%A9+1.txt") == "café+1.txt")
+    assert(moro.disposition("attachment; filename*=utf-8'en'%2Ftmp%2Fnew.txt") == "new.txt")
+    assert(moro.disposition("attachment; filename*=UTF-8''a+b.txt") == "a+b.txt")
+}
+
+test "invalid extended filename falls back" {
+    assert(moro.disposition("attachment; filename=\"keep.txt\"; filename*=UTF-8''bad%ZZ") == "keep.txt")
+    assert(moro.disposition("attachment; filename=\"keep.txt\"; filename*=UTF-8''bad%") == "keep.txt")
+    assert(moro.disposition("attachment; filename=\"keep.txt\"; filename*=UTF-8''%FF") == "keep.txt")
+    assert(moro.disposition("attachment; filename=\"keep.txt\"; filename*=ISO-8859-1''bad") == "keep.txt")
+    assert(moro.disposition("attachment; filename=\"keep.txt\"; filename*=UTF-8''bad%0A") == "")
+}
+
+test "strip path components after decoding" {
+    assert(moro.disposition(r#"attachment; filename="C:\\dir\\file.txt""#) == "file.txt")
+    assert(moro.disposition(r#"attachment; filename=C:\dir\file.txt"#) == "file.txt")
+    assert(moro.disposition("attachment; filename=../../etc/passwd") == "passwd")
+    assert(moro.disposition("attachment; filename*=UTF-8''..%2Fdir%5Cname.txt") == "name.txt")
+}
+
+test "reject controls and empty names" {
+    assert(moro.disposition("attachment; filename=\"a\rb.txt\"") == "")
+    assert(moro.disposition("attachment; filename=\"a\nb.txt\"") == "")
+    assert(moro.disposition("attachment; filename=\"a\0b.txt\"") == "")
+    assert(moro.disposition("attachment; filename*=UTF-8''bad%00name") == "")
+    assert(moro.disposition("attachment; filename=\"\"") == "")
+}
+
+test "percent decoding utf8 and rejects malformed escapes" {
+    assert(moro.unescape_path("a+b%20c.txt") == .Some("a+b c.txt"))
+    assert(moro.unescape_path("%C3%A9.txt") == .Some("é.txt"))
+    assert(moro.unescape_path("bad%") == .None)
+    assert(moro.unescape_path("bad%2") == .None)
+    assert(moro.unescape_path("bad%GG") == .None)
+    assert(moro.unescape_path("%FF") == .None)
+    assert(moro.unescape_path("%C3") == .None)
+}

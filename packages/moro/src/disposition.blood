@@ -1,0 +1,114 @@
+/// Suggested filename and percent decoding for HTTP downloads.
+namespace moro
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+priv fn text_of(out: Vec<u8>) -> Option<str> {
+    try { .Some(std.text.from_utf8(out)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// Percent-decode a UTF-8 path fragment. A plus stays a plus.
+pub fn unescape_path(raw: str) -> Option<str> {
+    let out: Vec<u8> = Vec.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '%' {
+            if raw.len() - i < 3 { return .None }
+            let .Some(hi) = hex_digit(raw.byte(i + 1)) else { return .None }
+            let .Some(lo) = hex_digit(raw.byte(i + 2)) else { return .None }
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    text_of(out)
+}
+
+priv fn has_control(s: str) -> bool {
+    s.contains("\r") || s.contains("\n") || s.contains("\0")
+}
+
+priv fn split_params(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let quoted = false
+    let escaped = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' && !escaped { quoted = !quoted }
+        else if b == '\\' && quoted { escaped = !escaped }
+        else if b == ';' && !quoted {
+            out.push(s[start..i].clone())
+            start = i + 1
+        } else { escaped = false }
+        i += 1
+    }
+    out.push(s[start..].clone())
+    out
+}
+
+priv fn unquote(raw: str) -> Option<str> {
+    if raw.len() == 0 || raw.byte(0) != '"' { return .Some(raw.clone()) }
+    let out: Vec<u8> = Vec.with_capacity(raw.len())
+    let i: u64 = 1
+    while i < raw.len() {
+        let b = raw.byte(i)
+        if b == '"' {
+            if i + 1 != raw.len() { return .None }
+            return text_of(out)
+        }
+        if b == '\\' {
+            i += 1
+            if i >= raw.len() { return .None }
+            out.push(raw.byte(i))
+        } else {
+            out.push(b)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn extended_value(raw: str) -> Option<str> {
+    let q1 = std.text.find_byte_in(raw, 0, raw.len(), '\'')
+    if q1 >= raw.len() || !std.text.eq_ignore_ascii_case(raw[..q1], "UTF-8") { return .None }
+    let q2 = std.text.find_byte_in(raw, q1 + 1, raw.len(), '\'')
+    if q2 >= raw.len() { return .None }
+    unescape_path(raw[q2 + 1..])
+}
+
+/// Extract the suggested filename from one Content-Disposition value.
+pub fn disposition(value: str) -> str {
+    if has_control(value) { return "" }
+    let parts = split_params(value.trim())
+    let plain: str = ""
+    let extended: str = ""
+    let has_extended = false
+    for idx in 1..parts.len() {
+        let part = parts[idx].trim()
+        let eq = std.text.find_byte_in(part, 0, part.len(), '=')
+        if eq >= part.len() { continue }
+        let name = part[..eq].trim()
+        let plain_name = std.text.eq_ignore_ascii_case(name, "filename")
+        if !plain_name && !std.text.eq_ignore_ascii_case(name, "filename*") { continue }
+        let .Some(param_value) = unquote(part[eq + 1..].trim()) else { continue }
+        if plain_name { plain = param_value; continue }
+        if extended_value(param_value) is .Some(decoded) { extended = decoded; has_extended = true }
+    }
+    let candidate = if has_extended { extended } else { plain }
+    if has_control(candidate) { return "" }
+    let cut: u64 = 0
+    for i in 0..candidate.len() {
+        let b = candidate.byte(i)
+        if b == '/' || b == '\\' { cut = i + 1 }
+    }
+    candidate[cut..].clone()
+}
