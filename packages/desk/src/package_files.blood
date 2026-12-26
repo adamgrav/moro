@@ -29,6 +29,10 @@ fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
         s.changed = true
         return false
     } }
+    let q = s.q
+    s.pending.retain({ other =>
+        if q.find(other) is .Some(pos) { !family(q.jobs[i], q.jobs[pos]) } else { false }
+    })
     s.unpacking = id
     s.changed = true
     let _ = bus.tools.send(.Expand { id, archive, decoder: s.decoder.clone(), password: password.clone() })

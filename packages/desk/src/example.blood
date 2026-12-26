@@ -46,6 +46,49 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
         let r = rect(ui.root, c"bounds")
         std.sys.Stdio.eprintln("$name ${r.w}×${r.h} at ${(std.sys.Clock.now() - start_time) / 1000000} ms")
     }
+    let t = theme(false)
+    let prefs = settings_sheet(t, s.q.prefs)
+    if !capture(prefs.pane, "$out/settings.png") { return 1 }
+    let ask = paste_sheet(t)
+    if !capture(ask.pane, "$out/paste.png") { return 1 }
+    let challenge = answer_sheet(t, Challenge { password: true, retry: false }, "Work / Originals.rar")
+    if !capture(challenge.pane, "$out/password.png") { return 1 }
+    let batch = Batch { items: Vec.new(), errors: Vec.new() }
+    for i in 0..15 {
+        batch.items.push(Item { source: Source {}, host: "mega.nz", path: if i < 10 { "Field notes / RAW" } else { "Field notes / Grades" },
+            name: "2026-03-26 • IMG_${8060 + i}.dng", size: 125558380 + i * 117023 })
+    }
+    let review = review_sheet(t, batch, s.q.prefs.destination)
+    review.choose(batch, SELECT_NONE, t)
+    review.choose(batch, CHOOSE + 1, t)
+    review.choose(batch, CHOOSE + 2, t)
+    if !capture(review.pane, "$out/review.png") { return 1 }
+    assert review.chosen(batch).len() == 2
+    set(review.input, c"setStringValue:", ns("Grades"))
+    review.render(batch, t)
+    review.choose(batch, SELECT_ALL, t)
+    assert review.chosen(batch).len() == 7
+    let before = std.sys.Clock.now()
+    for i in 0..10000 {
+        s.q.jobs.push(sample(i + 1, "Library ${i + 1}.dng", .Queued, 120000000, 0, "mega.nz"))
+    }
+    let created = std.sys.Clock.now()
+    s.changed = true
+    ui.show(mut s)
+    let laid = std.sys.Clock.now()
+    for i in 0..60 {
+        let local = Mac.pool()
+        ui.list.scroll_to(i.to_f64() * 200.0)
+        ui.show(mut s)
+        act(ui.root, c"displayIfNeeded")
+        Mac.pop(local)
+    }
+    let scrolled = std.sys.Clock.now()
+    std.sys.Stdio.eprintln("10k create ${(created-before)/1000000}ms, layout ${(laid-created)/1000000}ms, 60 scroll updates ${(scrolled-laid)/1000000}ms, ${ui.list.cells.len()} cells")
+    assert ui.list.cells.len() < 15 && ui.list.y > 11000.0
+    set(ui.search, c"setStringValue:", ns("Library 120."))
+    ui.show(mut s)
+    assert ui.list.indices.len() == 1
     act(ui.id, c"close")
     0
 }

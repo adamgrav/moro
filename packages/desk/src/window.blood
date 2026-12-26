@@ -14,6 +14,7 @@ struct Window {
     height: f64 = 0.0
     header_key: str = ""
     footer_key: str = ""
+    sheet: Sheet = Sheet {}
     last_click: u64 = 0
     last_time: u64 = 0
 }
@@ -70,7 +71,7 @@ fn Window.resize(mut ui: Window, t: Theme, w: f64, h: f64) needs { Mac } {
     place(ui.empty, SIDE, TOP, x, h - TOP - FOOT)
     let field_width = std.f64.min(224.0, x - 440.0)
     place(ui.search, w - field_width - 149.0, 23.0, field_width, 29.0)
-    for i in 0..ui.list.cells.len() { ui.list.cells[i].signature = "" }
+    for item in mut ui.list.cells { item.signature = "" }
 }
 
 fn Window.nav(ui: Window, t: Theme, i: u64, y: f64) needs { Mac } {

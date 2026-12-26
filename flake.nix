@@ -44,6 +44,9 @@
               pkgs.lld
             ];
             BLOOD_CC = if pkgs.stdenv.hostPlatform.isDarwin then "/usr/bin/clang" else "clang";
+            MORO_BLOOD_DIR = "${blood}/libexec/blood";
+            MORO_7Z = "${pkgs._7zz-rar}/bin/7zz";
+            MORO_7Z_DOC = "${pkgs._7zz-rar.doc}/share/doc/7zz";
             shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin "unset DEVELOPER_DIR SDKROOT";
           };
         }

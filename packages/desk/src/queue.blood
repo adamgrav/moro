@@ -13,6 +13,11 @@ fn Queue.find(q: Queue, id: u64) -> Option<u64> {
 }
 
 fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 needs { Library } fails { Fault } {
+    let folder = q.prefs.destination.clone()
+    q.add_to(db, mut vault, items, folder)?
+}
+
+fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destination: str) -> u64 needs { Library } fails { Fault } {
     let seen: Set<str> = Set.new()
     let last: u64 = 0
     for job in q.jobs {
@@ -27,7 +32,7 @@ fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 ne
         if q.jobs.len() + fresh.len() >= MAX_ROWS { fail fault("Clear some history before adding more files") }
         let sealed = vault.seal(id, item.source)?
         fresh.push(Job { id, sealed, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
-            size: item.size, group: item.path.clone(), folder: q.prefs.destination.clone() })
+            size: item.size, group: item.path.clone(), folder: destination.clone() })
         id += 1
     }
     let count = fresh.len()

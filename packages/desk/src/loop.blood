@@ -1,0 +1,113 @@
+namespace desk
+
+fn operate(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus,
+        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+    scope {
+        let helpers = fork { helper(tools, updates, answers, cancel) }
+        let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..LANES { lanes.push_linear(fork { transfer(jobs, updates, cancel) }) }
+        let outcome = try events(mut ui, mut s, bus, db, mut vault)
+        let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
+        jobs.close()
+        tools.close()
+        answers.close()
+        helpers.join_ok()
+        Vec.drain_with(move lanes) { move lane => lane.join_ok() }
+        if outcome is .Err(reason) { fail reason.clone() }
+    }
+}
+
+fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac } {
+    let code = get(event, c"keyCode")
+    let flags = get(event, c"modifierFlags")
+    let cmd = flags & 1048576 != 0
+    if cmd && code == 12 { send_action(TERMINATE); return true }
+    if ui.sheet.mode != .Closed {
+        if code == 53 || (cmd && code == 13) { send_action(DISMISS); return true }
+        if (code == 36 || code == 76) && (cmd || ui.sheet.mode != .Paste) {
+            if get(ui.sheet.submit, c"isEnabled") != 0 { send_action(ACCEPT) }
+            return true
+        }
+        return false
+    }
+    let editor = one(get(ui.id, c"firstResponder"), c"isKindOfClass:", Mac.cls(c"NSTextView")) != 0
+    if code == 53 {
+        if editor || !ui.list.query.is_empty() {
+            set(ui.search, c"setStringValue:", ns(""))
+            set(ui.id, c"makeFirstResponder:", 0)
+        } else { ui.list.selected = 0 }
+        return true
+    }
+    if editor { return false }
+    if cmd && code == 9 { send_action(PASTE); return true }
+    if cmd { return false }
+    if code == 125 || code == 126 {
+        ui.list.step(s.q, code == 126)
+        return true
+    }
+    if ui.list.selected != 0 {
+        if code == 49 { send_action(PRIMARY); return true }
+        if code == 51 || code == 117 { send_action(FORGET); return true }
+        if code == 36 { send_action(INFO); return true }
+    }
+    false
+}
+
+fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac } {
+    if ui.sheet.mode != .Closed || get(event, c"window") != ui.id { return false }
+    let point = Mac.point(event, Mac.sel(c"locationInWindow"))
+    let y = ui.height - point.y
+    if point.x < SIDE || y < TOP || y >= ui.height - FOOT { return false }
+    let top = std.f64.max(0.0, y - TOP + ui.list.y)
+    let index = (top / HEIGHT).to_u64()
+    if index >= ui.list.indices.len() { return false }
+    let j = s.q.jobs[ui.list.indices[index]]
+    ui.list.selected = j.id
+    file_menu(s, j, ui.root, point.x, y)
+    true
+}
+
+fn events(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    let app = desktop()
+    let previous: u64 = std.u64.MAX
+    let redraw_until: u64 = 0
+    let previous_second: u64 = 0
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        if get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 { break }
+        s.tick(bus, db, mut vault)?
+        let second = seconds()
+        if second != previous_second && s.wake != 0 { s.changed = true }
+        previous_second = second
+        ui.show(mut s)
+        ui.questions(mut s)
+        let busy = ui.list.counts[1]
+        if busy != previous {
+            set(get(app, c"dockTile"), c"setBadgeLabel:", if busy == 0 { 0 } else { ns("$busy") })
+            previous = busy
+        }
+        act(app, c"updateWindows")
+        let working = busy > 0 || !s.checking.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
+        let delay = if std.sys.Clock.now() < redraw_until { 0.016 }
+            else if working { 0.065 }
+            else if s.wake != 0 { 0.9 }
+            else { 10.0 }
+        let event = poll(delay)
+        if event != 0 {
+            let kind = get(event, c"type")
+            if kind == 22 || kind == 1 || kind == 10 { redraw_until = std.sys.Clock.now() + 180000000 }
+            let consumed = (kind == 10 && ui.keyboard(s, event)) || (kind == 3 && ui.mouse_menu(s, event))
+            if !consumed { set(app, c"sendEvent:", event) }
+        }
+        loop {
+            let tag = pop_action()
+            if tag == 0 { break }
+            if tag == TERMINATE { return }
+            ui.handle(mut s, bus, db, mut vault, tag) catch { Fault { message, .. } => {
+                let _ = alert("Moro", message, "")
+            } }
+        }
+    }
+}

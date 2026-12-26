@@ -30,6 +30,21 @@ fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 need
         if stopped() { fail fault("Stopped") }
         let count = w.next(mut buf)
         if count == -1 { return 0 }
+        if count <= -1000 {
+            let code = -count - 1000
+            let message = match code {
+                3 => "Invalid web address"
+                6 => "Host name couldn't be resolved"
+                7 => "Couldn't connect to the host"
+                18 => "Connection ended early"
+                28 => "Connection timed out"
+                35 => "Couldn't establish a secure connection"
+                47 => "Too many redirects"
+                60 => "Couldn't verify the server certificate"
+                _ => "Connection interrupted (curl $code)"
+            }
+            fail Fault { message, retry: code != 3 && code != 47 && code != 60 }
+        }
         if count < 0 { fail temporary() }
         if count > 0 { return count.to_u64() }
     }

@@ -1,0 +1,128 @@
+namespace desk
+
+const ROW_H: f64 = 47.0
+
+fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
+    let count = batch.items.len()
+    let message = if batch.errors.is_empty() {
+        "Choose what to download. Files already in the list are skipped."
+    } else {
+        "${batch.errors.len()} skipped   ·   ${batch.errors[0]}"
+    }
+    let p = sheet(t, .Review, Point { x: 652.0, y: 545.0 }, "Review Downloads", message, "Download")
+    let search = make(c"NSSearchField")
+    set(search, c"setPlaceholderString:", ns("Filter by file or folder"))
+    place(search, 25.0, 90.0, 344.0, 28.0)
+    add(p.pane, search)
+    p.input = search
+    let _ = native_button(p.pane, frame(402.0, 86.0, 110.0, 33.0), SELECT_ALL, "Select All")
+    let _ = native_button(p.pane, frame(518.0, 86.0, 114.0, 33.0), SELECT_NONE, "Deselect All")
+    p.keep = Vec.filled<bool>(count, true)
+    let (scroll, doc) = scroller(p.pane)
+    p.scroll = scroll
+    p.doc = doc
+    place(scroll, 25.0, 132.0, 602.0, 282.0)
+    let _ = box(p.pane, frame(26.0, 131.0, 600.0, 1.0), t.rule, 0.0)
+    let _ = box(p.pane, frame(26.0, 414.0, 600.0, 1.0), t.rule, 0.0)
+    for _ in 0..8 {
+        p.list.push(view(doc))
+        p.row.push(0)
+    }
+    p.folder(t, path, 652.0, 428.0)
+    p.summary = label(p.pane, frame(26.0, 503.0, 364.0, 24.0), "", 13.0, 0.22, t.ink)
+    p.label = "\n"
+    p.render(batch, t)
+    p.totals(batch)
+    p
+}
+
+fn Sheet.totals(p: Sheet, batch: Batch) needs { Mac } {
+    let n: u64 = 0
+    let bytes: u64 = 0
+    let unknown = false
+    for i in 0..p.keep.len() {
+        if p.keep[i] {
+            n += 1
+            let size = batch.items[i].size
+            bytes += std.num.min(size, std.u64.MAX - bytes)
+            if size == 0 { unknown = true }
+        }
+    }
+    let amount = if bytes == 0 { "" } else if unknown { "   ·   ≥ ${moro.size_text(bytes)}" } else { "   ·   ${moro.size_text(bytes)}" }
+    set(p.summary, c"setStringValue:", ns("$n of ${p.keep.len()} selected$amount"))
+    set(p.submit, c"setEnabled:", if n > 0 { 1 } else { 0 })
+}
+
+fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
+    let query = std.text.lower(label_value(p.input))
+    if query != p.label {
+        p.label = query.clone()
+        p.matches.clear()
+        for i in 0..batch.items.len() {
+            let item = batch.items[i]
+            if query.is_empty() || std.text.lower(item.name).contains(query) || std.text.lower(item.path).contains(query) ||
+                item.host.contains(query) { p.matches.push(i) }
+        }
+        let h = std.f64.max(282.0, p.matches.len().to_f64() * ROW_H)
+        place(p.doc, 0.0, 0.0, 602.0, h)
+        let clip = get(p.scroll, c"contentView")
+        let _ = Mac.pair(clip, Mac.sel(c"scrollToPoint:"), 0.0, 0.0)
+        set(p.scroll, c"reflectScrolledClipView:", clip)
+        p.start = std.u64.MAX
+    }
+    let y = rect(get(p.scroll, c"contentView"), c"bounds").y
+    let start = (std.f64.max(y, 0.0) / ROW_H).to_u64()
+    if start == p.start { return }
+    p.start = start
+    for slot in 0..p.list.len() {
+        let v = p.list[slot]
+        let n = start + slot
+        if n >= p.matches.len() {
+            set(v, c"setHidden:", 1)
+            continue
+        }
+        let index = p.matches[n]
+        p.row[slot] = index
+        let item = batch.items[index]
+        erase(v)
+        set(v, c"setHidden:", 0)
+        place(v, 0.0, n.to_f64() * ROW_H, 602.0, ROW_H)
+        let check = make(c"NSButton")
+        set(check, c"setTitle:", ns(""))
+        set(check, c"setButtonType:", 3)
+        set(check, c"setState:", if p.keep[index] { 1 } else { 0 })
+        set(check, c"setAccessibilityLabel:", ns(item.name))
+        place(check, 1.0, 10.0, 27.0, 26.0)
+        connect(check, CHOOSE + slot)
+        add(v, check)
+        let title = label(v, frame(32.0, 5.0, 453.0, 20.0), item.name, 13.0, 0.25, t.ink)
+        set(title, c"setLineBreakMode:", 5)
+        let host = host_name(item.host)
+        let source = if item.path.is_empty() { host.clone() } else { "$host   ·   ${item.path}" }
+        caption(v, frame(32.0, 24.0, 453.0, 17.0), source, 11.5, 0.0, t.dim)
+        let amount = if item.size == 0 { "—" } else { moro.size_text(item.size) }
+        align(v, frame(490.0, 15.0, 98.0, 20.0), amount, 12.5, 0.0, t.dim, 1)
+        let _ = box(v, frame(31.0, 46.0, 571.0, 1.0), t.rule, 0.0)
+        hit(v, frame(29.0, 0.0, 561.0, ROW_H), CHOOSE + slot, "Toggle ${item.name}")
+    }
+}
+
+fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac } {
+    if action >= CHOOSE && action < CHOOSE + p.row.len() {
+        let i = p.row[action - CHOOSE]
+        p.keep[i] = !p.keep[i]
+    } else if action == SELECT_ALL || action == SELECT_NONE {
+        for i in p.matches { p.keep[i] = action == SELECT_ALL }
+    } else { return }
+    p.totals(batch)
+    p.start = std.u64.MAX
+    p.render(batch, t)
+}
+
+fn Sheet.chosen(p: Sheet, batch: Batch) -> Vec<Item> {
+    let out: Vec<Item> = Vec.new()
+    for i in 0..batch.items.len() {
+        if p.keep[i] { out.push(batch.items[i].clone()) }
+    }
+    out
+}

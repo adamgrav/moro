@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .work
+blood check
+blood lint packages/moro
+blood lint packages/desk
+blood build desk.rig.main --release -o .work/probe
+blood build desk.smoke.main --release -o .work/smoke
+python3 -B -m unittest discover -s tests
+python3 -B tests/transfer.py .work/probe
+python3 -B tests/mega.py .work/probe
+python3 -B tests/snahp.py .work/probe
+python3 -B tests/journal.py .work/probe
+python3 -B tests/extract.py .work/probe "$MORO_7Z" "$@"
+python3 -B tests/session.py .work/probe "$MORO_7Z"
+python3 -B tests/smoke.py .work/smoke

@@ -1,0 +1,210 @@
+namespace desk
+
+bundle Interface = { Library, Mac, Graphics }
+
+fn Window.present(mut ui: Window, move sheet: Sheet) needs { Mac } {
+    ui.sheet = move sheet
+    ui.sheet.present(ui.id)
+}
+
+fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
+    if ui.sheet.mode == .Review && s.result is .Some(batch) {
+        ui.sheet.render(batch, theme(ui.dark))
+        return
+    }
+    if ui.sheet.mode != .Closed || get(ui.id, c"attachedSheet") != 0 { return }
+    let t = theme(ui.dark)
+    if s.prompt is .Some(question) {
+        ui.present(answer_sheet(t, question, ""))
+    } else if s.result is .Some(batch) {
+        ui.present(review_sheet(t, batch, s.q.prefs.destination))
+    } else if s.locked != 0 {
+        let .Some(index) = s.q.find(s.locked) else { s.locked = 0; return }
+        let prompt = Challenge { password: true, retry: false }
+        let panel = answer_sheet(t, prompt, s.q.jobs[index].name)
+        panel.retry = s.locked
+        ui.present(move panel)
+    } else if !s.notice.is_empty() {
+        let message = std.mem.replace(mut s.notice, "")
+        let _ = alert("Moro", message, "")
+    }
+}
+
+fn Window.filter(mut ui: Window, page: u64) needs { Mac } {
+    ui.list.page = page
+    ui.list.selected = 0
+    set(ui.search, c"setStringValue:", ns(""))
+    set(ui.id, c"makeFirstResponder:", 0)
+    ui.list.scroll_to(0.0)
+}
+
+fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
+    let mode = ui.sheet.mode
+    let ok = action == ACCEPT
+    if action == PICK_DIR {
+        if choose_folder(ui.sheet.destination) is .Some(path) {
+            let folder = io(try std.sys.Fs.resolve(path))?
+            set(ui.sheet.dir, c"setStringValue:", ns(folder))
+            ui.sheet.destination = move folder
+        }
+        return
+    }
+    if !ok && action != DISMISS {
+        if mode == .Review && s.result is .Some(batch) {
+            ui.sheet.choose(batch, action, theme(ui.dark))
+        }
+        return
+    }
+    if mode == .Paste && ok {
+        let raw = string(get(ui.sheet.input, c"string"))
+        if raw.trim().is_empty() { return }
+        s.inspect(bus, raw)
+    } else if mode == .Settings && ok {
+        let prefs = s.q.prefs.clone()
+        prefs.destination = ui.sheet.destination.clone()
+        prefs.automatic = get(ui.sheet.automatic, c"state") == 1
+        prefs.appearance = get(ui.sheet.appearance, c"indexOfSelectedItem")
+        prefs.parallel = get(ui.sheet.parallel, c"indexOfSelectedItem") + 1
+        prefs.per_host = get(ui.sheet.per_host, c"indexOfSelectedItem") + 1
+        db.settings(prefs)?
+        s.q.prefs = move prefs
+        s.schedule = true
+        appearance(ui.id, s.q.prefs.appearance)
+    } else if mode == .Review {
+        if ok && s.result is .Some(batch) {
+            let items = ui.sheet.chosen(batch)
+            if items.is_empty() { return }
+            let added = s.q.add_to(db, mut vault, items, ui.sheet.destination)?
+            if added == 0 { s.notice = "Those files are already in your list." }
+            s.schedule = true
+            ui.filter(0)
+        }
+        s.result = .None
+    } else if mode == .Unlock {
+        let answer = label_value(ui.sheet.input)
+        let _ = bus.answers.send(if ok { .Some(answer) } else { .None })
+        s.prompt = .None
+    } else if mode == .Password {
+        if ok && s.q.find(ui.sheet.retry) is .Some(i) {
+            let _ = s.unpack(bus, i, label_value(ui.sheet.input))
+        }
+        s.locked = 0
+    }
+    ui.sheet.close(ui.id)
+    s.changed = true
+}
+
+fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u64, action: u64) needs { Interface } fails { Fault } {
+    let job = s.q.jobs[i].clone()
+    if action == PRIMARY {
+        if s.unpacking == job.id { bus.interrupt(job.id); return }
+        match job.phase {
+            .Busy | .Queued | .Publishing => s.pause(bus, db, i)?
+            .Done => {
+                if !job.issue.is_empty() { let _ = s.unpack(bus, i, "") }
+                else { reveal(job.target) }
+            }
+            .Failed | .Paused | .Waiting => s.resume(db, i, false)?
+        }
+    } else if action == PRIORITY {
+        s.resume(db, i, true)?
+    } else if action == REVEAL {
+        reveal(job.target)
+    } else if action == OPEN_OUTPUT {
+        reveal(job.extracted)
+    } else if action == INFO {
+        ui.present(details_sheet(theme(ui.dark), s, job))
+    } else if action == EXTRACT {
+        if job.phase == .Done && moro.volume(job.name).is_some() {
+            if !s.unpack(bus, i, "") && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
+        }
+    } else if action == FORGET {
+        let info = if job.phase == .Done { "The saved file and extracted contents will stay on disk." }
+            else { "The unfinished download will be discarded. Completed files will stay on disk." }
+        if alert("Remove “${job.name}” from Moro?", info, "Remove") { s.forget(bus, db, i)? }
+    } else if action == PAUSE_PARTS || action == START_PARTS {
+        for j in 0..s.q.jobs.len() {
+            if family(job, s.q.jobs[j]) {
+                if action == PAUSE_PARTS { s.pause(bus, db, j)? }
+                else { s.resume(db, j, false)? }
+            }
+        }
+    }
+}
+
+fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, action: u64) needs { Interface } fails { Fault } {
+    let slot = (action - ROW) / 10
+    if slot >= ui.list.cells.len() { return }
+    let i = ui.list.cells[slot].index
+    if i >= s.q.jobs.len() { return }
+    let id = s.q.jobs[i].id
+    ui.list.selected = id
+    set(ui.id, c"makeFirstResponder:", 0)
+    let key = (action - ROW) % 10
+    if key == 1 { ui.file_action(mut s, bus, db, i, PRIMARY)? }
+    else if key == 2 {
+        let cell = ui.list.cells[slot].view
+        file_menu(s, s.q.jobs[i], cell, rect(cell, c"bounds").w - 57.0, 48.0)
+    } else {
+        let time = std.sys.Clock.now()
+        if ui.last_click == id && time - ui.last_time < 450000000 {
+            ui.last_click = 0
+            ui.file_action(mut s, bus, db, i, if s.q.jobs[i].phase == .Done { REVEAL } else { INFO })?
+        } else {
+            ui.last_click = id
+            ui.last_time = time
+        }
+    }
+}
+
+fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
+    if ui.sheet.mode != .Closed { ui.sheet_action(mut s, bus, db, mut vault, action)?; return }
+    s.changed = true
+    if action == ADD || action == PASTE || action == DROPPED {
+        if !s.checking.is_empty() { return }
+        let text = if action == DROPPED {
+            let drop = string(Mac.lookup(desktop(), Mac.sel(c"moroDropText")))
+            Mac.associate(desktop(), Mac.sel(c"moroDropText"), 0, 1)
+            drop
+        } else if action == PASTE { paste_text(get(Mac.cls(c"NSPasteboard"), c"generalPasteboard")) }
+        else { "" }
+        if text.is_empty() { ui.present(paste_sheet(theme(ui.dark))) } else { s.inspect(bus, text) }
+    } else if action == SETTINGS {
+        ui.present(settings_sheet(theme(ui.dark), s.q.prefs))
+    } else if action == BROWSE {
+        let url = file_url(s.q.prefs.destination)
+        set(get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace"), c"openURL:", url)
+    } else if action == FOCUS {
+        set(ui.id, c"makeFirstResponder:", ui.search)
+        set(ui.search, c"selectText:", 0)
+    } else if action == HOLD_ALL || action == PLAY_ALL {
+        for i in 0..s.q.jobs.len() {
+            if action == HOLD_ALL { s.pause(bus, db, i)? }
+            else if s.q.jobs[i].phase == .Paused { s.resume(db, i, false)? }
+        }
+    } else if action == ORDER {
+        sort_menu(ui)
+    } else if action == CANCEL_LOOKUP {
+        bus.interrupt(0)
+    } else if action == CLEAR {
+        if alert("Clear completed downloads?", "Only the items shown will leave your history. All saved files will stay on disk.", "Clear History") {
+            let indices = ui.list.indices.clone()
+            indices.sort()
+            indices.reverse()
+            for i in indices {
+                if s.q.jobs[i].phase == .Done { s.forget(bus, db, i)? }
+            }
+        }
+    } else if action == HELP {
+        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Review pasted links\n⌘F   Search downloads\n↑ ↓   Select a file\nSpace   Pause or resume\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
+    } else if action >= FILTER && action < FILTER + 8 {
+        ui.filter(action - FILTER)
+    } else if action >= ROW && action < CHOOSE {
+        ui.row_action(mut s, bus, db, action)?
+    } else if action >= SORT && action < SORT + 4 {
+        ui.list.sort = action - SORT
+        ui.list.scroll_to(0.0)
+    } else if action >= PRIMARY && action <= OPEN_OUTPUT {
+        if s.q.find(ui.list.selected) is .Some(i) { ui.file_action(mut s, bus, db, i, action)? }
+    }
+}

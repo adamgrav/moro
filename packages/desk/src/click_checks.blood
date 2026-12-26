@@ -1,0 +1,135 @@
+namespace desk
+
+fn locate(root: u64, tag: u64) -> u64 needs { Mac } {
+    if one(root, c"isKindOfClass:", Mac.cls(c"NSButton")) != 0 && get(root, c"tag") == tag { return root }
+    let views = get(root, c"subviews")
+    for i in 0..get(views, c"count") {
+        let v = locate(one(views, c"objectAtIndex:", i), tag)
+        if v != 0 { return v }
+    }
+    0
+}
+
+fn press(ui: Window, tag: u64) needs { Mac } fails { Fault } {
+    let v = if ui.sheet.mode == .Closed { ui.root } else { ui.sheet.pane }
+    let b = locate(v, tag)
+    if b == 0 { fail fault("Missing control $tag") }
+    set(b, c"performClick:", 0)
+    let actual = pop_action()
+    if tag != actual { fail fault("Expected action $tag, saw $actual") }
+}
+
+fn Window.click(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, tag: u64) needs { Interface } fails { Fault } {
+    press(ui, tag)?
+    ui.handle(mut s, bus, db, mut vault, tag)?
+    ui.show(mut s)
+}
+
+fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, origin: str) needs { Interface } fails { Fault } {
+    let begin = std.sys.Clock.now()
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, SETTINGS)?
+    assert ui.sheet.mode == .Settings
+    set(ui.sheet.parallel, c"selectItemAtIndex:", 1)
+    set(ui.sheet.appearance, c"selectItemAtIndex:", 2)
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    assert s.q.prefs.parallel == 2 && s.q.prefs.appearance == 2
+    ui.click(mut s, bus, db, mut vault, ADD)?
+    assert ui.sheet.mode == .Paste
+    set(ui.sheet.input, c"setString:", ns("Here: $origin/file\n$origin/skip\n$origin/file"))
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    while s.result.is_none() {
+        if std.sys.Clock.now() - begin > 5000000000 { fail fault("Import timed out") }
+        s.tick(bus, db, mut vault)?
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+    for _ in 0..40 {
+        if get(ui.id, c"attachedSheet") == 0 { break }
+        let event = poll(0.01)
+        if event != 0 { set(desktop(), c"sendEvent:", event) }
+    }
+    ui.questions(mut s)
+    assert ui.sheet.mode == .Review && ui.sheet.keep.len() == 2
+    ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
+    assert !ui.sheet.keep[1]
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    assert s.q.jobs.len() == 1
+    ui.click(mut s, bus, db, mut vault, HOLD_ALL)?
+    assert s.q.jobs[0].phase == .Paused
+    ui.click(mut s, bus, db, mut vault, FILTER + 3)?
+    assert ui.list.indices.len() == 1
+    ui.click(mut s, bus, db, mut vault, ROW + 1)?
+    assert s.q.jobs[0].phase == .Queued
+    loop {
+        if std.sys.Clock.now() - begin > 8000000000 { fail fault("UI transfer timed out") }
+        s.tick(bus, db, mut vault)?
+        if s.q.jobs[0].phase == .Failed { fail fault(s.q.jobs[0].issue) }
+        if s.q.jobs[0].phase == .Done { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, FILTER + 4)?
+    assert ui.list.indices.len() == 1
+    ui.click(mut s, bus, db, mut vault, ROW)?
+    assert ui.list.selected == s.q.jobs[0].id
+    ui.handle(mut s, bus, db, mut vault, INFO)?
+    assert ui.sheet.mode == .Details
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    let loaded = db.load("")?
+    assert loaded.jobs.len() == 1 && loaded.jobs[0].phase == .Done && loaded.prefs.parallel == 2
+}
+
+fn check_window(folder: str, origin: str) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+    let db = Store.open("$folder/store")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(folder)?
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    let ui = Window.open(s.q.prefs)
+    real(ui.id, c"setAlphaValue:", 0.0)
+    let jobs = std.sync.Channel.unbounded<Fetch>()
+    let tools = std.sync.Channel.unbounded<RequestWork>()
+    let updates = std.sync.Channel.unbounded<Update>()
+    let answers = std.sync.Channel.unbounded<Option<str>>()
+    let cancel = std.sync.Mutex.new<Set<u64>>(Set.new())
+    let bus = Bus { jobs, tools, updates, answers, cancel }
+    defer Bus.free(move bus)
+    check_controls(mut ui, mut s, db, mut vault, bus, origin, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    act(ui.id, c"close")
+}
+
+fn check_controls(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, origin: str,
+        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+    scope {
+        let background = fork { helper(tools, updates, answers, cancel) }
+        let lane = fork { transfer(jobs, updates, cancel) }
+        let outcome = try ui_test(mut ui, mut s, db, mut vault, bus, origin)
+        let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
+        jobs.close()
+        tools.close()
+        answers.close()
+        background.join_ok()
+        lane.join_ok()
+        if outcome is .Err(reason) { fail reason.clone() }
+    }
+}
+
+pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } {
+    let pool = Mac.pool()
+    defer Mac.pop(pool)
+    let args = std.os.args()
+    if args.len() < 2 || !args[1].starts_with("http://127.0.0.1:") { return 2 }
+    if Curl.init() != 0 { return 1 }
+    defer Curl.exit()
+    let app = desktop()
+    set(app, c"setActivationPolicy:", 2)
+    let _ = install()
+    menus()
+    act(app, c"finishLaunching")
+    try {
+        check_window(io(try std.sys.Fs.resolve(args[0]))?, args[1])?
+        0
+    } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
+}

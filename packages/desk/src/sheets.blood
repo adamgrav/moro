@@ -1,0 +1,196 @@
+namespace desk
+
+const ACCEPT: u64 = 20
+const DISMISS: u64 = 21
+const PICK_DIR: u64 = 22
+const SELECT_ALL: u64 = 23
+const SELECT_NONE: u64 = 24
+const SKIP: u64 = 25
+const CHOOSE: u64 = 10000
+
+@derive(Copy, Eq)
+enum Panel { Closed, Paste, Settings, Review, Unlock, Password, Details }
+
+struct Sheet {
+    mode: Panel = .Closed
+    window: u64 = 0
+    pane: u64 = 0
+    input: u64 = 0
+    submit: u64 = 0
+    dir: u64 = 0
+    destination: str = ""
+    parallel: u64 = 0
+    per_host: u64 = 0
+    automatic: u64 = 0
+    appearance: u64 = 0
+    scroll: u64 = 0
+    doc: u64 = 0
+    summary: u64 = 0
+    list: Vec<u64> = Vec.new()
+    row: Vec<u64> = Vec.new()
+    matches: Vec<u64> = Vec.new()
+    keep: Vec<bool> = Vec.new()
+    label: str = ""
+    start: u64 = std.u64.MAX
+    retry: u64 = 0
+}
+
+fn native_button(parent: u64, r: Rect, tag: u64, title: str) -> u64 needs { Mac } {
+    let btn = make(c"NSButton")
+    set(btn, c"setBezelStyle:", 1)
+    set(btn, c"setTitle:", ns(title))
+    connect(btn, tag)
+    at(btn, r)
+    add(parent, btn)
+    btn
+}
+
+fn sheet(t: Theme, mode: Panel, size: Point, title: str, message: str, ok: str) -> Sheet needs { Mac } {
+    let w = size.x
+    let h = size.y
+    let win = new_window(title, w, h, 32769)
+    set(win, c"setTitlebarAppearsTransparent:", 1)
+    set(win, c"setTitleVisibility:", 1)
+    set(win, c"setBackgroundColor:", colour(t.base))
+    appearance(win, if t.dark { 2 } else { 1 })
+    let pane = make(c"MoroView")
+    set(win, c"setContentView:", pane)
+    paint(pane, t.base, 0.0)
+    caption(pane, frame(26.0, 25.0, w - 52.0, 30.0), title, 20.0, 0.4, t.ink)
+    if !message.is_empty() {
+        caption(pane, frame(26.0, 58.0, w - 52.0, 22.0), message, 13.0, 0.0, t.dim)
+    }
+    let _ = box(pane, frame(0.0, h - 68.0, w, 1.0), t.rule, 0.0)
+    if mode != .Details {
+        let _ = native_button(pane, frame(w - 242.0, h - 53.0, 90.0, 34.0), DISMISS, "Cancel")
+    }
+    let submit = native_button(pane, frame(w - 142.0, h - 53.0, 122.0, 34.0), ACCEPT, ok)
+    set(submit, c"setBezelColor:", colour(t.fruit))
+    set(submit, c"setKeyEquivalent:", ns("\r"))
+    if mode == .Paste { set(submit, c"setKeyEquivalentModifierMask:", 1048576) }
+    Sheet { mode, window: win, pane, submit }
+}
+
+fn Sheet.present(panel: Sheet, window: u64) needs { Mac } {
+    Mac.associate(window, Mac.sel(c"moroSheet"), panel.window, 1)
+    if panel.input != 0 { set(panel.window, c"setInitialFirstResponder:", panel.input) }
+    let _ = Mac.two(window, Mac.sel(c"beginSheet:completionHandler:"), panel.window, 0)
+    if panel.input != 0 { set(panel.window, c"makeFirstResponder:", panel.input) }
+}
+
+fn Sheet.close(mut panel: Sheet, window: u64) needs { Mac } {
+    if panel.mode == .Closed { return }
+    if panel.mode == .Password || panel.mode == .Unlock { set(panel.input, c"setStringValue:", ns("")) }
+    if panel.mode == .Paste { set(panel.input, c"setString:", ns("")) }
+    set(window, c"endSheet:", panel.window)
+    Mac.associate(window, Mac.sel(c"moroSheet"), 0, 1)
+    panel = Sheet {}
+}
+
+fn paste_sheet(t: Theme) -> Sheet needs { Mac } {
+    let p = sheet(t, .Paste, Point { x: 576.0, y: 380.0 }, "Add Links",
+        "Paste links or text containing them. You can choose files next.", "Check Links")
+    let scroll = make(c"NSScrollView")
+    place(scroll, 26.0, 93.0, 524.0, 172.0)
+    set(scroll, c"setHasVerticalScroller:", 1)
+    set(scroll, c"setBorderType:", 2)
+    let text = make(c"NSTextView")
+    place(text, 0.0, 0.0, 519.0, 168.0)
+    set(text, c"setRichText:", 0)
+    set(text, c"setAllowsUndo:", 1)
+    set(text, c"setAutomaticLinkDetectionEnabled:", 0)
+    set(text, c"setAutomaticQuoteSubstitutionEnabled:", 0)
+    set(text, c"setAutomaticDashSubstitutionEnabled:", 0)
+    set(text, c"setAutomaticTextReplacementEnabled:", 0)
+    set(text, c"setHorizontallyResizable:", 0)
+    set(text, c"setVerticallyResizable:", 1)
+    set(text, c"setAutoresizingMask:", 2)
+    let _ = Mac.pair(text, Mac.sel(c"setTextContainerInset:"), 6.0, 8.0)
+    set(text, c"setFont:", font(13.0, 0.0))
+    set(scroll, c"setDocumentView:", text)
+    add(p.pane, scroll)
+    p.input = text
+    caption(p.pane, frame(26.0, 278.0, 520.0, 20.0), "MEGA files and folders, Snahp pages, and direct web links", 12.0, 0.0, t.soft)
+    p
+}
+
+fn answer_sheet(t: Theme, ask: Challenge, archive: str) -> Sheet needs { Mac } {
+    let password = ask.password
+    let title = if !archive.is_empty() { "Extract Archive" } else if password { "Unlock Snahp Link" } else { "Verify Snahp Link" }
+    let caption = if !archive.is_empty() { archive.clone() }
+        else if ask.retry { "The last answer didn’t work. Please try again." }
+        else if password { "Enter the password supplied with the link." }
+        else { "Type the characters in the image below." }
+    let h = if password { 238.0 } else { 315.0 }
+    let kind = if archive.is_empty() { Panel.Unlock } else { Panel.Password }
+    let p = sheet(t, kind, Point { x: 468.0, y: h }, title, caption, if archive.is_empty() { "Continue" } else { "Extract" })
+    if !password {
+        let data = auto(Mac.two(alloc(c"NSData"), Mac.sel(c"initWithBase64EncodedString:options:"), ns(ask.image), 0))
+        let img = auto(one(alloc(c"NSImage"), c"initWithData:", data))
+        let _ = picture(p.pane, frame(26.0, 84.0, 416.0, 74.0), img)
+    }
+    let field = if password { make(c"NSSecureTextField") } else { make(c"NSTextField") }
+    set(field, c"setPlaceholderString:", ns(if password { "Password" } else { "Verification code" }))
+    set(field, c"setBezelStyle:", 1)
+    set(field, c"setFont:", font(15.0, 0.0))
+    set(field, c"setUsesSingleLineMode:", 1)
+    connect(field, ACCEPT)
+    place(field, 26.0, h - 146.0, 416.0, 30.0)
+    add(p.pane, field)
+    p.input = field
+    let hint = if password { "This password won’t be saved." } else { "Verification stays in this session." }
+    let _ = label(p.pane, frame(26.0, h - 104.0, 416.0, 19.0), hint, 12.0, 0.0, t.dim)
+    p
+}
+
+fn choose_folder(path: str) -> Option<str> needs { Mac } {
+    let panel = get(Mac.cls(c"NSOpenPanel"), c"openPanel")
+    set(panel, c"setCanChooseFiles:", 0)
+    set(panel, c"setCanChooseDirectories:", 1)
+    set(panel, c"setAllowsMultipleSelection:", 0)
+    set(panel, c"setCanCreateDirectories:", 1)
+    set(panel, c"setPrompt:", ns("Choose Folder"))
+    set(panel, c"setDirectoryURL:", file_url(path))
+    if get(panel, c"runModal") != 1 { return .None }
+    let dir = string(get(get(panel, c"URL"), c"path"))
+    if dir.is_empty() { .None } else { .Some(dir) }
+}
+
+fn Sheet.folder(mut p: Sheet, t: Theme, path: str, w: f64, y: f64) needs { Mac } {
+    symbol(p.pane, frame(25.0, y, 23.0, 34.0), "folder", 15.0, 0.12, t.dim)
+    p.destination = path.clone()
+    p.dir = label(p.pane, frame(54.0, y + 8.0, w - 201.0, 22.0), path, 13.0, 0.0, t.ink)
+    set(p.dir, c"setLineBreakMode:", 5)
+    let _ = native_button(p.pane, frame(w - 133.0, y, 112.0, 34.0), PICK_DIR, "Change…")
+}
+
+fn choices(pane: u64, r: Rect, names: [str], index: u64) -> u64 needs { Mac } {
+    let control = make(c"NSPopUpButton")
+    for value in names { set(control, c"addItemWithTitle:", ns(value)) }
+    set(control, c"selectItemAtIndex:", index)
+    at(control, r)
+    add(pane, control)
+    control
+}
+
+fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
+    let p = sheet(t, .Settings, Point { x: 514.0, y: 446.0 }, "Settings", "Save new downloads to", "Save")
+    p.folder(t, prefs.destination, 514.0, 81.0)
+    let _ = box(p.pane, frame(26.0, 131.0, 462.0, 1.0), t.rule, 0.0)
+    let nums: Vec<str> = ["1", "2", "3", "4"]
+    caption(p.pane, frame(26.0, 154.0, 296.0, 22.0), "Simultaneous downloads", 13.0, 0.18, t.ink)
+    p.parallel = choices(p.pane, frame(310.0, 146.0, 180.0, 33.0), nums, prefs.parallel - 1)
+    caption(p.pane, frame(26.0, 198.0, 296.0, 22.0), "Downloads per host", 13.0, 0.18, t.ink)
+    p.per_host = choices(p.pane, frame(310.0, 190.0, 180.0, 33.0), nums, prefs.per_host - 1)
+    caption(p.pane, frame(26.0, 242.0, 296.0, 22.0), "Appearance", 13.0, 0.18, t.ink)
+    p.appearance = choices(p.pane, frame(310.0, 234.0, 180.0, 33.0), ["Use System Setting", "Light", "Dark"], prefs.appearance)
+    let toggle = make(c"NSButton")
+    set(toggle, c"setButtonType:", 3)
+    set(toggle, c"setTitle:", ns("Extract archives when all parts finish"))
+    set(toggle, c"setState:", if prefs.automatic { 1 } else { 0 })
+    place(toggle, 22.0, 290.0, 466.0, 27.0)
+    add(p.pane, toggle)
+    p.automatic = toggle
+    caption(p.pane, frame(45.0, 322.0, 445.0, 23.0), "RAR, 7z and ZIP are supported. Original files are kept.", 12.0, 0.0, t.dim)
+    p
+}

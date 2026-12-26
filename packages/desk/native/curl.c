@@ -100,7 +100,8 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
     if (!running) {
         int left;
         CURLMsg *m = curl_multi_info_read(s->multi, &left);
-        s->done = m && m->msg == CURLMSG_DONE && m->data.result == CURLE_OK ? -1 : -2;
+        if (!m || m->msg != CURLMSG_DONE) s->done = -2;
+        else s->done = m->data.result == CURLE_OK ? -1 : -1000 - (int)m->data.result;
     }
     if (s->used) {
         size_t n = s->used;
