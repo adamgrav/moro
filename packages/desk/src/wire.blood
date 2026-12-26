@@ -10,6 +10,7 @@ pub shareable extern service Curl {
     fn next(raw: u64, mut out: [u8]) -> i32 = "moro_net_next";
     fn endpoint(raw: u64) -> Option<str> = "moro_net_endpoint";
     fn status(raw: u64) -> i64 = "moro_net_status";
+    fn timing(raw: u64, mut body_us: u64) -> u64 = "moro_net_timing";
     fn retry(raw: u64) -> u64 = "moro_net_retry";
     fn header(raw: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "moro_net_header";
 }

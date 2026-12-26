@@ -2,9 +2,10 @@ namespace desk
 
 // Production selects a policy from the actual remaining bytes. The sample
 // executable can also request an explicit shape for controlled comparisons.
-@derive(Copy)
 struct RangePlan {
     files: u64 = 1
+    route: u64 = 0
+    hint: moro.StreamHint = moro.StreamHint {}
     fixed: Option<moro.Ranges> = .None
     capacity: u64 = 0
 }
@@ -21,14 +22,24 @@ struct Storage {
     width: u64
     span: u64
     primed: bool = false
+    probe: moro.Recheck = moro.Recheck {}
+    adaptive: bool
+    tail: u64
+    times: moro.RangeTimes = moro.RangeTimes {}
 }
 
-fn Storage.open(streams: [Wire], info: Ticket, offset: u64, width: u64) -> Storage needs { Curl } fails { Fault } {
+fn Storage.open(streams: [Wire], info: Ticket, offset: u64, ranges: moro.Ranges) -> Storage needs { Curl, std.sys.Clock } fails { Fault } {
+    let width = ranges.bytes
     let remaining = info.size - offset
     let split = streams.len() > 1
     let span = if split { width } else { remaining }
+    let probe = moro.Recheck {}
+    if ranges.recheck { probe.opened = std.sys.Clock.now() }
     streams[0].range(info.storage, offset, offset + span)?
-    Storage { url: info.storage.clone(), next: offset + span, end: info.size, received: offset, span, width }
+    Storage {
+        url: info.storage.clone(), next: offset + span, end: info.size,
+        received: offset, span, width, probe, adaptive: ranges.adaptive, tail: info.size
+    }
 }
 
 fn Wire.range(w: Wire, url: str, offset: u64, end: u64) needs { Curl } fails { Fault } {
@@ -37,12 +48,22 @@ fn Wire.range(w: Wire, url: str, offset: u64, end: u64) needs { Curl } fails { F
 
 fn Storage.enqueue(mut r: Storage, streams: [Wire], slot: u64) needs { Curl } fails { Fault } {
     if r.next >= r.end { return }
-    let end = std.num.min(r.next + r.width, r.end)
+    let end = if r.next == r.tail { r.end } else { std.num.min(r.next + r.width, r.end) }
     streams[slot].range(r.url, r.next, end)?
     r.next = end
 }
 
-fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
+fn Storage.prime(mut r: Storage, streams: [Wire], count: u64) needs { Curl, std.sys.Clock } fails { Fault } {
+    match r.probe.observe(std.sys.Clock.now(), count) {
+        .Wait => return
+        .Continuous => { r.tail = r.next }
+        .Parallel => ()
+    }
+    for i in 1..streams.len() { r.enqueue(streams, i)? }
+    r.primed = true
+}
+
+fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
         if stopped() { fail canceled() }
         let result = streams[r.current].next(mut buf)
@@ -51,7 +72,10 @@ fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopp
         for w in streams {
             if w.status() == 509 { fail mega_error(w, 509) }
         }
-        if result == 0 { continue }
+        if result == 0 {
+            if !r.primed { r.prime(streams, 0)? }
+            continue
+        }
         let count = read_result(result)?
         let status = streams[r.current].status()
         if status != 200 && status != 206 { fail mega_error(streams[r.current], status) }
@@ -60,16 +84,22 @@ fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopp
             if r.span != 0 { fail temporary() }
             if r.received == r.end { return 0 }
             let slot = r.current
+            // A costly refill can appear well after a fast first GET.
+            // Keep every in-flight range. Only the unrequested suffix
+            // changes shape, in the slot we were about to reuse.
+            if r.adaptive && r.end - r.next > r.width {
+                let body_us: u64 = 0
+                let wait_us = Curl.timing(streams[slot].raw, mut body_us)
+                if r.times.join(streams.len(), wait_us, body_us) { r.tail = r.next }
+            }
             r.enqueue(streams, slot)?
             r.current = (slot + 1) % streams.len()
-            r.span = std.num.min(r.width, r.end - r.received)
+            let left = r.end - r.received
+            r.span = if r.received == r.tail { left } else { std.num.min(r.width, left) }
             continue
         }
         // One probe first. Never fan out a denied or empty storage response.
-        if !r.primed {
-            for i in 1..streams.len() { r.enqueue(streams, i)? }
-            r.primed = true
-        }
+        if !r.primed { r.prime(streams, count)? }
         r.span -= count
         r.received += count
         return count

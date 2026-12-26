@@ -4,14 +4,87 @@ namespace moro
 pub struct Ranges {
     pub count: u64
     pub bytes: u64
+    pub adaptive: bool = false
+    pub recheck: bool = false
 }
 
-// Pick a window at admission, then keep it stable for the transfer. Give
-// a solo file more sockets without growing the 16 MiB prefetch budget.
-// With multiple files in flight, share the parallelism across the batch.
+// Set a ceiling at admission. A solo file can use more sockets without
+// growing the 16 MiB prefetch budget. Share sockets across a batch.
 pub fn storage_ranges(remaining: u64, files: u64) -> Ranges {
     let mib: u64 = 1048576
     if remaining < 16 * mib { return Ranges { count: 1, bytes: remaining } }
-    if files <= 1 && remaining >= 64 * mib { return Ranges { count: 8, bytes: 2 * mib } }
-    Ranges { count: if files > 2 { 2 } else { 4 }, bytes: 4 * mib }
+    let adaptive = remaining >= 64 * mib
+    if files <= 1 && adaptive { return Ranges { count: 8, bytes: 2 * mib, adaptive } }
+    Ranges { count: if files > 2 { 2 } else { 4 }, bytes: 4 * mib, adaptive }
+}
+
+// Compare a fixed range's best observed body time with the cost of
+// obtaining another response. With N parallel requests a single stream
+// can match them once that wait costs (N - 1) body times. Ignore cheap
+// refills and require consecutive samples so one cold start is harmless.
+@derive(Copy)
+pub struct RangeTimes {
+    best_us: u64 = std.u64.MAX
+    costly: bool = false
+}
+
+pub fn RangeTimes.join(mut t: RangeTimes, peers: u64, wait_us: u64, body_us: u64) -> bool {
+    if peers < 2 || wait_us == 0 || body_us == 0 {
+        t.costly = false
+        return false
+    }
+    t.best_us = std.num.min(t.best_us, body_us)
+    let previous = t.costly
+    t.costly = wait_us >= 250000 && t.best_us <= wait_us / (peers - 1)
+    previous && t.costly
+}
+
+// A single short-lived observation travels with the session. Never carry
+// a ticket, path or credentials between transfers. A warm start cannot
+// renew this observation, so the queue periodically measures again.
+pub struct StreamHint {
+    pub route: u64 = 0
+    origin: str = ""
+    learned: u64 = 0
+}
+
+pub fn stream_hint(origin: str, route: u64, now: u64, bytes: u64, body_us: u64) -> Option<StreamHint> {
+    // Require 16 MiB at 24 MB/s or better after the switch.
+    if origin.is_empty() || bytes < 16777216 || body_us == 0 || body_us > bytes / 24 { return .None }
+    .Some(StreamHint { origin: origin.clone(), route, learned: now })
+}
+
+pub fn StreamHint.ranges(h: StreamHint, origin: str, route: u64, now: u64, remaining: u64, files: u64) -> Ranges {
+    let normal = storage_ranges(remaining, files)
+    if normal.adaptive && !h.origin.is_empty() && h.route == route && h.origin == origin &&
+        now >= h.learned && now - h.learned < 60000000000 {
+        normal.recheck = true
+    }
+    normal
+}
+
+@derive(Copy, Eq)
+pub enum ProbeResult { Wait, Parallel, Continuous }
+
+// A previous success only invites a fresh check. Wait for 1 MiB beyond
+// the first read so a packet already in the buffer cannot inflate the
+// sample. Quick replies and slow bodies both keep normal parallelism.
+@derive(Copy)
+pub struct Recheck {
+    pub opened: u64 = 0
+    first: u64 = 0
+    bytes: u64 = 0
+}
+
+pub fn Recheck.observe(mut r: Recheck, now: u64, count: u64) -> ProbeResult {
+    if r.first == 0 {
+        if count == 0 { return .Wait }
+        if r.opened == 0 || now < r.opened || now - r.opened < 100000000 { return .Parallel }
+        r.first = now
+        return .Wait
+    }
+    if now < r.first || now - r.first > 44000000 { return .Parallel }
+    r.bytes += count
+    if r.bytes >= 1048576 { return .Continuous }
+    .Wait
 }

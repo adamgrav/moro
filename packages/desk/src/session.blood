@@ -10,6 +10,7 @@ struct Meter {
 struct Session {
     q: Queue
     route: u64 = 0
+    stream_hint: moro.StreamHint = moro.StreamHint {}
     decoder: Decoder
     speeds: moro.SpeedHistory = moro.SpeedHistory {}
     rates: Map<u64, Meter>
@@ -270,7 +271,9 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         let job = s.q.jobs[i]
         if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.q.quota_probe = job.id }
         let _ = s.writers.insert(job.id)
-        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files, route: s.route })
+        let plan = RangePlan { files, route: s.route }
+        if !source.id.is_empty() { plan.hint = s.stream_hint.clone() }
+        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), plan })
     }
     for job in s.q.jobs {
         if job.phase != .Queued && job.phase != .Waiting { continue }
@@ -306,9 +309,11 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.failed(db, i, issue)?
                 return
             }
+            if receipt.hint is .Some(hint) && hint.route == s.route { s.stream_hint = hint.clone() }
             if s.q.jobs[i].pending { s.pending.push(id) } else { s.outcome(.Saved) }
         }
         .Problem { id, issue } => {
+            if s.q.find(id) is .Some(i) && s.q.jobs[i].host == "mega.nz" { s.stream_hint = moro.StreamHint {} }
             if issue.quota {
                 s.q.quota_probe = 0
                 s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)

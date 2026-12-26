@@ -34,7 +34,7 @@ fn Batch.miss(mut b: Batch, link: str, message: str) {
 // both adapters to a private fixture without changing global URL handling.
 struct Origins { mega: str = MEGA_API, snahp: str = "", notify: bool = false }
 
-struct Fetch { id: u64, source: Source, stage: Stage, files: u64, route: u64 }
+struct Fetch { id: u64, source: Source, stage: Stage, plan: RangePlan }
 
 enum RequestWork {
     Inspect { links: Vec<str> }

@@ -24,6 +24,7 @@ fn validator_at(path: str) -> Validator needs { std.sys.Fs } {
 }
 
 struct Receipt {
+    hint: Option<moro.StreamHint> = .None
     modified: i64 = 0
     name: str
     size: u64

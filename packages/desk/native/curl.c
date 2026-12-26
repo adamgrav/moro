@@ -262,6 +262,18 @@ long moro_net_status(Stream *s) {
     return status;
 }
 
+// Both counters are relative to the same completed request. The caller
+// samples before resetting the easy handle for another range.
+uint64_t moro_net_timing(Stream *s, uint64_t *body_us) {
+    curl_off_t first = 0, total = 0;
+    *body_us = 0;
+    if (curl_easy_getinfo(s->easy, CURLINFO_STARTTRANSFER_TIME_T, &first) != CURLE_OK ||
+        curl_easy_getinfo(s->easy, CURLINFO_TOTAL_TIME_T, &total) != CURLE_OK ||
+        first <= 0 || total <= first) return 0;
+    *body_us = (uint64_t)(total - first);
+    return (uint64_t)first;
+}
+
 uint64_t moro_net_retry(Stream *s) {
     curl_off_t delay = 0;
     if (curl_easy_getinfo(s->easy, CURLINFO_RETRY_AFTER, &delay) != CURLE_OK || delay <= 0) return 0;

@@ -18,6 +18,7 @@ from origin import _Handler, ThreadingHTTPServer
 
 
 RANGE_BYTES = 4 * 1024**2
+SOLO_BYTES = 2 * 1024**2
 
 
 def b64(data):
@@ -67,7 +68,7 @@ class File:
 
 
 @contextlib.contextmanager
-def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
+def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0, delayed=()):
     offsets = []
     calls = []
     overlap = threading.Event()
@@ -119,6 +120,8 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
             offsets.append(start)
             if ranges is not None:
                 ranges.setdefault(int(ticket), []).append((start, end))
+            if ticket == "2" and start in delayed:
+                time.sleep(.5)
             if mode == "silent-head" and (ticket != "1" or start > 0):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
             if mode in ("silent-head", "stalled-quota") and start == 0:
@@ -135,10 +138,25 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
             data = memoryview(file.content)[start:end + 1]
             size = len(data)
+            first_ticket = "2" if mode == "suffix-crash" else "1"
+            if mode.startswith("suffix-") and ticket == first_ticket:
+                if size > SOLO_BYTES:
+                    # Only a single suffix can exceed the normal range.
+                    assert start >= 18 * 1024**2 and end + 1 == len(file.data)
+                    if mode == "suffix-cut":
+                        return self._send(200, {}, data[:777777])
+                    if mode == "suffix-quota":
+                        return self._send(509, {"X-MEGA-Time-Left": "56"})
+                    if mode == "suffix-corrupt":
+                        data = bytes(data[:-1]) + bytes([data[-1] ^ 1])
+                else:
+                    # Long wait, quick delivery. The first eight requests
+                    # must remain intact when a later refill changes size.
+                    time.sleep(.55)
             if mode == "solo" and start < 16 * 1024**2:
                 # The first response authorizes the other seven. Hold all
                 # eight open to distinguish actual overlap from split GETs.
-                assert size == 2 * 1024**2
+                assert size == SOLO_BYTES
                 self._send(200, {}, data[:16384], length=size)
                 streams.wait()
                 self.wfile.write(data[16384:])
@@ -166,7 +184,8 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
                 # A peer advertises a shorter body and closes cleanly.
                 # No later bytes may bridge this gap on disk or at retry.
                 return self._send(200, {}, data[:777777])
-            if mode == "crash" and len(offsets) == 1:
+            simple_crash = mode == "crash" and len(offsets) == 1
+            if simple_crash or (mode == "suffix-crash" and ticket == "2" and size > SOLO_BYTES):
                 self._send(200, {}, data[:777777], length=size)
                 self.wfile.flush()
                 gate.wait(timeout=12)
@@ -195,9 +214,9 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
             worker.join()
 
 
-def check(binary, file, mode="", expected=None):
+def check(binary, file, mode="", expected=None, *, delayed=()):
     ranges = {}
-    with serve(file, mode, ranges=ranges) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
+    with serve(file, mode, ranges=ranges, delayed=delayed) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "key").write_text("/file/xxxxxxxx#" + file.key)
         result = subprocess.run([binary, base, tmp, "flaky" if mode == "flaky" else "mega"], capture_output=True, timeout=15)
@@ -208,8 +227,15 @@ def check(binary, file, mode="", expected=None):
         else:
             assert result.returncode == 0, (len(file.data), mode, result)
             assert (folder / file.name).read_bytes() == file.data
-        if mode in ("cut", "late-cut"):
-            resume = 777776 + (RANGE_BYTES if mode == "late-cut" else 0)
+        cut_at = RANGE_BYTES if mode == "late-cut" else 0
+        if mode.startswith("suffix-"):
+            spans = sorted(ranges[1])
+            assert_coverage(spans, 0, len(file.data))
+            assert all(b-a+1 == SOLO_BYTES for a, b in spans[:-1])
+            assert spans[-1][1] - spans[-1][0] + 1 > SOLO_BYTES, spans
+            cut_at = spans[-1][0]
+        if mode in ("cut", "late-cut", "suffix-cut"):
+            resume = cut_at + 777776
             assert len(calls) == 2 and ranges[2][0][0] == resume, ranges
             assert_coverage(ranges[2], resume, len(file.data))
         if mode == "flaky":
@@ -225,6 +251,20 @@ def assert_coverage(spans, start, size):
         assert left == start and left <= right < size, spans
         start = right + 1
     assert start == size, spans
+
+
+def switches(binary):
+    # A short first response forces a nonzero, block-aligned restart.
+    # Delay two successive replies in each slot of the circular window.
+    # The last two cases leave one byte beyond a full range or in total.
+    resume = 777776
+    file = File(resume + 32 * SOLO_BYTES + 1)
+    for switch in (*range(1, 9), 23, 24):
+        start = resume + switch * SOLO_BYTES
+        spans = sorted(check(binary, file, "cut", delayed=(start - SOLO_BYTES, start))[2])
+        assert all(hi-lo+1 == SOLO_BYTES for lo, hi in spans[:-1])
+        assert len(spans) == 1 + min(switch + 8, 32), (switch, spans)
+    print("MEGA resumed at every slot with complete, disjoint ranges")
 
 
 def parallel(binary):
@@ -249,6 +289,11 @@ def parallel(binary):
     assert check(binary, large, "time", b"Quota 56") == {1: [(0, 2 * 1024**2 - 1)]}
     check(binary, large, "stalled-quota", b"Quota 56")
     check(binary, large, "late-cut")
+    check(binary, large, "suffix-ok")
+    check(binary, large, "suffix-cut")
+    check(binary, large, "suffix-quota", b"Quota 56")
+    check(binary, large, "suffix-corrupt", b"integrity")
+    process_restart(binary, suffix=large)
     print("MEGA concurrent ranges, resume, integrity and storage quota checks passed")
 
 
@@ -383,11 +428,13 @@ def inspection_wait(binary):
     print("MEGA metadata waits persist without blocking independent web transfers")
 
 
-def process_restart(binary, resume=None):
-    # Hold the first response open until the test process is forcibly closed.
-    file = File(1618890)
+def process_restart(binary, resume=None, *, suffix=None):
+    # Stop in the first response or inside a later continuous suffix.
+    file = suffix or File(1618890)
+    mode = "suffix-crash" if suffix else "crash"
     gate = threading.Event()
-    with serve(file, "crash", gate) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
+    ranges = {}
+    with serve(file, mode, gate, ranges=ranges) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "test-key").write_bytes(secrets.token_bytes(32))
         link = folder / "link"
@@ -397,8 +444,14 @@ def process_restart(binary, resume=None):
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             until = time.monotonic() + 10
-            while not any(p.stat().st_size == 777777 for p in nested.glob(".moro-*/partial")):
+            while True:
                 assert proc.poll() is None and time.monotonic() < until, (offsets, calls)
+                cut_at = 0
+                if suffix:
+                    cut_at = next((lo for lo, hi in ranges.get(2, []) if hi-lo+1 > SOLO_BYTES), None)
+                if cut_at is not None and any(p.stat().st_size == cut_at + 777777
+                                              for p in nested.glob(".moro-*/partial")):
+                    break
                 time.sleep(.005)
             assert not (nested / file.name).exists()
         finally:
@@ -413,7 +466,9 @@ def process_restart(binary, resume=None):
         rerun = subprocess.run(cmd, capture_output=True, timeout=10)
         assert not rerun.returncode, rerun
         assert (nested / file.name).read_bytes() == file.data
-        assert offsets == [0, 777776], offsets
+        assert_coverage(ranges[2], 0, len(file.data))
+        assert ranges[3][0][0] == cut_at + 777776, ranges
+        assert_coverage(ranges[3], cut_at + 777776, len(file.data))
         assert [c["a"] for c in calls] == ["f", "g", "g"], calls
         assert not list(nested.glob(".moro-*"))
 

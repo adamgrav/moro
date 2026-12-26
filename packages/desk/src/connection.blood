@@ -44,6 +44,7 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) {
     }
     if was_offline || changed_route {
         s.route += 1
+        s.stream_hint = moro.StreamHint {}
         for j in mut s.q.jobs {
             // Let the first route change shorten one ordinary retry.
             // Repeated reevaluations must not reset a failing origin's

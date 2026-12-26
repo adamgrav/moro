@@ -36,6 +36,10 @@ PROFILES = {
     "wan": (16, 75, 65, False),
     "cold-lanes": (18, 0, 60, False),
     "cold-shared": (0, 100, 60, False),
+    "slow-reply": (64, 0, 930, False),
+    "slow-reuse": (64, 0, 740, False),
+    "slow-first": (64, 0, 350, True),
+    "recovered": (30, 0, 740, False),
 }
 # Model two extra round trips per new storage socket. This also applies
 # to the first GET when a loopback connection served its ticket earlier.
@@ -45,8 +49,10 @@ SETUP_MS = {"cold-lanes": 120, "cold-shared": 120}
 class Origin:
     def __init__(self, files, profile):
         self.files = files
+        self.recovered = profile == "recovered"
         self.lane, self.shared, self.latency, self.slow = PROFILES[profile]
-        self.setup_ms = SETUP_MS.get(profile, 0)
+        # A storage server can start a fresh socket quickly and stall refills.
+        self.first_ms = 104 if profile == "slow-reuse" else self.latency + SETUP_MS.get(profile, 0)
         self.lock = threading.Lock()
         self.target = 0
         self.requests = collections.defaultdict(list)
@@ -111,8 +117,10 @@ def local_origin(origin):
             origin.requests[name].append(record)
             delay = origin.latency
             if not getattr(self, "started", False):
-                delay += origin.setup_ms
+                delay = origin.first_ms
                 self.started = True
+            if origin.recovered and name != next(iter(origin.files)):
+                delay = 15
             if delay:
                 time.sleep(delay/1000)
             self.send_response(200)
@@ -215,6 +223,17 @@ def sample(binary, link, api, size, plan, expected=None, meter=None):
                             **process_usage(stats, meter))
 
 
+def verify_spans(requests, size, width, adaptive, *, recheck=False):
+    """Origin.verify already checked for holes and overlap, including the tail."""
+    spans = sorted(requests)
+    assert spans[0][1] + 1 == width
+    assert all(hi-lo+1 == width for lo, hi, *_ in spans[:-1])
+    start, end, *_ = spans[-1]
+    assert end == size - 1
+    if end - start + 1 > width:
+        assert adaptive and (len(spans) >= 4 or (recheck and len(spans) == 2))
+
+
 def config(text):
     if text == "auto":
         return 0, 0, 0  # Run the production solo-file policy, including buffer capacity.
@@ -271,13 +290,12 @@ def run(args):
                         _, row = sample(binary, link, base, size, plan, expected, args.meter)
                     row.update(origin.verify())
                     streams, width, _ = plan
+                    adaptive = not streams and size >= 64*MIB
                     if not streams:
                         streams, width = (1, 0) if size < 16*MIB else (4, 4) if size < 64*MIB else (8, 2)
                     span = width*MIB if streams > 1 else size
-                    assert row["gets"] == (size + span - 1)//span
+                    verify_spans(origin.requests["xxxxxxxx"], size, span, adaptive)
                     assert 1 <= row["sockets"] <= streams
-                    if streams > 1:
-                        assert all(hi-lo+1 == min(span, size-lo) for lo, hi, *_ in origin.requests["xxxxxxxx"])
                 if args.baseline:
                     row["build"] = label
                 print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)
