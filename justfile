@@ -17,6 +17,10 @@ test-core:
 test: test-core
     bash scripts/test.sh
 
+# Optional public RAR test inputs from two pinned projects. Only this test downloads fixtures.
+test-rar:
+    bash scripts/rar-tests.sh
+
 # Local-only performance samples. No personal queues or Keychain entries.
 bench:
     mkdir -p .work

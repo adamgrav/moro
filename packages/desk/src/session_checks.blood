@@ -14,7 +14,9 @@ fn check_session(folder: str, origin: str, bin: str, mode: str) needs { Library,
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
-    if mode == "remove" {
+    if mode == "parts" {
+        for j in fresh.jobs { assert j.phase == .Done && j.extracted.ends_with("/Film") && j.issue.is_empty() }
+    } else if mode == "remove" {
         assert !victim.is_empty() && present(victim).is_none()
         for j in db.load(folder)?.jobs { assert j.name != "slow.bin" }
     } else if mode == "quit" { assert fresh.jobs[0].phase == .Queued }
@@ -22,6 +24,7 @@ fn check_session(folder: str, origin: str, bin: str, mode: str) needs { Library,
 }
 
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    if mode == "parts" { exercise_parts(mut s, bus, db, mut vault, base)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
     s.inspect(bus, input)
     let start = std.sys.Clock.now()
@@ -62,6 +65,35 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
                     fail fault(s.q.jobs[i].issue)
                 }
             }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+// Known password for Cmdr's public synthetic RAR fixtures.
+fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    s.inspect(bus, "$base/Film.part3.rar\n$base/Film.part1.rar\n$base/Film.part2.rar")
+    let start = std.sys.Clock.now()
+    let answered = false
+    loop {
+        if std.sys.Clock.now() - start > 10000000000 { fail fault("Timed out waiting for the archive") }
+        s.tick(bus, db, mut vault)?
+        if s.result is .Some(batch) {
+            assert batch.errors.is_empty() && s.q.add(db, mut vault, batch.items)? == 3
+            s.schedule = true
+            s.result = .None
+        }
+        if s.locked != 0 {
+            assert !answered
+            for j in s.q.jobs { assert j.phase == .Done }
+            let .Some(i) = s.q.find(s.locked) else { fail fault("Missing archive") }
+            assert s.unpack(bus, i, "test_password_1")
+            s.locked = 0
+            answered = true
+        }
+        for j in s.q.jobs {
+            if !j.extracted.is_empty() { assert answered; return }
+            if j.phase == .Failed || (!j.issue.is_empty() && j.issue != WAIT_PARTS && s.unpacking == 0) { fail fault(j.issue) }
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
