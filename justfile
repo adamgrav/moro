@@ -57,8 +57,9 @@ test-restarts trials="100": native
 # Repeatable controlled runs with independent and shared rate limits.
 bench-ranges: native
     mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
     blood build desk.sample.main --release -o .work/sample
-    python3 -Bu tests/range_matrix.py .work/sample --plans 1x4 2x4 4x4 auto 8x4/2048 --profiles lanes shared wan skew --rounds 3
+    python3 -Bu tests/range_matrix.py .work/sample --meter .work/usage --plans 1x4 2x4 4x4 auto 8x4/2048 --profiles lanes shared wan skew --rounds 3
 
 # Pass a JDownloader application path to opt in to a local-only paired run.
 bench-workers peer="": native

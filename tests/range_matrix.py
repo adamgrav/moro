@@ -8,10 +8,13 @@ import argparse
 import collections
 import contextlib
 import hashlib
+import itertools
 import json
+import os
 from pathlib import Path
 import random
 import re
+import signal
 import statistics
 import subprocess
 import sys
@@ -136,11 +139,28 @@ def digest_file(path):
     return digest.digest()
 
 
-def sample(binary, link, api, size, plan, expected=None):
+def run_worker(cmd, link, timeout=300):
+    # The meter owns the process that reads the share. Stop both together
+    # before removing the output directory, including on Ctrl-C.
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, start_new_session=True) as process:
+        try:
+            out, err = process.communicate(link, timeout=timeout)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired) as exc:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(exc, KeyboardInterrupt):
+                raise
+            raise SystemExit("Benchmark timed out. No further requests will be made.") from None
+        return subprocess.CompletedProcess(cmd, process.returncode, out, err)
+
+
+def sample(binary, link, api, size, plan, expected=None, meter=None):
     count, width, buffer = plan
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = ["/usr/bin/time", "-lp", binary, api, tmp, str(count or "auto"), str(width), str(buffer), str(size)]
-        result = subprocess.run(cmd, input=link, capture_output=True, timeout=300)
+        wrapper = [meter, "--run"] if meter else ["/usr/bin/time", "-lp"]
+        cmd = [*wrapper, binary, api, tmp, str(count or "auto"), str(width), str(buffer), str(size)]
+        result = run_worker(cmd, link)
         stats = result.stderr.decode(errors="replace")
         if result.returncode:
             if "quota" in stats.lower():
@@ -160,14 +180,25 @@ def sample(binary, link, api, size, plan, expected=None):
         sustained = None
         if len(steady) >= 3 and steady[-1][1]-steady[0][1] >= .5:
             sustained = round((steady[-1][0]-steady[0][0])/MIB/(steady[-1][1]-steady[0][1]), 2)
-        cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
-        peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
+        extra = {}
+        if meter:
+            fields = re.search(r"^usage ([0-9 ]+)$", stats, re.M)
+            assert fields, "Missing worker resource counters"
+            ns, energy, wakes, idle, peak, footprint, instructions = map(int, fields[1].split())
+            cpu = ns / 1e9
+            extra = dict(energy_j=round(energy / 1e9, 4) if energy else None,
+                         interrupt_wakeups=wakes, idle_wakeups=idle,
+                         footprint_mib=round(footprint/MIB, 2),
+                         instructions_billion=round(instructions / 1e9, 4) if instructions else None)
+        else:
+            cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
+            peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
         name = f"{count}x{width}/{buffer}" if count else "auto"
         return digest, dict(plan=name, size=size, seconds=round(seconds, 4),
                             mib_s=round(size/MIB/seconds, 2), steady_mib_s=sustained,
                             first_ms=round(events[0][1]*1000, 1),
                             publish_ms=round((int(finished)-int(verified))/1e6, 2),
-                            rss_mib=round(peak/MIB, 1), cpu_s=round(cpu, 3))
+                            rss_mib=round(peak/MIB, 1), cpu_s=round(cpu, 5), **extra)
 
 
 def config(text):
@@ -193,6 +224,8 @@ def run(args):
         raise SystemExit("The file must have at least one range per connection and be at most 2 GiB.")
     live = bool(args.live_size)
     if live:
+        if args.baseline:
+            raise SystemExit("Use --baseline only with a generated input.")
         print(f"Live test will download {size*len(plans)*args.rounds:,} bytes.", file=sys.stderr)
         link = sys.stdin.buffer.read(8193).strip()
         if not link or len(link) > 8192:
@@ -208,13 +241,20 @@ def run(args):
             order = list(plans)
             if args.rounds > 1:
                 rng.shuffle(order)
-            for plan in order:
+            # Keep each pair adjacent and reverse the first runner on
+            # alternating rounds. Both builds see the same encrypted bytes.
+            builds = [("current", args.binary)]
+            if args.baseline:
+                builds.append(("baseline", args.baseline))
+                if i % 2:
+                    builds.reverse()
+            for plan, (label, binary) in itertools.product(order, builds):
                 if live:
-                    expected, row = sample(args.binary, link, "live", size, plan, expected)
+                    expected, row = sample(args.binary, link, "live", size, plan, expected, args.meter)
                 else:
                     origin = Origin(file, profile)
                     with local_origin(origin) as base:
-                        _, row = sample(args.binary, link, base, size, plan, expected)
+                        _, row = sample(binary, link, base, size, plan, expected, args.meter)
                     row.update(origin.verify())
                     streams, width, _ = plan
                     if not streams:
@@ -224,12 +264,16 @@ def run(args):
                     assert 1 <= row["sockets"] <= streams
                     if streams > 1:
                         assert all(hi-lo+1 == min(span, size-lo) for lo, hi, *_ in origin.requests)
+                if args.baseline:
+                    row["build"] = label
                 print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
+    parser.add_argument("--baseline", help="alternate a second worker on the same generated input")
+    parser.add_argument("--meter", help="path to the optional macOS process meter built from tests/usage.c")
     parser.add_argument("--mib", type=int, default=64)
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["lanes", "shared"])
     parser.add_argument("--plans", nargs="+", type=config, help="auto (production solo file) or streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512. One stream requests the whole file.")
