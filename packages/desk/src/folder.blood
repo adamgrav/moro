@@ -60,7 +60,8 @@ fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs
     let root = unpack(share.key)?
     if root.len() != 16 { fail bad_key() }
     let list = reply(body)?.field("f")?
-    let dirs: Map<str, Node> = Map.new()
+    let folders: Vec<Node> = Vec.new()
+    let reserved: Set<str> = Set.new()
     let files: Vec<Node> = Vec.new()
     let seen: Set<str> = Set.new()
     while list.next_elem()? is .Some(entry) {
@@ -69,10 +70,29 @@ fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs
         let node = read_node(entry, root.view_of())?
         if !seen.insert_str_view(node.id) { fail invalid_reply() }
         if node.dir {
-            dirs.insert(node.id.clone(), move node)
-        } else if share.child.is_empty() || share.subtree || node.id == share.child {
-            files.push(move node)
+            folders.push(move node)
+        } else {
+            let _ = reserved.insert("${node.parent}/${std.text.lower(node.name)}")
+            if share.child.is_empty() || share.subtree || node.id == share.child { files.push(move node) }
         }
+    }
+    // Reserve siblings before dispatch. A file can have the same visible name
+    // as a directory, or two names can coincide after sanitization on macOS.
+    let dirs: Map<str, Node> = Map.new()
+    let next: Map<str, u64> = Map.new()
+    folders.sort_by_key({ d => d.id.clone() })
+    for node in folders {
+        let prefix = "${node.parent}/"
+        let key = "$prefix${std.text.lower(node.name)}"
+        let n = next.lookup(key) ?? 0
+        let d = node.clone()
+        loop {
+            d.name = moro.save_name(node.name, n)
+            n += 1
+            if reserved.insert("$prefix${std.text.lower(d.name)}") { break }
+        }
+        next.insert(key, n)
+        dirs.insert(node.id.clone(), move d)
     }
     let out: Vec<Item> = Vec.new()
     let subtree = if share.subtree { share.child.clone() } else { "" }

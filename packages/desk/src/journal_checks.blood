@@ -83,3 +83,27 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     assert fresh.jobs[2].phase == .Done
     assert fresh.prefs.mega_after == q.prefs.mega_after
 }
+
+// Called twice in different test processes. Only this fixture substitutes
+// a random test key from its private temporary directory for the Keychain.
+fn restart_check(path: str, api: str) needs { Library, Transfer, AES } fails { Fault } {
+    let db = Store.open("$path/restart.db")?
+    defer Store.close(move db)
+    let secret = io(try std.sys.Fs.read_regular_bounded_nofollow("$path/test-key", 32))?
+    assert secret.len() == 32
+    let vault = Vault { key: secret, temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(path)?
+    q.recover(db)?
+    if q.jobs.is_empty() {
+        let link = std.sys.Fs.read_text("$path/link") ?? fail bad_key()
+        let .Some(share) = moro.share(link) else { fail bad_key() }
+        let items = list_mega(api, share, { => false })?
+        assert items.len() == 1 && q.add(db, mut vault, items)? == 1
+    }
+    assert q.jobs.len() == 1 && q.jobs[0].phase == .Queued
+    let source = q.jobs[0].prepare(db, mut vault)?
+    let receipt = mega(api, source, q.jobs[0].stage, { => false }, { _, _ => () })?
+    q.jobs[0].publish(db, receipt)?
+    assert db.load(path)?.jobs[0].phase == .Done
+}

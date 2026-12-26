@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import secrets
+import time
 import tempfile
 import threading
 from urllib.parse import urlsplit, parse_qs
@@ -60,7 +62,7 @@ class File:
 
 
 @contextlib.contextmanager
-def serve(file, mode=""):
+def serve(file, mode="", gate=None):
     offsets = []
     calls = []
 
@@ -101,6 +103,12 @@ def serve(file, mode=""):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
             data = file.content[start:]
             size = len(data)
+            if mode == "crash" and len(offsets) == 1:
+                self._send(200, {}, data[:777777], length=size)
+                self.wfile.flush()
+                gate.wait(timeout=12)
+                self.close_connection = True
+                return
             if mode in ("cut", "bad-prefix") and len(offsets) == 1:
                 data = data[:777777]
                 if mode == "bad-prefix":
@@ -157,6 +165,9 @@ def tree(file, mode):
                 "k": "user:" + b64(bytes(len(raw))) + "/root0000:" + envelope,
                 "s": 0 if directory else len(file.data)}
 
+    if mode == "clash":
+        return [node("xxxxxxxx", "subtree1"), node("root0000", "", "Vault"),
+                node("yyyyyyyy", "root0000"), node("subtree1", "root0000", file.name)]
     return [node("xxxxxxxx", "subtree1"), node("root0000", "", "Vault"),
             node("yyyyyyyy", "root0000"),
             node("subtree1", "subtree1" if mode == "cycle" else "root0000", "../Shell")]
@@ -166,11 +177,12 @@ def folders(binary, file):
     for suffix, expected in (("", ["Vault/_Shell", "Vault"]),
                              ("/file/yyyyyyyy", ["Vault"]),
                              ("/folder/subtree1", ["_Shell"]),
+                             ("clash", ["Vault/Blood orange 🍊-1.bin", "Vault"]),
                              ("/file/abcdefgh", []), ("cycle", [])):
         with serve(file, suffix) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             path = "/folder/zzzzzzzz#" + b64(SHARE)
-            (folder / "key").write_text(path if suffix == "cycle" else path + suffix)
+            (folder / "key").write_text(path if suffix in ("cycle", "clash") else path + suffix)
             result = subprocess.run([binary, base, tmp, "folder"], capture_output=True, timeout=10)
             assert calls, result
             if expected:
@@ -222,7 +234,42 @@ def inspect(binary):
             worker.join()
 
 
+def process_restart(binary):
+    # Hold the first response open until the test process is forcibly closed.
+    file = File(1618890)
+    gate = threading.Event()
+    with serve(file, "crash", gate) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "test-key").write_bytes(secrets.token_bytes(32))
+        link = folder / "link"
+        link.write_text("/folder/zzzzzzzz#" + b64(SHARE) + "/file/xxxxxxxx")
+        nested = folder / "Vault" / "_Shell"
+        cmd = [binary, base, tmp, "restart"]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            until = time.monotonic() + 10
+            while not any(p.stat().st_size == 777777 for p in nested.glob(".moro-*/partial")):
+                assert proc.poll() is None and time.monotonic() < until, (offsets, calls)
+                time.sleep(.005)
+            assert not (nested / file.name).exists()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.communicate(timeout=5)
+            gate.set()
+        link.unlink()
+        for db in folder.glob("restart.db*"):
+            assert file.key.encode() not in db.read_bytes()
+        rerun = subprocess.run(cmd, capture_output=True, timeout=10)
+        assert not rerun.returncode, rerun
+        assert (nested / file.name).read_bytes() == file.data
+        assert offsets == [0, 777776], offsets
+        assert [c["a"] for c in calls] == ["f", "g", "g"], calls
+        assert not list(nested.glob(".moro-*"))
+
+
 def verify(binary):
+    process_restart(binary)
     inspect(binary)
     folders(binary, File(164761))
     for size in (0, 1, 15, 16, 17, 131072, 393215, 393216, 4718592):
