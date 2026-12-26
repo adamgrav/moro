@@ -1,0 +1,61 @@
+namespace desk
+
+// Crash at the boundary between staging, rename, and the final transaction.
+// This process only sees a generated ZIP in a temporary directory.
+fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extraction } fails { Fault } {
+    let db = Store.open("$root/history")?
+    defer Store.close(move db)
+    let q = db.load(root)?
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let decoder = test_decoder(bin)?
+    if mode == "recover-archive" {
+        q.recover(db)?
+        let s = Session.new(move q, decoder)
+        assert s.q.jobs.len() == 1
+        if !s.pending.is_empty() {
+            assert s.pending.len() == 1 && s.q.jobs[0].extracted.is_empty()
+            s.tick(bus, db, mut vault)?
+            let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
+            let .Expand { id, run, archive, decoder: tool, password } = task else { fail fault("Unexpected task") }
+            assert password.is_empty()
+            run.decode(tool, archive, password, { => false })?
+            s.apply(bus, db, .Expanded { id })?
+        }
+        let fresh = db.load(root)?
+        let job = fresh.jobs[0]
+        assert job.expansion.is_none() && !job.pending && !job.extracted.is_empty() && job.issue.is_empty()
+        assert (std.sys.Fs.read_text("${job.extracted}/file.txt") ?? "") == "fixture"
+        return
+    }
+    let item = Item { name: "Set.zip", host: "example.org", source: Source { url: "https://example.org/Set.zip" } }
+    assert q.add(db, mut vault, [item])? == 1
+    let _ = q.jobs[0].prepare(db, mut vault)?
+    let bytes = io(try std.sys.Fs.read("$root/input.zip"))?
+    if true {
+        let fd = q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, bytes.view_of())?
+    }
+    q.jobs[0].pending = true
+    q.jobs[0].publish(db, Receipt { size: bytes.len(), name: "" })?
+    let s = Session.new(move q, decoder)
+    s.tick(bus, db, mut vault)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
+    let .Expand { run, archive, decoder: tool, password, .. } = task else { fail fault("Unexpected task") }
+    s.control(bus, db, [0], .Clear)?
+    assert s.q.jobs.len() == 1
+    run.decode(tool, archive, password, { => false })?
+    let dest = "$root/Set"
+    let record = s.q.jobs[0].clone()
+    let current = run.clone()
+    current.target = dest.clone()
+    record.expansion = .Some(move current)
+    db.save(record)?
+    if mode == "after-archive" { assert move_exclusive("${run.stage.dir}/output", dest)? }
+    io(try std.sys.write_text("$root/checkpoint", "ready"))?
+    std.sys.Clock.sleep(std.time.Duration { ns: 12000000000 })
+    fail fault("Test driver did not terminate the fixture")
+}

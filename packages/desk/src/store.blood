@@ -36,6 +36,8 @@ struct Job {
     failures: u64 = 0
     issue: str = ""
     extracted: str = ""
+    pending: bool = false
+    expansion: Option<Expansion> = .None
     finished: u64 = 0
     removing: bool = false
 }

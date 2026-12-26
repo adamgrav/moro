@@ -100,7 +100,7 @@ fn sort_menu(ui: Window) needs { Mac } {
 
 fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
     let list = menu("Download")
-    let (_, action) = row_button(job, s.unpacking)
+    let (_, action) = row_button(job, s.extracting(job))
     item(list, action, PRIMARY)
     if job.phase == .Done {
         if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }

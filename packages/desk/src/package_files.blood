@@ -34,11 +34,34 @@ fn Session.remember(mut s: Session, added: u64, password: str) {
     }
 }
 
-fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
+
+fn Session.extracting(s: Session, job: Job) -> bool {
+    if s.unpacking == 0 { return false }
+    let .Some(i) = s.q.find(s.unpacking) else { return false }
+    family(job, s.q.jobs[i])
+}
+
+fn Job.begin(mut job: Job, db: Store, folder: str) -> Expansion needs { Library } fails { Fault } {
+    let run = Expansion.begin(folder)?
+    errdefer run.discard()
+    let record = job.clone()
+    record.expansion = .Some(run.clone())
+    record.issue = ""
+    db.save(record)?
+    job = move record
+    run
+}
+
+fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) -> bool needs { Library } fails { Fault } {
     if s.unpacking != 0 { s.notice = "Another archive is being extracted"; return false }
     let id = s.q.jobs[i].id
     let archive = s.q.archive(i) catch { Fault { message, .. } => {
         s.q.jobs[i].issue = message.clone()
+        s.changed = true
+        return false
+    } }
+    let run = s.q.jobs[i].begin(db, archive.dir) catch { Fault { message, .. } => {
+        s.q.record_archive(db, id, "", message)?
         s.changed = true
         return false
     } }
@@ -52,17 +75,56 @@ fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
     s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id
     s.changed = true
-    let _ = bus.tools.send(.Expand { id, archive, decoder: s.decoder.clone(), password: secret })
+    let _ = bus.tools.send(.Expand { id, run, archive, decoder: s.decoder.clone(), password: secret })
     true
 }
 
-fn Session.record_archive(mut s: Session, db: Store, id: u64, path: str, message: str) needs { SQL } fails { Fault } {
-    let .Some(index) = s.q.find(id) else { return }
-    let entry = s.q.jobs[index].clone()
-    for i in 0..s.q.jobs.len() {
-        if s.q.jobs[i].phase != .Done || !family(entry, s.q.jobs[i]) { continue }
-        s.q.jobs[i].issue = message.clone()
-        if !path.is_empty() { s.q.jobs[i].extracted = path.clone() }
-        db.save(s.q.jobs[i])?
+fn Queue.publish_archive(mut q: Queue, db: Store, id: u64) needs { Library } fails { Fault } {
+    let .Some(i) = q.find(id) else { return }
+    let job = q.jobs[i].clone()
+    let .Some(run) = job.expansion else { fail fault("Missing extraction record") }
+    let path = run.publish(job.name, { dest =>
+        let copy = job.clone()
+        let current = run.clone()
+        current.target = dest.clone()
+        copy.expansion = .Some(move current)
+        try db.save(copy)
+    }) catch { Fault { message, .. } => {
+        q.record_archive(db, id, "", message)?
+        return
+    } }
+    q.record_archive(db, id, path, "")?
+}
+
+// The output and all parts have one outcome. Update them in one transaction
+// so interruption cannot make one volume launch a second extraction.
+fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs } fails { Fault } {
+    let .Some(index) = q.find(id) else { return }
+    let entry = q.jobs[index].clone()
+    if entry.expansion is .Some(run) { run.discard() }
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].phase != .Done || !family(entry, q.jobs[i]) { continue }
+        q.jobs[i].issue = message.clone()
+        q.jobs[i].expansion = .None
+        q.jobs[i].pending = false
+        if !path.is_empty() { q.jobs[i].extracted = path.clone() }
+        db.save(q.jobs[i])?
+    }
+    db.run(c"COMMIT")?
+}
+
+fn Queue.recover_archive(mut q: Queue, db: Store, i: u64) needs { Library } fails { Fault } {
+    let .Some(run) = q.jobs[i].expansion.clone() else { return }
+    let id = q.jobs[i].id
+    if run.published() {
+        q.record_archive(db, id, run.target, "")?
+    } else {
+        run.discard()
+        q.jobs[i].expansion = .None
+        // Resume an automatic request on launch. A manual retry stays manual.
+        if !q.jobs[i].pending { q.jobs[i].issue = "Extraction interrupted. Retry to extract." }
+        db.save(q.jobs[i])?
     }
 }

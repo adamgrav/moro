@@ -16,6 +16,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             check_session(folder, args[0], test_decoder(args[3])?, args[2])?
             return 0
         }
+        if args[2].ends_with("-archive") { archive_checkpoint(folder, args[2], args[3])?; return 0 }
         if args[2] == "restart" { restart_check(folder, args[0])?; return 0 }
         if args[2] == "journal" { journal_checks(folder)?; return 0; }
         if args[2] == "measure" { measure_queue(folder, std.num.parse_u64(args[3]) ?? return 2)?; return 0; }

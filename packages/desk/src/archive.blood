@@ -133,27 +133,25 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
     if count == 0 { fail fault("Archive is empty") }
 }
 
-fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
+fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool) needs { Extraction } fails { Fault } {
     let order = part_order(archive)?
     let name = archive.parts[order[0]].original.clone()
-    let .Some(part) = moro.volume(name) else { fail fault("Unsupported archive") }
-    let work = "${archive.dir}/.moro-extract-${unique()?}"
-    io(try std.sys.Fs.create_dir_mode(work, 448))?
-    defer { std.sys.Fs.remove_tree(work) ?? () }
-    let input = "$work/input"
-    let output = "$work/output"
-    io(try std.sys.Fs.create_dir_mode(input, 448))?
-    io(try std.sys.Fs.create_dir_mode(output, 448))?
+    let input = "${run.stage.dir}/input"
+    let output = "${run.stage.dir}/output"
+    if !run.stage.owned() || !run.matches(output) || !run.inputs() { fail fault("The extraction folder changed") }
+    defer { if run.inputs() { std.sys.Fs.remove_tree(input) ?? () } }
     for i in order {
         if stopped() { fail fault("Stopped") }
         snapshot(archive.parts[i], input, stopped)?
     }
-    decode_archive(tool, InputSet { dir: input, first: name }, output, password, stopped)?
+    decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped)?
     inspect_tree(output, stopped)?
-    for i in 0..10000 {
-        if stopped() { fail fault("Stopped") }
-        let path = "${archive.dir}/${moro.save_name(part.stem, i)}"
-        if move_exclusive(output, path)? { return path }
-    }
-    fail fault("Couldn't find a free folder name")
+}
+
+// Standalone fixture entry. The app persists each checkpoint on the queue owner.
+fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
+    let run = Expansion.begin(archive.dir)?
+    defer run.discard()
+    run.decode(tool, archive, password, stopped)?
+    run.publish(archive.parts[0].original, { _ => .Ok(()) })?
 }

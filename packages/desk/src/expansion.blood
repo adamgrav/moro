@@ -1,0 +1,67 @@
+namespace desk
+
+// During extraction "file" identifies the unpublished output directory.
+// The journal records this identity before the decoder starts and the
+// chosen destination immediately before its exclusive rename.
+@derive(std.Json)
+struct Expansion {
+    stage: Stage
+    input: u64
+    target: str = ""
+}
+
+fn Expansion.begin(dir: str) -> Expansion needs { std.sys.Random, std.sys.Fs } fails { Fault } {
+    if io(try std.sys.Fs.resolve(dir))? != dir { fail fault("The archive folder changed") }
+    let work = "$dir/.moro-${unique()?}"
+    io(try std.sys.Fs.create_dir_mode(work, 448))?
+    errdefer { std.sys.Fs.remove(work) ?? () }
+    let s = io(try std.sys.Fs.lstat(work))?
+    let output = "$work/output"
+    io(try std.sys.Fs.create_dir_mode(output, 448))?
+    errdefer { std.sys.Fs.remove(output) ?? () }
+    let out = io(try std.sys.Fs.lstat(output))?
+    let src = "$work/input"
+    io(try std.sys.Fs.create_dir_mode(src, 448))?
+    errdefer { std.sys.Fs.remove(src) ?? () }
+    let input = io(try std.sys.Fs.lstat(src))?
+    Expansion { input: input.inode, stage: Stage { dir: work, folder: s.inode, dev: s.dev, file: out.inode } }
+}
+
+fn Expansion.matches(run: Expansion, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(stat) = present(path) else { return false }
+    stat.kind == .Dir && stat.dev == run.stage.dev && stat.inode == run.stage.file
+}
+
+fn Expansion.published(run: Expansion) -> bool needs { std.sys.Fs } {
+    !run.target.is_empty() && run.matches(run.target) && present("${run.stage.dir}/output").is_none()
+}
+
+fn Expansion.inputs(run: Expansion) -> bool needs { std.sys.Fs } {
+    let .Some(stat) = present("${run.stage.dir}/input") else { return false }
+    stat.kind == .Dir && stat.dev == run.stage.dev && stat.inode == run.input
+}
+
+fn Expansion.discard(run: Expansion) needs { std.sys.Fs } {
+    let work = run.stage.dir
+    if !run.stage.owned() || (std.sys.Fs.resolve(work) ?? "") != work { return }
+    let out = "$work/output"
+    if run.matches(out) { std.sys.Fs.remove_tree(out) ?? () }
+    // Never walk a replacement directory or any sibling of the private stage.
+    if run.inputs() { std.sys.Fs.remove_tree("$work/input") ?? () }
+    std.sys.Fs.remove(work) ?? ()
+}
+
+fn Expansion.publish(run: Expansion, name: str, checkpoint: str -> Result<(), Fault>) -> str needs { Disk, std.sys.Fs } fails { Fault } {
+    let .Some(part) = moro.volume(name) else { fail fault("Unsupported archive") }
+    let work = run.stage.dir
+    let dest = std.path.parent(work) ?? fail fault("Missing archive location")
+    let output = "$work/output"
+    if !run.stage.owned() || !run.matches(output) { fail fault("The extraction folder changed") }
+    for i in 0..10000 {
+        let path = "$dest/${moro.save_name(part.stem, i)}"
+        if present(path).is_some() { continue }
+        checkpoint(path)?
+        if move_exclusive(output, path)? { return path }
+    }
+    fail fault("Couldn't find a free folder name")
+}

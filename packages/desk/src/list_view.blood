@@ -138,7 +138,7 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
 }
 
 fn state_text(s: Session, j: Job, now: u64) -> str {
-    if j.id == s.unpacking { return "Extracting…" }
+    if s.extracting(j) { return "Extracting…" }
     let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
     if after > now && (j.phase == .Waiting || j.phase == .Queued) {
         let interval = moro.interval(after - now)
@@ -175,8 +175,8 @@ fn file_shape(name: str, t: Theme) -> (str, u64) {
 
 fn host_name(host: str) -> str { if host == "mega.nz" { "MEGA" } else { host.clone() } }
 
-fn row_button(j: Job, unpacking: u64) -> (str, str) {
-    if j.id == unpacking { return ("stop.fill", "Stop extraction") }
+fn row_button(j: Job, extracting: bool) -> (str, str) {
+    if extracting { return ("stop.fill", "Stop extraction") }
     match j.phase {
         .Done => if !j.issue.is_empty() { ("shippingbox", "Extract archive") }
             else { ("folder", "Reveal in Finder") }
@@ -220,15 +220,15 @@ fn paint_row(parent: u64, s: Session, j: Job, slot: u64, w: f64, t: Theme, selec
         let _ = box(parent, frame(x, 46.0, width, 5.0), t.track, 2.5)
         if ratio > 0.0 { let _ = box(parent, frame(x, 46.0, std.f64.max(5.0, width * ratio), 5.0), accent, 2.5) }
     } else {
-        let shade = if attention(j) { t.red } else if j.id == s.unpacking { t.accent } else if j.phase == .Done { t.mint } else { t.dim }
-        let mark = if attention(j) { "exclamationmark.circle" } else if j.id == s.unpacking { "shippingbox" }
+        let shade = if attention(j) { t.red } else if s.extracting(j) { t.accent } else if j.phase == .Done { t.mint } else { t.dim }
+        let mark = if attention(j) { "exclamationmark.circle" } else if s.extracting(j) { "shippingbox" }
             else if j.phase == .Done { "checkmark.circle.fill" } else { filter_symbol(category(j)) }
         symbol(parent, frame(x - 1.0, 25.0, 18.0, 26.0), mark, 13.5, 0.18, shade)
         caption(parent, frame(x + 22.0, 29.0, width - 20.0, 19.0), status, 13.0, 0.14, shade)
     }
     let _ = box(parent, frame(25.0, HEIGHT - 1.0, w - 50.0, 1.0), t.rule, 0.0)
     hit(parent, frame(0.0, 0.0, w - 93.0, HEIGHT), tag, "${j.name}, $source, $size, $status")
-    let (action, help) = row_button(j, s.unpacking)
+    let (action, help) = row_button(j, s.extracting(j))
     tool(parent, frame(w - 91.0, 20.0, 35.0, 36.0), tag + 1, action, help, t.dim)
     tool(parent, frame(w - 54.0, 20.0, 34.0, 36.0), tag + 2, "ellipsis", "More actions", t.dim)
 }

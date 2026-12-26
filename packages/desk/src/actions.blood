@@ -89,7 +89,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         s.prompt = .None
     } else if mode == .Password {
         if ok && s.q.find(ui.sheet.retry) is .Some(i) {
-            let _ = s.unpack(bus, i, label_value(ui.sheet.input))
+            let _ = s.unpack(bus, db, i, label_value(ui.sheet.input))?
         }
         s.locked = 0
     }
@@ -100,11 +100,11 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
 fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u64, action: u64) needs { Interface } fails { Fault } {
     let job = s.q.jobs[i].clone()
     if action == PRIMARY {
-        if s.unpacking == job.id { bus.interrupt(job.id); return }
+        if s.extracting(job) { bus.interrupt(s.unpacking); return }
         match job.phase {
             .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
-                if !job.issue.is_empty() { let _ = s.unpack(bus, i, "") }
+                if !job.issue.is_empty() { let _ = s.unpack(bus, db, i, "")? }
                 else { reveal(job.target) }
             }
             .Failed | .Paused | .Waiting => s.control(bus, db, [i], .Resume)?
@@ -119,9 +119,10 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
         ui.present(details_sheet(theme(ui.dark), s, job))
     } else if action == EXTRACT {
         if job.phase == .Done && moro.volume(job.name).is_some() {
-            if !s.unpack(bus, i, "") && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
+            if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
         }
     } else if action == FORGET {
+        if s.extracting(job) { s.notice = "Stop extraction before removing this file."; return }
         let info = if job.phase == .Done { "The saved file and extracted contents will stay on disk." }
             else { "The unfinished download will be discarded. Completed files will stay on disk." }
         if alert("Remove “${job.name}” from Moro?", info, "Remove") { s.forget(bus, db, i)? }
@@ -186,7 +187,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == CANCEL_LOOKUP {
         bus.interrupt(0)
     } else if action == CLEAR {
-        if alert("Clear completed downloads?", "Only the items shown will leave your history. All saved files will stay on disk.", "Clear History") {
+        if alert("Clear completed downloads?", "Files waiting for extraction or being extracted will stay in the list. All saved files will stay on disk.", "Clear History") {
             s.control(bus, db, ui.list.indices, .Clear)?
         }
     } else if action == HELP {

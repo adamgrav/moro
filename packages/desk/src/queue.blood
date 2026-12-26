@@ -102,6 +102,7 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
     let dir = job.destination()?
     if !receipt.name.is_empty() { job.name = moro.save_name(receipt.name, 0) }
     job.size = receipt.size
+    job.pending = job.pending && moro.volume(job.name).is_some()
     job.phase = .Publishing
     for i in 0..10000 {
         let path = "$dir/${moro.save_name(job.name, i)}"
@@ -125,7 +126,10 @@ fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
             db.write(q.jobs[i].id, "")?
             continue
         }
-        if q.jobs[i].phase == .Done { continue }
+        if q.jobs[i].phase == .Done {
+            if q.jobs[i].expansion.is_some() { q.recover_archive(db, i)? }
+            continue
+        }
         let job = q.jobs[i].clone()
         if job.phase == .Publishing && job.stage.done(job.target, job.size) {
             job.finish(db)?
