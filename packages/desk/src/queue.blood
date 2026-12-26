@@ -301,24 +301,22 @@ fn Queue.sharing(q: Queue, now: u64) -> u64 {
 }
 
 fn Queue.choose(q: Queue, now: u64) -> Option<u64> {
-    let ready: Vec<moro.Candidate> = Vec.new()
-    let map: Vec<u64> = Vec.new()
+    if q.prefs.parallel == 0 { return .None }
+    let choice = moro.Admission { per_host: q.prefs.per_host, now }
     let busy: u64 = 0
+    for j in q.jobs {
+        if j.phase != .Busy { continue }
+        busy += 1
+        if busy >= q.prefs.parallel { return .None }
+        choice.occupy(j.host)
+    }
     // A transfer already running when the provider imposed a wait does not
     // count as the single new storage probe allowed after the deadline.
-    let checking = q.quota_probe != 0
     for i in 0..q.jobs.len() {
         let j = q.jobs[i]
-        let active = j.phase == .Busy
-        if !active && j.phase != .Queued && j.phase != .Waiting { continue }
-        if active { busy += 1 }
-        else if checking && j.host == "mega.nz" { continue }
-        let after = if j.host == "mega.nz" { std.num.max(j.after, q.prefs.mega_after) } else { j.after }
-        if !active && after > now { continue }
-        ready.push(moro.Candidate { host: j.host.clone(), priority: j.priority, after, active })
-        map.push(i)
+        if j.phase != .Queued && j.phase != .Waiting { continue }
+        if j.host == "mega.nz" && (q.quota_probe != 0 || q.prefs.mega_after > now) { continue }
+        choice.offer(i, j.host, j.priority, j.after)
     }
-    if busy >= q.prefs.parallel { return .None }
-    let .Some(index) = moro.choose(ready, q.prefs.per_host, now) else { return .None }
-    .Some(map[index])
+    choice.index
 }

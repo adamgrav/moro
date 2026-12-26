@@ -1,38 +1,30 @@
 namespace moro
 
-pub struct Candidate {
-    pub host: str,
-    pub priority: u64 = 0,
-    pub after: u64 = 0,
-    pub active: bool = false,
+// Record active transfers before offering queued jobs in queue order.
+// Retain at most one count per busy host and the winning row index.
+pub struct Admission {
+    pub per_host: u64
+    pub now: u64
+    pub index: Option<u64> = .None
+    hosts: Map<str, u64> = Map.new()
+    priority: u64 = 0
+    load: u64 = 0
 }
 
-pub fn choose(jobs: [Candidate], per_host: u64, now: u64) -> Option<u64> {
-    let active_counts: Map<str, u64> = Map.new()
-    for job in jobs {
-        if job.active {
-            let count = active_counts.lookup(job.host) ?? 0
-            active_counts.insert_str_view(job.host, count + 1)
-        }
+pub fn Admission.occupy(mut a: Admission, host: str) {
+    let count = a.hosts.lookup(host) ?? 0
+    a.hosts.insert_str_view(host, count + 1)
+}
+
+pub fn Admission.offer(mut a: Admission, index: u64, host: str, priority: u64, after: u64) {
+    if after > a.now || priority < a.priority { return }
+    // With equal priority the first idle host cannot be improved on.
+    if a.index.is_some() && priority == a.priority && a.load == 0 { return }
+    let load = a.hosts.lookup(host) ?? 0
+    if a.per_host != 0 && load >= a.per_host { return }
+    if a.index.is_none() || priority > a.priority || load < a.load {
+        a.index = .Some(index)
+        a.priority = priority
+        a.load = load
     }
-    let best: Option<u64> = .None
-    let best_priority: u64 = 0
-    let best_load: u64 = 0
-    for i in 0..jobs.len() {
-        let job = jobs[i]
-        if job.active || job.after > now { continue }
-        let load = active_counts.lookup(job.host) ?? 0
-        if per_host != 0 && load >= per_host { continue }
-        let better = match best {
-            .None => true,
-            .Some(_) => job.priority > best_priority ||
-                (job.priority == best_priority && load < best_load),
-        }
-        if better {
-            best = .Some(i)
-            best_priority = job.priority
-            best_load = load
-        }
-    }
-    best
 }

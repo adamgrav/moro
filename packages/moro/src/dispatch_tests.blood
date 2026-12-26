@@ -1,32 +1,45 @@
 namespace moro.tests
 
-fn picked(jobs: [moro.Candidate], per_host: u64, now: u64) -> u64 {
-    match moro.choose(jobs, per_host, now) {
-        .Some(index) => index
-        .None => 999
-    }
+struct Candidate {
+    host: str
+    priority: u64 = 0
+    after: u64 = 0
+    active: bool = false
 }
 
-test "candidate defaults" {
-    let c = moro.Candidate { host: "example.test" }
-    assert c.host == "example.test"
-    assert c.priority == 0
-    assert c.after == 0
-    assert !c.active
+fn picked(jobs: [Candidate], per_host: u64, now: u64) -> u64 {
+    let choice = moro.Admission { per_host, now }
+    for job in jobs {
+        if job.active { choice.occupy(job.host) }
+    }
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        if !job.active { choice.offer(i, job.host, job.priority, job.after) }
+    }
+    choice.index ?? 999
+}
+
+test "active hosts late in the list count before selecting any file" {
+    let jobs = [
+        Candidate { host: "busy", priority: 9 },
+        Candidate { host: "free" },
+        Candidate { host: "busy", active: true },
+    ]
+    assert picked(jobs, 1, 0) == 1
 }
 
 test "empty and all-active input has no choice" {
-    let none: [moro.Candidate] = []
+    let none: [Candidate] = []
     assert picked(none, 0, 10) == 999
-    let active = [moro.Candidate { host: "a", active: true }]
+    let active = [Candidate { host: "a", active: true }]
     assert picked(active, 0, 10) == 999
 }
 
 test "ignores queued jobs whose after is in the future" {
     let jobs = [
-        moro.Candidate { host: "a", priority: 9, after: 11 },
-        moro.Candidate { host: "b", priority: 5, after: 10 },
-        moro.Candidate { host: "c", priority: 2 },
+        Candidate { host: "a", priority: 9, after: 11 },
+        Candidate { host: "b", priority: 5, after: 10 },
+        Candidate { host: "c", priority: 2 },
     ]
     assert picked(jobs, 0, 10) == 1
     assert picked(jobs, 0, 9) == 2
@@ -34,18 +47,18 @@ test "ignores queued jobs whose after is in the future" {
 
 test "priority wins across hosts" {
     let jobs = [
-        moro.Candidate { host: "a", priority: 1 },
-        moro.Candidate { host: "b", priority: 5 },
-        moro.Candidate { host: "c", priority: 3 },
+        Candidate { host: "a", priority: 1 },
+        Candidate { host: "b", priority: 5 },
+        Candidate { host: "c", priority: 3 },
     ]
     assert picked(jobs, 0, 0) == 1
 }
 
 test "active jobs consume slots but are never chosen" {
     let jobs = [
-        moro.Candidate { host: "a", active: true },
-        moro.Candidate { host: "a", priority: 9 },
-        moro.Candidate { host: "b", priority: 1 },
+        Candidate { host: "a", active: true },
+        Candidate { host: "a", priority: 9 },
+        Candidate { host: "b", priority: 1 },
     ]
     assert picked(jobs, 1, 0) == 2
     assert picked(jobs, 2, 0) == 1
@@ -53,9 +66,9 @@ test "active jobs consume slots but are never chosen" {
 
 test "per-host zero means no limit" {
     let jobs = [
-        moro.Candidate { host: "a", active: true },
-        moro.Candidate { host: "a", active: true },
-        moro.Candidate { host: "a", priority: 4 },
+        Candidate { host: "a", active: true },
+        Candidate { host: "a", active: true },
+        Candidate { host: "a", priority: 4 },
     ]
     assert picked(jobs, 0, 0) == 2
     assert picked(jobs, 2, 0) == 999
@@ -63,35 +76,35 @@ test "per-host zero means no limit" {
 
 test "prefers fewer active jobs on the host on equal priority" {
     let jobs = [
-        moro.Candidate { host: "busy", active: true },
-        moro.Candidate { host: "busy", priority: 7 },
-        moro.Candidate { host: "free", priority: 7 },
-        moro.Candidate { host: "half", active: true },
-        moro.Candidate { host: "half", priority: 7 },
+        Candidate { host: "busy", active: true },
+        Candidate { host: "busy", priority: 7 },
+        Candidate { host: "free", priority: 7 },
+        Candidate { host: "half", active: true },
+        Candidate { host: "half", priority: 7 },
     ]
     assert picked(jobs, 0, 0) == 2
 }
 
 test "earliest input index breaks remaining ties" {
     let jobs = [
-        moro.Candidate { host: "a", active: true },
-        moro.Candidate { host: "b", active: true },
-        moro.Candidate { host: "a", priority: 4 },
-        moro.Candidate { host: "b", priority: 4 },
+        Candidate { host: "a", active: true },
+        Candidate { host: "b", active: true },
+        Candidate { host: "a", priority: 4 },
+        Candidate { host: "b", priority: 4 },
     ]
     assert picked(jobs, 0, 0) == 2
     let jobs2 = [
-        moro.Candidate { host: "b", priority: 4 },
-        moro.Candidate { host: "a", priority: 4 },
+        Candidate { host: "b", priority: 4 },
+        Candidate { host: "a", priority: 4 },
     ]
     assert picked(jobs2, 0, 0) == 0
 }
 
 test "active jobs count even when their after is in the future" {
     let jobs = [
-        moro.Candidate { host: "a", active: true, after: 100 },
-        moro.Candidate { host: "a" },
-        moro.Candidate { host: "b" },
+        Candidate { host: "a", active: true, after: 100 },
+        Candidate { host: "a" },
+        Candidate { host: "b" },
     ]
     assert picked(jobs, 1, 0) == 2
 }

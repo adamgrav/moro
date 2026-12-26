@@ -52,7 +52,7 @@ fn measure_queue(path: str, count: u64) needs { Library, std.sys.Stdio } fails {
     let restored = db.load(path)?
     let loaded = std.sys.Clock.now()
     assert restored.jobs.len() == count
-    for _ in 0..10 { assert q.choose(seconds()) == .Some(0) }
+    for _ in 0..100 { assert q.choose(seconds()) == .Some(0) }
     let chosen = std.sys.Clock.now()
     let s = Session.new(move q, Decoder { bin: "", profile: "" })
     let bus = Bus.new()
@@ -71,5 +71,5 @@ fn measure_queue(path: str, count: u64) needs { Library, std.sys.Stdio } fails {
     s.control(bus, db, indices, .Clear)?
     let cleared = std.sys.Clock.now()
     assert s.q.jobs.len() == count / 2 && db.load(path)?.jobs.len() == count / 2
-    std.sys.Stdio.eprintln("$count files, add ${(saved-start)/1000000}ms, load ${(loaded-saved)/1000000}ms, choose ×10 ${(chosen-loaded)/1000000}ms, pause ${(paused-begin)/1000000}ms, resume ${(resumed-paused)/1000000}ms, clear half ${(cleared-clearing)/1000000}ms")
+    std.sys.Stdio.eprintln("$count files, add ${(saved-start)/1000000}ms, load ${(loaded-saved)/1000000}ms, mean choice ${(chosen-loaded)/100000}µs, pause ${(paused-begin)/1000000}ms, resume ${(resumed-paused)/1000000}ms, clear half ${(cleared-clearing)/1000000}ms")
 }
