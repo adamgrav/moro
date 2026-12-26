@@ -4,25 +4,40 @@ The AppKit thread owns the queue, database and in-memory key for saved links. Wo
 
 ## From paste to file
 
-1. [Intake](../packages/moro/src/intake.blood) finds unique web links in encounter order. The [inspection worker](../packages/desk/src/workers.blood) resolves protected pages and asks for public MEGA metadata. Inspection contacts the relevant hosts and may disclose public handles before you select files. A direct HTTP link needs no inspection request.
-2. [Review](../packages/desk/src/review.blood) keeps its own selection. Already-listed files count toward the expected size of an archive set, but the selected bytes and new-file count exclude them. The destination is fixed when you confirm. A single transaction adds the selected rows, skipping sources already in the queue or in history. Remove an existing row before adding the same source again.
+1. [Intake](../packages/moro/src/intake.blood) finds unique web links in encounter order. The [Stash](../packages/desk/src/stash.blood) saves a sealed reference per source in SQLite before sending the batch to the [inspection worker](../packages/desk/src/workers.blood). MEGA metadata and Snahp challenges can disclose public handles or the page address during inspection. Direct HTTP links need no preliminary request. Both paste shortcuts follow this path.
+2. Successful inspection replaces temporary rows with resolved file references. Unresolved sources stay visible with an issue. The optional [Review](../packages/desk/src/review.blood) starts with its own empty selection. [Starting files](../packages/desk/src/queue.blood) fixes the destination, seals the transfer references under their new IDs and writes the jobs and Stash deletions in **one transaction**. Only committed jobs reach the scheduler. A failure leaves the selected files in Stash. Items in Downloads or history are excluded from a repeat import.
 3. [Admission](../packages/moro/src/dispatch.blood) considers priority first, then the least busy eligible host, then arrival order. Both global and per-host limits must permit a start. A priority bump never preempts running work. A paused lane is reusable after the worker acknowledges cancellation.
 4. The worker opens a private sibling directory and writes a partial. [HTTP](../packages/desk/src/http.blood) validates lengths and conditional ranges. [MEGA](../packages/desk/src/mega.blood) obtains a fresh ticket, streams the file and verifies its integrity tag. Known lengths are checked against free space. Space can still change while other downloads run.
 5. The queue owner saves publication intent to SQLite. [Staging](../packages/desk/src/stage.blood) checks file identity, marks it quarantined, syncs and renames exclusively. A collision increments the suffix before the extension. A final path or a matching length alone never establishes ownership.
 6. If automatic extraction is on, a separate helper takes over a complete set. Extraction status and Finder actions stay on its original rows. Automatic work survives a restart. Paused downloads stay paused.
 
+## Outline and selection
+
+[Outline](../packages/moro/src/outline.blood) groups Stash files by source and relative path. Downloads groups by destination and sanitized path. Loose files have no fabricated package. A destination is a section heading. Files with the same visible name keep distinct IDs. When a file finishes, its actual target supplies the visible name. An HTTP response can change the name supplied at intake.
+
+Filters first determine the eligible indices. The tree then holds just those leaves, their ancestors and each folder’s matching descendants. Collapsing changes visibility only. Folder checkboxes count ready files. The explicit checked set uses persistent IDs and keeps prior hidden selections until cleared. Stash and Review maintain independent selections and search expansion. When you clear a search, the normal disclosure state returns. Checkbox state, disclosure and search are local to the open window.
+
+[Native views](../packages/desk/src/display.blood) recycle a small ring of rows. A structural edit invalidates cached folder totals. A progress-only update adds the live counters of busy files to those fixed totals. Known byte totals drive progress. An unknown length switches to file counts. A folder pause records its owner alongside each newly paused job so a group resume can leave a manually paused sibling alone after relaunch.
+
+**Refresh Share** rechecks the stored listing, including its subtree selector. An observed file retains its ID when its name, size or key changes. A child missing from a successful refresh of its own listing becomes unavailable. A confirmed removal disables existing bookmarks for that exact share. A timeout, a different key or a different subtree is insufficient evidence of removal. Already downloaded files keep their own records. An import with no usable files stays available for repair.
+
 ## State and recovery
 
-`~/Library/Application Support/Moro/Queue.sqlite3` contains a preferences record and one JSON record per job. SQLite uses an exclusive writer and a write-ahead log. A second instance cannot write the same queue. Live byte counters stay in memory. Relaunch uses the actual owned partial length instead of trusting the last visible progress number.
+`~/Library/Application Support/Moro/Queue.sqlite3` has separate tables for preferences and jobs (queue), bookmarks (stash), and group pause ownership (pause_groups). SQLite uses an exclusive writer and a write-ahead log. A second instance cannot write the same queue. Live byte counters stay in memory. Relaunch uses the actual owned partial length instead of trusting the last visible progress number.
 
 | Point of interruption | Next launch |
 | --- | --- |
+| Pending inspection | Reopen sealed source references and check again. A challenge may return. A review sheet never opens automatically on launch. |
+| Resolved or failed bookmark | Keep it in Stash until the user starts, replaces or removes it |
+| Moving a selection | Load either the original bookmarks or the committed jobs, never a partial move |
 | Download running | Requeue the owned partial, or surface an error if its identity changed |
 | Removal requested | Finish discarding only the owned partial |
 | Final rename in progress | Match device, inode, link count and size at the recorded destination, otherwise check the staging file |
 | Automatic extraction pending | Wait for known parts and start again when complete |
 | Extraction just published | Match the directory identity, then mark the whole set extracted in one transaction |
 | Extracted directory moved between rename and commit | Leave other folders alone and flag the archive for manual review |
+
+Removing a Stash entry deletes its database row. The last removal can be undone for 12 seconds using an in-memory copy of the sealed record and any checkmarks. Quitting discards Undo. Removing an unfinished job records intent before signaling a writer. Cleanup waits for acknowledgement and checks ownership. History cleanup excludes pending, extracting and unresolved archives. Explicitly removing a waiting volume only drops its record. Files that have been published stay on disk.
 
 Moro uses hidden `.moro-…` siblings in the chosen destination. Keep the destination mounted and avoid modifying them. When a staging path has changed identity, Moro favors leaving an orphan over removing data it cannot identify. If the disk or a partial disappears, restore access or remove the affected row and re-add the link. A normal quit closes worker channels, cancels remaining operations and joins all workers. The app does not download while closed.
 
@@ -42,7 +57,7 @@ The app obtains private snapshots of verified files under their original archive
 
 ## What stays private
 
-- On the first add, [Keychain glue](../packages/desk/native/key.c) retrieves or creates a random 32-byte generic password for service `app.moro.queue` and account `download-links`. [The vault](../packages/desk/src/vault.blood) uses [Apple CryptoKit AES-GCM](https://developer.apple.com/documentation/cryptokit/aes/gcm) with a fresh nonce and authenticated job ID on each source record. Publishing a file clears the sealed link from its current queue record. Older encrypted records can persist in SQLite pages, journals or backups. A locked Keychain or changed ad hoc signature can require macOS approval. Losing the key prevents resuming existing private links.
+- On the first save, [Keychain glue](../packages/desk/native/key.c) retrieves or creates a random 32-byte generic password for service `app.moro.queue` and account `download-links`. [The vault](../packages/desk/src/vault.blood) uses [Apple CryptoKit AES-GCM](https://developer.apple.com/documentation/cryptokit/aes/gcm) with a fresh nonce and authenticated job ID on each source record. A resolved folder bookmark retains its canonical share reference inside the seal for refresh. Promotion drops that reference and keeps the selected child’s transfer information. Publishing a file clears the sealed link from its current queue record. Older encrypted records can persist in SQLite pages, journals or backups. A locked Keychain or changed ad hoc signature can require macOS approval. Losing the key prevents resuming existing private links.
 - Queue names, provider hostnames, target paths, sizes, timestamps, status, errors, deduplication digests and preferences are ordinary local data. The partial directory can hold an HTTP validator, endpoint digest and suggested filename. The queue design does not encrypt media, partial files, archive snapshots, process memory or backups.
 - Site credentials, session cookies and archive answers are never written to the queue. An optional archive password is scoped to the new archive rows. Conflicting saved answers cause a fresh request when a password is required. Relaunch loses session passwords. No clipboard monitor or analytics service runs.
 - The UI tests use an isolated pasteboard, temporary key and disposable directories. CLI diagnostics take a single link on standard input. `target/Moro.app/Contents/MacOS/Moro --check-mega` contacts the provider for metadata and reports a count and elapsed time. It does not queue or download the files.

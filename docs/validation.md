@@ -1,6 +1,6 @@
 # Validation
 
-This record covers the local Apple Silicon preview on 26 December 2026. Runtime measurements below are from `d30b74e`. They are samples on one machine.
+This record covers the local 0.2.0 Apple Silicon preview on 26 December 2026. Runtime measurements below are from `8bfb312` on one machine. The Outline runs used isolated synthetic inputs. Prior live protocol checks are identified separately.
 
 ## Reproduce
 
@@ -10,6 +10,7 @@ Use the [build instructions](../README.md#build) in a graphical macOS login sess
 BLOOD_NO_VERDICT_CACHE=1 just test
 just test-rar
 just test-sanitizers
+just preview
 just bench
 just package
 ```
@@ -18,7 +19,10 @@ just package
 
 | Area | Evidence |
 | --- | --- |
-| Portable logic | Blood tests for mixed text, base64, BBCode, modern and legacy shares, safe names, disposition, partial responses, volume numbering, ordering and queue admission |
+| Portable logic | 64 uncached Blood tests, including mixed text, the overflow signal at 20,001 links, safe names, volume ordering, queue admission, [same-name roots and 20,000 nested files](../packages/moro/src/outline_tests.blood) |
+| Plain paste | [Three launches of an AppKit test host](../tests/outline.py) with one private database and test key. ⌘V shows no Review and fetches no file body. Reopen, search by folder, verify hidden selections, remove, undo and start just one nested file. Verify the bytes and the collision suffix on a third launch. No private paste text or link keys in the journal or output |
+| Failure and recovery | [Bookmark tests](../packages/desk/src/stash_checks.blood) exercise interrupted inspection, a canceled replacement, a late reply, renamed, missing and returning children, a removed public share and a rollback between inserting jobs and deleting bookmarks. The desktop test checks independent ⇧⌘V selection, Save for Later and an editable draft after SQLite refuses a write |
+| Folder controls | [Journal checks](../packages/desk/src/journal_checks.blood) cover failed edits, a parent pause across relaunch, a separate manual pause, busy removal, a swapped partial left untouched, and a waiting archive protected during history cleanup |
 | HTTP | [Loopback tests](../tests/transfer.py) for changed entities, ignored or malformed ranges, redirects, dropped connections, a previously written last byte, resumed filename, space checks, unrelated files and exchanged staging files |
 | Public-share protocol | [Independent OpenSSL fixtures](../tests/mega.py) for key and attribute interoperability, integrity boundaries, tampered bytes, repeated short reads, quota responses, mixed metadata, folder selection and interruption |
 | Shared quota | Simulate a MEGA API delay, complete a web download, restart with the saved deadline, then return HTTP 509 on the first storage request. Check the elapsed time for both delays. Confirm only one MEGA file retries until data arrives and check all three files byte for byte |
@@ -26,35 +30,44 @@ just package
 | Archive publication | [Force exit](../tests/archive_restart.py) before and after the output move and after a user moves the folder. Reopen twice. Never replace the unrelated directory. Avoid automatically extracting again if the original output disappeared after publication |
 | Worker lifecycle | [Session tests](../tests/session.py) for pause, priority, retry, removal and quit, including a silent connection while a site challenge awaits an answer |
 | Archive formats | [Generated and public fixtures](../tests/extract.py) for ZIP, encrypted split 7z, RAR3/5 and encrypted headers. [Multipart downloads](../tests/rar_session.py) cover three RAR4/5 sets split into three volumes each, out-of-order parts, collisions, missing or incorrect passwords, a correct answer on the first try, and SHA-256 checks of the contents |
-| Desktop | A long paste, settings, selection, keyboard dispatch, pause and Finder-independent disk checks. [Full workflow](../tests/workflow.py) from ⌘V through a synthetic Snahp form and image question, base64 link, encrypted folder metadata, filtered review, quota wait, file verification and automatic extraction. Check cancel versus skip on protected batches, then select parts across two imports, exclude duplicates from totals and handle matching or conflicting passwords |
-| Bundle | [Unpack and check](../scripts/package.sh) the app, its signature, architecture, minimum OS, dependencies, notices and resources. Run a private desktop workflow against the unpacked decoder and profile |
+| Desktop | A long paste, settings, selection, keyboard dispatch, pause and Finder-independent disk checks. [Full workflow](../tests/workflow.py) from ⇧⌘V through a synthetic Snahp form and image question, base64 link, encrypted folder metadata, filtered review, quota wait, file verification and automatic extraction. Check cancel versus skip on protected batches, then select parts across two imports, exclude duplicates from totals and handle matching or conflicting passwords |
+| Bundle | [Unpack and check](../scripts/package.sh) the app, its signature, architecture, minimum OS, dependencies, notices and resources. Run the Stash workflow and archive extraction against the unpacked resources, including encrypted multipart RAR5 when cached |
 
 RAR test inputs are from [rarfile v4.2](https://github.com/markokr/rarfile/tree/v4.2/test/files) and [Cmdr’s synthetic fixtures](https://github.com/getcmdr/cmdr/tree/13ac3658af3a01cfe14dbc2302c292b3a06c8b67/crates/cmdr-archive/test-fixtures/rar). No user archives or site credentials are needed.
+
+## Update from the 0.1 preview
+
+A separate local run started the [MEGA restart and quota cases](../tests/mega.py) with the 0.1 test executable built from `8d4ad14`. The 0.2 executable built from `8bfb312` reopened those disposable databases. It resumed the interrupted transfer at the expected offset, verified the output bytes and honored the saved provider delay. The [archive checkpoints](../tests/archive_restart.py) also passed across the two builds before and after the output move and after a folder replacement. This exercise used temporary keys. It does not check the macOS prompt for an existing Keychain item after a signature change.
 
 ## Measurements
 
 | Workload | Observed |
 | --- | ---: |
-| 10,000 synthetic MEGA rows, seal and commit | 96 ms |
-| Reopen and load 10,000 rows | 10 ms |
-| Pause all / resume all | 70 / 67 ms |
-| Remove 5,000 completed rows from history | 26 ms |
-| 10,000 rows, minimum-size window, initial list layout | 19 ms, 9 reusable cells |
-| Search and name sort, visible transfer update, median / p95 | 1.12 / 1.71 ms |
-| Same list, one row completing, median / p95 | 0.22 / 0.50 ms |
-| 128 MiB simulated MEGA transfer, median | 746.7 MiB/s |
-| 8 and 128 MiB simulated MEGA transfers, maximum worker RSS | 12.2 MiB |
-| 128 MiB direct HTTP, median | 1,014.9 MiB/s |
-| Same endpoint and payload, system curl, median | 551.9 MiB/s |
+| 10,000 bookmarks, seal and commit / load / move half | 94 / 4 / 86 ms |
+| 20,000 bookmarks, seal and commit / load / move half | 182 / 9 / 170 ms |
+| 10,000 synthetic MEGA jobs, seal and commit / load | 100 / 10 ms |
+| Pause all / resume all at 10,000 jobs | 84 / 75 ms |
+| Clear 5,000 completed jobs from history | 29 ms |
+| 10,000 jobs, initial list layout | 21 ms, 13 reusable cells |
+| Search and name sort, visible transfer update, median / p95 | 1.19 / 2.55 ms |
+| Same list, one row completing, median / p95 | 1.72 / 5.01 ms |
+| 20,000 jobs in 200 subfolders, initial layout | 27 ms, 13 reusable cells |
+| Same tree, progress with root open then closed, median / p95 | 1.95 / 5.51 ms |
+| 128 MiB simulated MEGA transfer, median | 845.0 MiB/s |
+| 8 and 128 MiB simulated MEGA transfers, maximum worker RSS | 12.4 MiB |
+| 128 MiB direct HTTP, median | 1,038.4 MiB/s |
+| Same endpoint and payload, system curl, median | 700.6 MiB/s |
 
-[Queue timing](../packages/desk/src/measure.blood) includes actual SQLite operations, with a temporary key already available. [UI samples](../packages/desk/src/example.blood) use synthetic rows and offscreen AppKit redraws. The 100 progress updates and 60 completion updates time the UI pass only. They exclude network, database work, the window server and physical display latency.
+[Queue timing](../packages/desk/src/measure.blood) includes actual SQLite operations with a temporary key. Stash timing starts with prepared share metadata and excludes the host request. Moving half includes opening the sealed references, sealing the jobs and committing both tables. Loading reads rows from an open database.
+
+[UI samples](../packages/desk/src/example.blood) use synthetic rows and offscreen AppKit redraws. The 100 progress updates and 60 completion updates time the UI pass only. The 20,000-file sample checks the byte total on every update and collapses the root halfway through. Measurements exclude network, database work, the window server and physical display latency.
 
 [HTTP measurements](../tests/throughput.py) alternate the order of curl and Moro after warm-up. [MEGA measurements](../tests/mega_time.py) prepare independent encrypted fixtures before starting the timer. Both report five complete loopback saves including process startup and disk sync, followed by a separate hash check. The memory measurement belongs to a single transfer process. The origin, fixture generation and desktop are separate. Loopback throughput is sensitive to buffering, disk cache, process startup and scheduling. It cannot predict internet throughput or establish a general advantage over curl.
 
 ## Live coverage and release limits
 
-The [public SDK integration dataset](https://github.com/meganz/sdk/blob/v10.23.0/tests/integration/SdkTest_test.cpp#L12214-L12233) supplied a real-world compatibility check. A development transfer listed 1,615 files, downloaded a 638,933-byte sample, verified the provider integrity tag and discarded the sample. The later signed app independently verified the same listing through its metadata diagnostic in 1.11 seconds. No production quota was intentionally exhausted. The [SDK’s handling of transfer waits](https://github.com/meganz/sdk/blob/v10.23.0/src/transfer.cpp#L512-L540) informed the retry policy.
+During the earlier 0.1 preview, the [public SDK integration dataset](https://github.com/meganz/sdk/blob/v10.23.0/tests/integration/SdkTest_test.cpp#L12214-L12233) supplied a real-world compatibility check. A development transfer listed 1,615 files, downloaded a 638,933-byte sample, verified the provider integrity tag and discarded the sample. The later signed app independently verified the same listing through its metadata diagnostic in 1.11 seconds. No production quota was intentionally exhausted. The [SDK’s handling of transfer waits](https://github.com/meganz/sdk/blob/v10.23.0/src/transfer.cpp#L512-L540) informed the retry policy.
 
-A live protected Snahp post, a personal Keychain prompt, other macOS releases, external volumes and a full day of unattended transfers remain outside that evidence. Blood is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.23#readme). This app relies on macOS TLS and cryptographic primitives. Tests and instrumentation cannot certify memory safety or substitute for an independent security review.
+Live protected posts, personal Keychain prompts, VoiceOver use with a real screen reader, external volumes, other macOS releases and a full day of unattended transfers remain outside the automated evidence. Blood is [early pre-alpha](https://github.com/anomalyco/blood/tree/v0.0.23#readme). This app relies on macOS TLS and cryptographic primitives. Tests and instrumentation cannot certify memory safety or substitute for an independent security review.
 
 For first use, try a small authorized file in a new folder. Check a representative encrypted multipart collection, restart partway through and verify the saved and extracted contents before retiring another downloader. Public distribution also needs a project licensing decision, a redistribution review for the decoder, signing and notarization.
