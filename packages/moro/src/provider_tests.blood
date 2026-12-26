@@ -1,0 +1,8 @@
+namespace moro.tests
+
+test "match providers on DNS label boundaries" {
+    assert(moro.provider("mega.nz") == .Mega)
+    assert(moro.provider("links.snahp.it") == .Snahp)
+    assert(moro.provider("mega.nz.example") == .Direct)
+    assert(moro.provider("notlinks.snahp.it") == .Direct)
+}

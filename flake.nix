@@ -1,0 +1,23 @@
+{
+  description = "Moro download manager";
+  inputs.nixpkgs.url = "https://channels.nixos.org/nixpkgs-unstable/nixexprs.tar.zst";
+  outputs = { nixpkgs, ... }:
+    let
+      systems = [ "aarch64-darwin" "x86_64-linux" ];
+      each = f: nixpkgs.lib.genAttrs systems (system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          blood = import ./nix/blood.nix { inherit pkgs; };
+        in f pkgs blood);
+    in {
+      packages = each (_: blood: { inherit blood; });
+      devShells = each (pkgs: blood: {
+        default = pkgs.mkShellNoCC {
+          packages = [ blood pkgs.just pkgs.python3 pkgs.nixfmt ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.clang pkgs.lld ];
+          BLOOD_CC = if pkgs.stdenv.hostPlatform.isDarwin then "/usr/bin/clang" else "clang";
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin "unset DEVELOPER_DIR SDKROOT";
+        };
+      });
+    };
+}

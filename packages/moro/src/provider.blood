@@ -1,0 +1,18 @@
+/// Hosts with a dedicated resolution step.
+namespace moro
+
+@derive(Copy, Eq)
+pub enum Provider { Direct, Mega, Snahp }
+
+/// The caller supplies the parsed, lower-case DNS name, without a port.
+pub fn provider(host: str) -> Provider {
+    if host == "mega.nz" || host == "mega.co.nz" || host == "mega.io" ||
+        host == "www.mega.nz" || host == "www.mega.co.nz" {
+        return .Mega
+    }
+    if host == "lnk.snahp.eu" || host == "links.snahp.it" ||
+        host.ends_with(".lnk.snahp.eu") || host.ends_with(".links.snahp.it") {
+        return .Snahp
+    }
+    .Direct
+}

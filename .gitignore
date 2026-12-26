@@ -1,0 +1,6 @@
+/.work/
+/.direnv/
+/.blood/
+.DS_Store
+/target/
+/result
