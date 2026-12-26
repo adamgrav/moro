@@ -1,7 +1,7 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, Hash, std.tasks.Tasks } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, std.tasks.Tasks } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()
@@ -13,6 +13,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             return 0
         }
         if args[2] == "journal" { journal_checks(folder)?; return 0; }
+        if args[2] == "measure" { measure_queue(folder, std.num.parse_u64(args[3]) ?? return 2)?; return 0; }
         if args[2] == "archive" || args[2] == "wrong" || args[2] == "stop" {
             let bin = io(try std.sys.Fs.resolve(args[3]))?
             let profile = io(try std.sys.Fs.resolve("resources/extract.sb"))?

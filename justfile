@@ -17,6 +17,15 @@ test-core:
 test: test-core
     bash scripts/test.sh
 
+# Local-only performance samples. No personal queues or Keychain entries.
+bench:
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/probe
+    python3 -B tests/queue_time.py .work/probe
+    python3 -B tests/throughput.py .work/probe 128 5
+    blood build desk.preview.main --release -o .work/preview
+    .work/preview .work
+
 preview:
     mkdir -p .work
     blood build desk.preview.main --dev -o .work/preview

@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl, Hash }
+bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl }
 
 @derive(std.Json)
 struct Validator { tag: str = "", endpoint: str = "", size: u64 = 0 }

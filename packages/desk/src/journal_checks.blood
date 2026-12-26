@@ -24,6 +24,9 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
         defer Vault.close(move other)
         if move (try other.open(id, q.jobs[0].sealed)) is .Ok(_) { fail fault("Wrong key accepted") }
         let code = q.jobs[0].sealed.clone()
+        let boxed = vault.seal(id, samples[0].source)?
+        assert boxed != code && vault.open(id, boxed)?.url == samples[0].source.url
+        if move (try vault.open(id, "YQ==")) is .Ok(_) { fail fault("Truncated row accepted") }
         let corrupt = "AAAA${code[4..]}"
         if move (try vault.open(id, corrupt)) is .Ok(_) { fail fault("Tampered row accepted") }
         for i in 0..4 {

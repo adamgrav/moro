@@ -1,4 +1,4 @@
-"""A fresh EC key in memory. Nothing is written to the user's Keychain."""
+"""A fresh symmetric key in memory. Nothing is written to the user's Keychain."""
 from pathlib import Path
 import subprocess
 import sys

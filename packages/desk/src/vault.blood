@@ -1,65 +1,60 @@
 namespace desk
 
 pub shareable extern service Keys {
-    fn key(ephemeral: i32, create: i32) -> u64 = "moro_link_key";
-    fn release(key: u64) = "moro_key_release";
-    fn box(key: u64, seal: i32, input: [u8], mut out: [u8]) -> u64 = "moro_key_box";
+    fn load(ephemeral: i32, create: i32, mut key: [u8]) -> i32 = "moro_link_key";
 }
 
-pub shareable extern service Hash {
-    fn digest(input: [u8], mut out: [u8]) = "moro_fingerprint";
-}
-
-@derive(std.Json)
-struct Reference { id: u64, source: Source }
-
+// One Keychain lookup per session. A fresh nonce per row and the authenticated
+// job ID keep two saved links from being interchanged.
 linear struct Vault {
-    handle: u64 = 0
+    key: std.bytes.Bytes = std.bytes.Bytes.new()
     temporary: bool = false
 }
 
 fn Vault.unlock(mut v: Vault, create: bool) needs { Keys } fails { Fault } {
-    if v.handle != 0 { return }
-    v.handle = Keys.key(if v.temporary { 1 } else { 0 }, if create { 1 } else { 0 })
-    if v.handle == 0 { fail fault("Couldn't open Moro’s download key in Keychain") }
+    if !v.key.is_empty() { return }
+    let bytes = std.bytes.Bytes.zeroed(32)
+    if Keys.load(if v.temporary { 1 } else { 0 }, if create { 1 } else { 0 }, mut bytes.slice_mut(0, 32)) != 0 {
+        bytes.zeroize()
+        fail fault("Couldn't open Moro’s download key in Keychain")
+    }
+    v.key = move bytes
 }
 
-fn Vault.close(move v: Vault) needs { Keys } {
-    let Vault { handle, temporary: _ } = move v
-    if handle != 0 { Keys.release(handle) }
+fn Vault.close(move v: Vault) {
+    let Vault { key, temporary: _ } = move v
+    key.zeroize()
 }
 
-fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys } fails { Fault } {
+fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys, std.sys.Random } fails { Fault } {
     v.unlock(true)?
-    let plain = std.json.encode(Reference { id, source: source.clone() })
-    let cap = plain.len() + 256
-    let out = std.bytes.Bytes.zeroed(cap)
-    let n = Keys.box(v.handle, 1, std.bytes.of_str(plain), mut out.slice_mut(0, cap))
-    if n == 0 { fail fault("Couldn't protect the link") }
-    std.enc.base64_str(out.view_range(0, n), .Standard)
+    let message = fault("Couldn't protect the link")
+    let nonce = std.sys.Random.bytes(12) ?? fail message
+    let plain = std.json.encode(source)
+    let sealed = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(v.key.view_of(), nonce, std.bytes.of_str("Moro/$id"), std.bytes.of_str(plain), mut sealed) ?? fail message
+    let data = std.bytes.Bytes.from_vec(move nonce)
+    data.push_bytes(sealed.view_of())
+    std.enc.base64_str(data.view_of(), .Standard)
 }
 
 fn Vault.open(mut v: Vault, id: u64, sealed: str) -> Source needs { Keys } fails { Fault } {
     v.unlock(false)?
     let message = fault("Can't unlock this saved link. Add it again.")
     let data = std.enc.base64_decode_vec(std.bytes.of_str(sealed), .Standard) ?? fail message
-    let out = std.bytes.Bytes.zeroed(data.len())
-    defer out.zeroize()
-    let n = Keys.box(v.handle, 0, data, mut out.slice_mut(0, data.len()))
-    if n == 0 { fail message }
-    let item = std.json.decode_bytes<Reference>(out.view_range(0, n)) ?? fail message
-    if item.id != id { fail message }
-    item.source
+    if data.len() < 28 { fail message }
+    let plain = std.bytes.Bytes.new()
+    defer plain.zeroize()
+    std.crypto.aes_gcm_open(v.key.view_of(), data[..12], std.bytes.of_str("Moro/$id"), data[12..], mut plain) ?? fail message
+    std.json.decode_bytes<Source>(plain.view_of()) ?? fail message
 }
 
-fn fingerprint(src: Source) -> str needs { Hash } {
-    // A folder child and its individual public link identify the same file.
+fn fingerprint(src: Source) -> str {
     let key = if !src.id.is_empty() { "mega/${src.id}" } else { src.url.clone() }
     digest(key)
 }
 
-fn digest(key: str) -> str needs { Hash } {
-    let hash = std.bytes.Bytes.zeroed(32)
-    Hash.digest(std.bytes.of_str(key), mut hash.slice_mut(0, 32))
-    std.enc.base64_str(hash.view_of(), .UrlNoPad)
+fn digest(key: str) -> str {
+    let hash = std.crypto.sha256(std.bytes.of_str(key))
+    std.enc.base64_str(hash, .UrlNoPad)
 }

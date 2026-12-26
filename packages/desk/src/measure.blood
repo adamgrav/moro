@@ -1,0 +1,44 @@
+namespace desk
+
+fn measure_queue(path: str, count: u64) needs { Library, std.sys.Stdio } fails { Fault } {
+    if count == 0 || count > MAX_ROWS || count % 2 != 0 { fail fault("Choose an even queue size up to 20,000") }
+    let v = Vault { temporary: true }
+    defer Vault.close(move v)
+    let db = Store.open("$path/stats.db")?
+    defer Store.close(move db)
+    let q = db.load(path)?
+    assert q.jobs.is_empty()
+    let items: Vec<Item> = Vec.new()
+    for i in 0..count {
+        let src = Source { id: "$i", folder: "fakebulk", key: "dummy" }
+        items.push(Item { host: "mega.nz", source: src, path: "Example/Raw", name: "Library ${i + 1}.dng", size: 120000000 })
+    }
+    let start = std.sys.Clock.now()
+    let added = q.add(db, mut v, items)?
+    let saved = std.sys.Clock.now()
+    assert added == count
+    let restored = db.load(path)?
+    let loaded = std.sys.Clock.now()
+    assert restored.jobs.len() == count
+    for _ in 0..10 { assert q.choose(seconds()) == .Some(0) }
+    let chosen = std.sys.Clock.now()
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let begin = std.sys.Clock.now()
+    for i in 0..count { s.pause(bus, db, i)? }
+    let paused = std.sys.Clock.now()
+    assert s.q.choose(seconds()).is_none()
+    for i in 0..count { s.resume(db, i, false)? }
+    let resumed = std.sys.Clock.now()
+    assert s.q.choose(seconds()) == .Some(0)
+    for i in 0..count { s.q.jobs[i].phase = .Done }
+    let indices: Vec<u64> = Vec.new()
+    for i in 0..count { if i % 2 == 0 { indices.push(i) } }
+    let clearing = std.sys.Clock.now()
+    indices.reverse()
+    for i in indices { s.forget(bus, db, i)? }
+    let cleared = std.sys.Clock.now()
+    assert s.q.jobs.len() == count / 2
+    std.sys.Stdio.eprintln("$count files, add ${(saved-start)/1000000}ms, load ${(loaded-saved)/1000000}ms, choose ×10 ${(chosen-loaded)/1000000}ms, pause ${(paused-begin)/1000000}ms, resume ${(resumed-paused)/1000000}ms, clear half ${(cleared-clearing)/1000000}ms")
+}
