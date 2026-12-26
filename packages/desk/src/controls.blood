@@ -1,0 +1,165 @@
+namespace desk
+
+struct Theme {
+    dark: bool
+    base: u64
+    side: u64
+    well: u64
+    ink: u64
+    dim: u64
+    soft: u64
+    rule: u64
+    track: u64
+    accent: u64
+    fruit: u64
+    active: u64
+    selected: u64
+    mint: u64
+    red: u64
+    grape: u64
+    ocean: u64
+}
+
+fn theme(dark: bool) -> Theme {
+    if dark {
+        return Theme { dark, base: 0x202123, side: 0x191a1c, well: 0x2c2d30, ink: 0xf6f5f2,
+            dim: 0xb4b3b0, soft: 0x949597, rule: 0x353639, track: 0x414245, accent: 0xff956b,
+            fruit: 0xf35a2d, active: 0x472e26, selected: 0x382a26, mint: 0x66c79e,
+            red: 0xff7970, grape: 0xbe9bec, ocean: 0x74b3f3 }
+    }
+    Theme { dark, base: 0xffffff, side: 0xf5f5f4, well: 0xf3f4f5, ink: 0x232326,
+        dim: 0x626368, soft: 0x75767b, rule: 0xe9e9e9, track: 0xe7e7e7, accent: 0xba3b14,
+        fruit: 0xeb5022, active: 0xffe6d9, selected: 0xfff4ee, mint: 0x188358,
+        red: 0xca3d36, grape: 0x8e59be, ocean: 0x327bc1 }
+}
+
+fn appearance(window: u64, mode: u64) needs { Mac } {
+    let name = if mode == 2 { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" }
+    let look = if mode == 0 { 0 } else { one(Mac.cls(c"NSAppearance"), c"appearanceNamed:", ns(name)) }
+    set(window, c"setAppearance:", look)
+}
+
+fn dark_mode(window: u64) -> bool needs { Mac } {
+    let app = get(window, c"effectiveAppearance")
+    let matches = make(c"NSMutableArray")
+    set(matches, c"addObject:", ns("NSAppearanceNameAqua"))
+    set(matches, c"addObject:", ns("NSAppearanceNameDarkAqua"))
+    string(one(app, c"bestMatchFromAppearancesWithNames:", matches)) == "NSAppearanceNameDarkAqua"
+}
+
+fn view(parent: u64) -> u64 needs { Mac } {
+    let box = make(c"MoroView")
+    add(parent, box)
+    box
+}
+
+fn frame(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+fn at(obj: u64, r: Rect) needs { Mac } { place(obj, r.x, r.y, r.w, r.h) }
+fn box(parent: u64, r: Rect, tint: u64, radius: f64) -> u64 needs { Mac } {
+    let obj = view(parent)
+    at(obj, r)
+    paint(obj, tint, radius)
+    obj
+}
+
+fn erase(parent: u64) needs { Mac } {
+    let list = get(parent, c"subviews")
+    for i in 0..get(list, c"count") {
+        let _ = i
+        act(get(get(parent, c"subviews"), c"lastObject"), c"removeFromSuperview")
+    }
+}
+
+fn font(size: f64, weight: f64) -> u64 needs { Mac } {
+    Mac.pair(Mac.cls(c"NSFont"), Mac.sel(c"systemFontOfSize:weight:"), size, weight * 0.84)
+}
+
+fn text_style(obj: u64, size: f64, weight: f64, tint: u64) needs { Mac } {
+    set(obj, c"setFont:", font(size, weight))
+    set(obj, c"setTextColor:", colour(tint))
+}
+
+fn label(parent: u64, r: Rect, text: str, size: f64, weight: f64, tint: u64) -> u64 needs { Mac } {
+    let obj = one(Mac.cls(c"NSTextField"), c"labelWithString:", ns(text))
+    text_style(obj, size, weight, tint)
+    set(obj, c"setLineBreakMode:", 4)
+    set(obj, c"setMaximumNumberOfLines:", 1)
+    at(obj, r)
+    add(parent, obj)
+    obj
+}
+
+fn caption(parent: u64, r: Rect, text: str, size: f64, weight: f64, tint: u64) needs { Mac } {
+    let _ = label(parent, r, text, size, weight, tint)
+}
+
+fn align(parent: u64, r: Rect, text: str, size: f64, weight: f64, tint: u64, align: u64) needs { Mac } {
+    set(label(parent, r, text, size, weight, tint), c"setAlignment:", if align == 1 { 2 } else { 1 })
+}
+
+fn glyph(name: str, points: f64, weight: f64) -> u64 needs { Mac } {
+    let img = Mac.two(Mac.cls(c"NSImage"), Mac.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(name), 0)
+    let config = Mac.icon(Mac.cls(c"NSImageSymbolConfiguration"), Mac.sel(c"configurationWithPointSize:weight:"), points, weight)
+    one(img, c"imageWithSymbolConfiguration:", config)
+}
+
+fn picture(parent: u64, r: Rect, image: u64) -> u64 needs { Mac } {
+    let obj = one(Mac.cls(c"NSImageView"), c"imageViewWithImage:", image)
+    at(obj, r)
+    add(parent, obj)
+    obj
+}
+
+fn symbol(parent: u64, r: Rect, name: str, points: f64, weight: f64, tint: u64) needs { Mac } {
+    let obj = picture(parent, r, glyph(name, points, weight))
+    set(obj, c"setContentTintColor:", colour(tint))
+}
+
+fn connect(obj: u64, tag: u64) needs { Mac } {
+    set(obj, c"setTarget:", get(desktop(), c"delegate"))
+    set(obj, c"setAction:", Mac.sel(c"moroAction:"))
+    set(obj, c"setTag:", tag)
+}
+
+fn button(parent: u64, r: Rect, tag: u64, hint: str) -> u64 needs { Mac } {
+    let btn = make(c"NSButton")
+    set(btn, c"setTitle:", ns(""))
+    set(btn, c"setBordered:", 0)
+    set(btn, c"setButtonType:", 5)
+    set(btn, c"setAccessibilityLabel:", ns(hint))
+    connect(btn, tag)
+    at(btn, r)
+    add(parent, btn)
+    btn
+}
+
+fn hit(parent: u64, r: Rect, tag: u64, title: str) needs { Mac } {
+    let btn = button(parent, r, tag, title)
+    set(btn, c"setTransparent:", 1)
+}
+
+fn tool(parent: u64, r: Rect, tag: u64, name: str, hint: str, tint: u64) needs { Mac } {
+    let btn = button(parent, r, tag, hint)
+    set(btn, c"setImage:", glyph(name, 15.0, 0.1))
+    set(btn, c"setContentTintColor:", colour(tint))
+    set(btn, c"setToolTip:", ns(hint))
+}
+
+fn primary(parent: u64, r: Rect, tag: u64, title: str, t: Theme) needs { Mac } {
+    let bg = box(parent, r, t.fruit, r.h / 2.0)
+    symbol(bg, frame(12.0, 0.0, 18.0, r.h), "plus", 13.0, 0.45, 0xffffff)
+    caption(bg, frame(34.0, r.h / 2.0 - 8.5, r.w - 39.0, 18.0), title, 13.0, 0.36, 0xffffff)
+    hit(bg, frame(0.0, 0.0, r.w, r.h), tag, title)
+}
+
+fn scroller(parent: u64) -> (u64, u64) needs { Mac } {
+    let scroll = make(c"NSScrollView")
+    set(scroll, c"setHasVerticalScroller:", 1)
+    set(scroll, c"setAutohidesScrollers:", 1)
+    set(scroll, c"setDrawsBackground:", 0)
+    set(scroll, c"setScrollerStyle:", 1)
+    let doc = make(c"MoroView")
+    set(scroll, c"setDocumentView:", doc)
+    add(parent, scroll)
+    (scroll, doc)
+}

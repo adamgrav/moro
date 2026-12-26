@@ -1,0 +1,106 @@
+namespace desk
+
+// AppKit only on the main thread. Apple silicon passes a point/rect as
+// consecutive FP arguments. Use typed signatures for each message ABI.
+@repr(C)
+@derive(Copy)
+struct Rect { x: f64, y: f64, w: f64, h: f64 }
+@repr(C)
+@derive(Copy)
+struct Point { x: f64, y: f64 }
+
+pub extern service Mac {
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass";
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    fn subclass(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair";
+    fn register(cls: u64) = "objc_registerClassPair";
+    fn method(cls: u64, sel: u64, imp: u64, types: std.ffi.CStr) -> u8 = "class_addMethod";
+    fn associate(obj: u64, key: u64, value: u64, policy: u64) = "objc_setAssociatedObject";
+    fn lookup(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject";
+    fn release(obj: u64) = "objc_release";
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    fn pop(pool: u64) = "objc_autoreleasePoolPop";
+    fn send(obj: u64, cmd: u64) -> u64 = "objc_msgSend";
+    fn one(obj: u64, cmd: u64, a: u64) -> u64 = "objc_msgSend";
+    fn two(obj: u64, cmd: u64, a: u64, b: u64) -> u64 = "objc_msgSend";
+    fn three(obj: u64, cmd: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend";
+    fn four(obj: u64, cmd: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend";
+    fn native(obj: u64, cmd: u64, value: std.ffi.CStr) -> u64 = "objc_msgSend";
+    fn read(obj: u64, cmd: u64) -> Option<str> = "objc_msgSend";
+    fn real(obj: u64, cmd: u64, a: f64) -> u64 = "objc_msgSend";
+    fn pair(obj: u64, cmd: u64, a: f64, b: f64) -> u64 = "objc_msgSend";
+    fn quad(obj: u64, cmd: u64, a: f64, b: f64, c: f64, d: f64) -> u64 = "objc_msgSend";
+    fn frame(obj: u64, cmd: u64) -> Rect = "objc_msgSend";
+    fn point(obj: u64, cmd: u64) -> Point = "objc_msgSend";
+    fn rect(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64) -> u64 = "objc_msgSend";
+    fn rect_arg(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64, arg: u64) -> u64 = "objc_msgSend";
+    fn window(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64, style: u64, backing: u64, later: u8) -> u64 = "objc_msgSend";
+    fn next(obj: u64, cmd: u64, mask: u64, until: u64, mode: u64, take: u8) -> u64 = "objc_msgSend";
+    fn icon(obj: u64, cmd: u64, pt: f64, weight: f64) -> u64 = "objc_msgSend";
+    fn popup(obj: u64, cmd: u64, item: u64, x: f64, y: f64, view: u64) -> u8 = "objc_msgSend";
+    fn curve(obj: u64, cmd: u64, x: f64, y: f64, u: f64, v: f64, a: f64, b: f64) = "objc_msgSend";
+    fn round(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64, rx: f64, ry: f64) -> u64 = "objc_msgSend";
+    fn gradient(obj: u64, cmd: u64, path: u64, angle: f64) = "objc_msgSend";
+    fn image(obj: u64, cmd: u64, x: f64, y: f64, size: f64, h: f64, arg: u64, prop: f64) = "objc_msgSend";
+    @c_symbol("moro_flipped") fn flip() -> std.ffi.CFn<fn(u64, u64) -> u8>;
+    @c_symbol("moro_action") fn action() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("moro_quit") fn leave() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("moro_drag") fn drag() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("moro_drop") fn drop() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>;
+}
+
+fn get(obj: u64, selector: std.ffi.CStr) -> u64 needs { Mac } { Mac.send(obj, Mac.sel(selector)) }
+fn one(obj: u64, selector: std.ffi.CStr, arg: u64) -> u64 needs { Mac } { Mac.one(obj, Mac.sel(selector), arg) }
+fn set(obj: u64, selector: std.ffi.CStr, arg: u64) needs { Mac } { let _ = one(obj, selector, arg) }
+fn act(obj: u64, selector: std.ffi.CStr) needs { Mac } { let _ = get(obj, selector) }
+fn real(obj: u64, selector: std.ffi.CStr, value: f64) needs { Mac } { let _ = Mac.real(obj, Mac.sel(selector), value) }
+fn alloc(name: std.ffi.CStr) -> u64 needs { Mac } { get(Mac.cls(name), c"alloc") }
+fn auto(obj: u64) -> u64 needs { Mac } { get(obj, c"autorelease") }
+fn make(name: std.ffi.CStr) -> u64 needs { Mac } { auto(get(Mac.cls(name), c"new")) }
+fn desktop() -> u64 needs { Mac } { get(Mac.cls(c"NSApplication"), c"sharedApplication") }
+fn rect(obj: u64, name: std.ffi.CStr) -> Rect needs { Mac } { Mac.frame(obj, Mac.sel(name)) }
+fn place(obj: u64, x: f64, y: f64, w: f64, h: f64) needs { Mac } {
+    let _ = Mac.rect(obj, Mac.sel(c"setFrame:"), x, y, w, h)
+}
+fn add(parent: u64, child: u64) needs { Mac } { set(parent, c"addSubview:", child) }
+
+fn ns(value: str) -> u64 needs { Mac } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(value) ?? c""
+        Mac.native(Mac.cls(c"NSString"), Mac.sel(c"stringWithUTF8String:"), c)
+    }
+}
+
+fn string(obj: u64) -> str needs { Mac } {
+    if obj == 0 { return "" }
+    (Mac.read(obj, Mac.sel(c"UTF8String")) ?? "").clone()
+}
+
+fn label_value(obj: u64) -> str needs { Mac } { string(get(obj, c"stringValue")) }
+fn file_url(path: str) -> u64 needs { Mac } { one(Mac.cls(c"NSURL"), c"fileURLWithPath:", ns(path)) }
+
+fn colour(rgb: u64) -> u64 needs { Mac } {
+    Mac.quad(Mac.cls(c"NSColor"), Mac.sel(c"colorWithSRGBRed:green:blue:alpha:"),
+        ((rgb >> 16) & 255).to_f64() / 255.0, ((rgb >> 8) & 255).to_f64() / 255.0, (rgb & 255).to_f64() / 255.0, 1.0)
+}
+
+fn paint(obj: u64, rgb: u64, radius: f64) needs { Mac } {
+    set(obj, c"setWantsLayer:", 1)
+    let layer = get(obj, c"layer")
+    set(layer, c"setBackgroundColor:", get(colour(rgb), c"CGColor"))
+    real(layer, c"setCornerRadius:", radius)
+}
+
+fn png(rep: u64, path: str) -> bool needs { Mac } {
+    let data = Mac.two(rep, Mac.sel(c"representationUsingType:properties:"), 4, get(Mac.cls(c"NSDictionary"), c"dictionary"))
+    Mac.two(data, Mac.sel(c"writeToFile:atomically:"), ns(path), 1) != 0
+}
+
+fn capture(view: u64, path: str) -> bool needs { Mac } {
+    act(view, c"layoutSubtreeIfNeeded")
+    act(view, c"displayIfNeeded")
+    let r = rect(view, c"bounds")
+    let bitmap = Mac.rect(view, Mac.sel(c"bitmapImageRepForCachingDisplayInRect:"), 0.0, 0.0, r.w, r.h)
+    let _ = Mac.rect_arg(view, Mac.sel(c"cacheDisplayInRect:toBitmapImageRep:"), 0.0, 0.0, r.w, r.h, bitmap)
+    png(bitmap, path)
+}

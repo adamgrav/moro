@@ -1,0 +1,71 @@
+namespace desk
+
+const TERMINATE: u64 = 99999
+const DROPPED: u64 = 99998
+
+fn commands() -> u64 needs { Mac } { Mac.lookup(desktop(), Mac.sel(c"moroActions")) }
+fn send_action(tag: u64) needs { Mac } {
+    set(commands(), c"addObject:", one(Mac.cls(c"NSNumber"), c"numberWithUnsignedLongLong:", tag))
+}
+
+fn pop_action() -> u64 needs { Mac } {
+    let list = commands()
+    if get(list, c"count") == 0 { return 0 }
+    let tag = get(get(list, c"firstObject"), c"unsignedLongLongValue")
+    set(list, c"removeObjectAtIndex:", 0)
+    tag
+}
+
+@c_fn("moro_flipped")
+pub fn flipped(_view: u64, _sel: u64) -> u8 { 1 }
+
+@c_fn("moro_action")
+pub fn picked(_delegate: u64, _sel: u64, item: u64) needs { Mac } {
+    send_action(get(item, c"tag"))
+}
+
+@c_fn("moro_quit")
+pub fn quitting(_obj: u64, _sel: u64, _app: u64) -> u64 needs { Mac } {
+    send_action(TERMINATE)
+    0
+}
+
+@c_fn("moro_drag")
+pub fn dragged(_obj: u64, _sel: u64, _info: u64) -> u64 { 1 }
+
+fn paste_text(board: u64) -> str needs { Mac } {
+    let text = string(one(board, c"stringForType:", ns("public.utf8-plain-text")))
+    if text.is_empty() { return string(one(board, c"stringForType:", ns("public.url"))) }
+    text
+}
+
+@c_fn("moro_drop")
+pub fn dropped(_obj: u64, _sel: u64, info: u64) -> u8 needs { Mac } {
+    let text = paste_text(get(info, c"draggingPasteboard"))
+    if text.is_empty() { return 0 }
+    Mac.associate(desktop(), Mac.sel(c"moroDropText"), ns(text), 1)
+    send_action(DROPPED)
+    1
+}
+
+fn install() -> u64 needs { Mac } {
+    let view = Mac.subclass(Mac.cls(c"NSView"), c"MoroView", 0)
+    let _ = Mac.method(view, Mac.sel(c"isFlipped"), Mac.flip().raw(), c"B@:")
+    let _ = Mac.method(view, Mac.sel(c"draggingEntered:"), Mac.drag().raw(), c"Q@:@")
+    let _ = Mac.method(view, Mac.sel(c"performDragOperation:"), Mac.drop().raw(), c"B@:@")
+    Mac.register(view)
+    let cls = Mac.subclass(Mac.cls(c"NSObject"), c"MoroDelegate", 0)
+    let _ = Mac.method(cls, Mac.sel(c"moroAction:"), Mac.action().raw(), c"v@:@")
+    let _ = Mac.method(cls, Mac.sel(c"applicationShouldTerminate:"), Mac.leave().raw(), c"Q@:@")
+    Mac.register(cls)
+    let delegate = auto(get(cls, c"new"))
+    Mac.associate(desktop(), Mac.sel(c"moroActions"), make(c"NSMutableArray"), 1)
+    Mac.associate(desktop(), Mac.sel(c"moroDelegate"), delegate, 1)
+    set(desktop(), c"setDelegate:", delegate)
+    delegate
+}
+
+fn poll(delay: f64) -> u64 needs { Mac } {
+    let deadline = Mac.real(Mac.cls(c"NSDate"), Mac.sel(c"dateWithTimeIntervalSinceNow:"), delay)
+    Mac.next(desktop(), Mac.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), std.u64.MAX, deadline, ns("kCFRunLoopDefaultMode"), 1)
+}

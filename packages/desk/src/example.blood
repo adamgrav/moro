@@ -1,0 +1,51 @@
+namespace desk
+
+fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) -> Job {
+    Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "" }
+}
+
+fn samples() -> Session {
+    let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
+    q.jobs.push(sample(1, "Tangerine — graded masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
+    q.jobs.push(sample(2, "Sicily, spring 2026.mov", .Busy, 975000000, 263000000, "media.example.org"))
+    q.jobs.push(sample(3, "Tangerine — graded masters.part2.rar", .Queued, 1440000000, 0, "mega.nz"))
+    q.jobs.push(sample(4, "Orchard field recordings.flac", .Paused, 310000000, 122000000, "mega.nz"))
+    q.jobs.push(sample(5, "Installation notes.pdf", .Failed, 2810000, 0, "docs.example.org"))
+    q.jobs[4].issue = "File no longer available"
+    q.jobs.push(sample(6, "Film scans 06.zip", .Done, 3700000000, 3700000000, "mega.nz"))
+    q.jobs[5].extracted = "/Example/Film scans 06"
+    q.jobs.push(sample(7, "Etna at dusk.tiff", .Done, 73303040, 73303040, "files.example.org"))
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    s.rates.insert(1, Meter { since: 0, last: 0, rate: 14320000 })
+    s.rates.insert(2, Meter { since: 0, last: 0, rate: 7300000 })
+    s
+}
+
+pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let start_time = std.sys.Clock.now()
+    let pool = Mac.pool()
+    defer Mac.pop(pool)
+    let out = std.sys.Env.arg(0) ?? return 2
+    let app = desktop()
+    set(app, c"setActivationPolicy:", 2)
+    let _ = install()
+    act(app, c"finishLaunching")
+    let s = samples()
+    let ui = Window.open(s.q.prefs)
+    for mode in 1..=4 {
+        if mode == 3 {
+            let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), 890.0, 568.0)
+            s.q.jobs[0].name = "A stratospherically long filename to confirm how the window truncates a title.part34.rar"
+        }
+        if mode == 4 { s.q.jobs.clear(); s.rates.clear(); s.changed = true }
+        appearance(ui.id, if mode == 2 { 2 } else { 1 })
+        ui.show(mut s)
+        act(ui.root, c"display")
+        let name = match mode { 1 => "light", 2 => "dark", 3 => "small", _ => "empty" }
+        if !capture(ui.root, "$out/$name.png") { return 1 }
+        let r = rect(ui.root, c"bounds")
+        std.sys.Stdio.eprintln("$name ${r.w}×${r.h} at ${(std.sys.Clock.now() - start_time) / 1000000} ms")
+    }
+    act(ui.id, c"close")
+    0
+}

@@ -1,0 +1,222 @@
+namespace desk
+
+const SIDE: f64 = 210.0
+const TOP: f64 = 112.0
+const FOOT: f64 = 43.0
+const HEIGHT: f64 = 76.0
+
+const ADD: u64 = 1
+const PASTE: u64 = 2
+const PLAY_ALL: u64 = 3
+const HOLD_ALL: u64 = 4
+const BROWSE: u64 = 5
+const SETTINGS: u64 = 6
+const FOCUS: u64 = 7
+const ORDER: u64 = 8
+const CLEAR: u64 = 9
+const CANCEL_LOOKUP: u64 = 10
+const HELP: u64 = 11
+const FILTER: u64 = 100
+const ROW: u64 = 1000
+
+struct Cell { view: u64, signature: str = "", index: u64 = 0 }
+
+struct List {
+    scroll: u64
+    doc: u64
+    cells: Vec<Cell>
+    indices: Vec<u64>
+    counts: Vec<u64>
+    page: u64 = 0
+    selected: u64 = 0
+    query: str = ""
+    sort: u64 = 0
+    y: f64 = 0.0
+}
+
+fn filter_name(i: u64) -> str {
+    match i {
+        1 => "Downloading"
+        2 => "Waiting"
+        3 => "Paused"
+        4 => "Completed"
+        5 => "Needs Attention"
+        6 => "MEGA"
+        7 => "Web"
+        _ => "All Downloads"
+    }
+}
+
+fn filter_symbol(i: u64) -> str {
+    match i {
+        1 => "arrow.down.circle"
+        2 => "clock"
+        3 => "pause.circle"
+        4 => "checkmark.circle"
+        5 => "exclamationmark.triangle"
+        6 => "cloud"
+        7 => "globe"
+        _ => "tray"
+    }
+}
+
+fn category(job: Job) -> u64 {
+    match job.phase {
+        .Queued | .Waiting => 2
+        .Busy | .Publishing => 1
+        .Paused => 3
+        .Done => 4
+        .Failed => 5
+    }
+}
+
+fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.issue.is_empty()) }
+
+fn List.refresh(mut list: List, q: Queue) {
+    list.indices.clear()
+    list.counts = Vec.filled<u64>(8, 0)
+    let query = std.text.lower(list.query.trim())
+    let done: Vec<u64> = Vec.new()
+    let found = false
+    for i in 0..q.jobs.len() {
+        let j = q.jobs[i]
+        let group = category(j)
+        let provider: u64 = if j.host == "mega.nz" { 6 } else { 7 }
+        list.counts[0] += 1
+        list.counts[group] += 1
+        list.counts[provider] += 1
+        let needs_help = attention(j)
+        if needs_help && group != 5 { list.counts[5] += 1 }
+        let page = list.page
+        if page != 0 && page != provider && page != group && !(page == 5 && needs_help) { continue }
+        if !query.is_empty() && !std.text.lower(j.name).contains(query) && !j.host.contains(query) &&
+            !std.text.lower(j.group).contains(query) { continue }
+        if list.selected == j.id { found = true }
+        if group == 4 { done.push(i) } else { list.indices.push(i) }
+    }
+    if !found { list.selected = 0 }
+    done.reverse()
+    for i in done { list.indices.push(i) }
+    if list.sort == 1 { list.indices.sort_by_key({ i => std.text.lower(q.jobs[i].name) }) }
+    if list.sort == 2 { list.indices.sort_by_key({ i => std.u64.MAX - q.jobs[i].size }) }
+    if list.sort == 3 { list.indices.sort_by_key({ i => category(q.jobs[i]) }) }
+}
+
+fn List.scroll_to(list: List, y: f64) needs { Mac } {
+    let clip = get(list.scroll, c"contentView")
+    let _ = Mac.pair(clip, Mac.sel(c"scrollToPoint:"), 0.0, std.f64.max(0.0, y))
+    set(list.scroll, c"reflectScrolledClipView:", clip)
+}
+
+fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
+    let n = list.indices.len()
+    if n == 0 { return }
+    let pos: u64 = 0
+    for i in 0..n {
+        if q.jobs[list.indices[i]].id == list.selected {
+            if up { pos = if i == 0 { 0 } else { i - 1 } }
+            else { pos = std.num.min(i + 1, n - 1) }
+            break
+        }
+    }
+    list.selected = q.jobs[list.indices[pos]].id
+    let viewport = rect(get(list.scroll, c"contentView"), c"bounds")
+    let y = pos.to_f64() * HEIGHT
+    if y < viewport.y { list.scroll_to(y) }
+    else if y + HEIGHT > viewport.y + viewport.h { list.scroll_to(y + HEIGHT - viewport.h) }
+}
+
+fn state_text(s: Session, j: Job, now: u64) -> str {
+    if j.id == s.unpacking { return "Extracting…" }
+    let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
+    if after > now && (j.phase == .Waiting || j.phase == .Queued) {
+        let interval = moro.interval(after - now)
+        if j.host == "mega.nz" && s.q.prefs.mega_after > now { return "Quota · $interval" }
+        return "Retry in $interval"
+    }
+    match j.phase {
+        .Busy => {
+            if s.remove.contains(j.id) { return "Removing…" }
+            let rate = s.rate(j.id)
+            if rate > 0 && j.size > j.bytes { return "${moro.interval((j.size - j.bytes) / rate)} left" }
+            if j.bytes == 0 { "Connecting…" } else { "Downloading" }
+        }
+        .Publishing => "Finishing…"
+        .Queued | .Waiting => if j.priority > 0 { "Up next" } else { "Queued" }
+        .Failed => "Needs attention"
+        .Paused => "Paused"
+        .Done => if !j.issue.is_empty() { "Check archive" }
+            else if j.extracted.is_empty() { "Completed" } else { "Extracted" }
+    }
+}
+
+fn file_shape(name: str, t: Theme) -> (str, u64) {
+    let ext = std.text.ascii_lower_str((std.path.extension(name) ?? "").clone())
+    if moro.volume(name).is_some() { return ("shippingbox.fill", 0xda8836) }
+    if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" { return ("film.fill", t.grape) }
+    if ext == "wav" || ext == "mp3" || ext == "flac" || ext == "aiff" || ext == "m4a" { return ("waveform", t.mint) }
+    if ext == "jpg" || ext == "png" || ext == "heic" || ext == "tiff" || ext == "dng" { return ("photo.fill", t.ocean) }
+    if ext == "pdf" { return ("doc.text.fill", t.red) }
+    if ext == "dmg" || ext == "iso" { return ("externaldrive.fill", t.soft) }
+    ("doc.fill", t.ocean)
+}
+
+fn host_name(host: str) -> str { if host == "mega.nz" { "MEGA" } else { host.clone() } }
+
+fn row_button(j: Job, unpacking: u64) -> (str, str) {
+    if j.id == unpacking { return ("stop.fill", "Stop extraction") }
+    match j.phase {
+        .Done => if !j.issue.is_empty() { ("shippingbox", "Extract archive") }
+            else { ("folder", "Reveal in Finder") }
+        .Busy | .Publishing | .Queued => ("pause.fill", "Pause")
+        .Paused => ("play.fill", "Resume")
+        .Waiting | .Failed => ("arrow.clockwise", "Retry")
+    }
+}
+
+fn paint_row(parent: u64, s: Session, j: Job, slot: u64, w: f64, t: Theme, selected: bool, now: u64) needs { Mac } {
+    let tag = ROW + slot * 10
+    let bg = if selected { t.selected } else { t.base }
+    paint(parent, bg, 0.0)
+    let (icon, tint) = file_shape(j.name, t)
+    let plate = box(parent, frame(25.0, 18.0, 40.0, 40.0), t.well, 11.0)
+    let wash = Mac.real(colour(tint), Mac.sel(c"colorWithAlphaComponent:"), if t.dark { 0.18 } else { 0.105 })
+    set(get(plate, c"layer"), c"setBackgroundColor:", get(wash, c"CGColor"))
+    symbol(plate, frame(0.0, 0.0, 40.0, 40.0), icon, 19.0, 0.0, tint)
+    let width = std.f64.min(219.0, w * 0.28)
+    let x = w - width - 122.0
+    let title = label(parent, frame(79.0, 18.0, x - 96.0, 21.0), j.name, 14.0, 0.235, t.ink)
+    set(title, c"setLineBreakMode:", 5)
+    let source = host_name(j.host)
+    let total = if j.size > 0 || j.phase == .Done { moro.size_text(j.size) } else { "Unknown size" }
+    let size = if j.bytes > 0 && j.phase != .Done { "${moro.size_text(j.bytes)} of $total" } else { total.clone() }
+    let sub = if !j.issue.is_empty() && j.phase != .Waiting { j.issue.clone() }
+        else if !j.group.is_empty() { "$source  ·  $size  ·  ${j.group}" }
+        else { "$source  ·  $size" }
+    caption(parent, frame(79.0, 41.0, x - 96.0, 18.0), sub, 12.0, 0.0, if attention(j) { t.red } else { t.dim })
+    let status = state_text(s, j, now)
+    if j.phase == .Busy || (j.phase == .Paused && j.bytes > 0) {
+        let active = j.phase == .Busy
+        let accent = if active { t.fruit } else { t.soft }
+        let rate = s.rate(j.id)
+        let left = if active && rate > 0 { "${moro.size_text(rate)}/s" } else { status.clone() }
+        caption(parent, frame(x, 20.0, width - 76.0, 17.0), left, 12.0, 0.25, if active { t.ink } else { t.dim })
+        let ratio = if j.size > 0 { std.f64.min(1.0, j.bytes.to_f64() / j.size.to_f64()) } else { 0.0 }
+        let percent = if j.size == 0 { "" } else { "${(ratio * 100.0).to_u64()}%" }
+        let detail = if active && rate > 0 { status.clone() } else { percent.clone() }
+        align(parent, frame(x + 54.0, 20.0, width - 54.0, 17.0), detail, 12.0, 0.0, t.dim, 1)
+        let _ = box(parent, frame(x, 46.0, width, 5.0), t.track, 2.5)
+        if ratio > 0.0 { let _ = box(parent, frame(x, 46.0, std.f64.max(5.0, width * ratio), 5.0), accent, 2.5) }
+    } else {
+        let shade = if attention(j) { t.red } else if j.id == s.unpacking { t.accent } else if j.phase == .Done { t.mint } else { t.dim }
+        let mark = if attention(j) { "exclamationmark.circle" } else if j.id == s.unpacking { "shippingbox" }
+            else if j.phase == .Done { "checkmark.circle.fill" } else { filter_symbol(category(j)) }
+        symbol(parent, frame(x - 1.0, 25.0, 18.0, 26.0), mark, 13.5, 0.18, shade)
+        caption(parent, frame(x + 22.0, 29.0, width - 20.0, 19.0), status, 13.0, 0.14, shade)
+    }
+    let _ = box(parent, frame(25.0, HEIGHT - 1.0, w - 50.0, 1.0), t.rule, 0.0)
+    hit(parent, frame(0.0, 0.0, w - 93.0, HEIGHT), tag, "${j.name}, $source, $size, $status")
+    let (action, help) = row_button(j, s.unpacking)
+    tool(parent, frame(w - 91.0, 20.0, 35.0, 36.0), tag + 1, action, help, t.dim)
+    tool(parent, frame(w - 54.0, 20.0, 34.0, 36.0), tag + 2, "ellipsis", "More actions", t.dim)
+}

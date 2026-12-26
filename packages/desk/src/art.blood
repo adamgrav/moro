@@ -1,0 +1,6 @@
+namespace desk.art
+
+/// Generate every app icon size from the same vector drawing used in the UI.
+pub fn main() -> u8 {
+    provide { std.sys.Host, desk.Mac, desk.Graphics } { desk.icons() }
+}

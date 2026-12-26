@@ -1,0 +1,187 @@
+namespace desk
+
+struct Window {
+    id: u64
+    root: u64
+    sidebar: u64
+    top: u64
+    search: u64
+    footer: u64
+    empty: u64
+    list: List
+    dark: bool = false
+    width: f64 = 0.0
+    height: f64 = 0.0
+    header_key: str = ""
+    footer_key: str = ""
+    last_click: u64 = 0
+    last_time: u64 = 0
+}
+
+fn new_window(title: str, w: f64, h: f64, style: u64) -> u64 needs { Mac } {
+    let win = auto(Mac.window(alloc(c"NSWindow"), Mac.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, w, h, style, 2, 0))
+    set(win, c"setReleasedWhenClosed:", 0)
+    set(win, c"setTitle:", ns(title))
+    act(win, c"center")
+    win
+}
+
+fn Window.open(prefs: Prefs) -> Window needs { Mac } {
+    let id = new_window("Moro", 1040.0, 682.0, 32783)
+    let _ = Mac.pair(id, Mac.sel(c"setContentMinSize:"), 890.0, 568.0)
+    set(id, c"setTitleVisibility:", 1)
+    set(id, c"setTitlebarAppearsTransparent:", 1)
+    set(id, c"setMovableByWindowBackground:", 1)
+    appearance(id, prefs.appearance)
+    let root = make(c"MoroView")
+    set(id, c"setContentView:", root)
+    let types = make(c"NSMutableArray")
+    set(types, c"addObject:", ns("public.url"))
+    set(types, c"addObject:", ns("public.utf8-plain-text"))
+    set(root, c"registerForDraggedTypes:", types)
+    let sidebar = view(root)
+    let top = view(root)
+    let footer = view(root)
+    let search = make(c"NSSearchField")
+    set(search, c"setPlaceholderString:", ns("Search downloads"))
+    set(search, c"setSendsSearchStringImmediately:", 1)
+    set(search, c"setFont:", font(13.0, 0.0))
+    add(root, search)
+    let (scroll, doc) = scroller(root)
+    let empty = view(root)
+    let list = List { scroll, doc, cells: Vec.new(), indices: Vec.new(), counts: Vec.new() }
+    Window { id, root, sidebar, top, search, footer, empty, list }
+}
+
+fn Window.resize(mut ui: Window, t: Theme, w: f64, h: f64) needs { Mac } {
+    ui.header_key = ""
+    ui.footer_key = ""
+    ui.width = w
+    ui.height = h
+    ui.dark = t.dark
+    let x = w - SIDE
+    set(ui.id, c"setBackgroundColor:", colour(t.base))
+    paint(ui.root, t.base, 0.0)
+    paint(ui.sidebar, t.side, 0.0)
+    place(ui.sidebar, 0.0, 0.0, SIDE, h)
+    place(ui.top, SIDE, 0.0, x, TOP)
+    place(ui.footer, SIDE, h - FOOT, x, FOOT)
+    place(ui.list.scroll, SIDE, TOP, x, h - TOP - FOOT)
+    place(ui.empty, SIDE, TOP, x, h - TOP - FOOT)
+    let field_width = std.f64.min(224.0, x - 440.0)
+    place(ui.search, w - field_width - 149.0, 23.0, field_width, 29.0)
+    for i in 0..ui.list.cells.len() { ui.list.cells[i].signature = "" }
+}
+
+fn Window.nav(ui: Window, t: Theme, i: u64, y: f64) needs { Mac } {
+    let pane = ui.sidebar
+    let chosen = ui.list.page == i
+    let ink = if chosen { t.accent } else { t.ink }
+    let glyph_tint = if chosen { t.accent } else { t.dim }
+    let r = frame(12.0, y, SIDE - 24.0, 34.0)
+    if chosen { let _ = box(pane, r, t.active, 9.0) }
+    symbol(pane, frame(22.0, y + 3.0, 21.0, 28.0), filter_symbol(i), 15.0, 0.15, glyph_tint)
+    caption(pane, frame(50.0, y + 8.0, 115.0, 19.0), filter_name(i), 13.0, if chosen { 0.27 } else { 0.0 }, ink)
+    let n = ui.list.counts[i]
+    if n > 0 {
+        align(pane, frame(SIDE - 62.0, y + 9.0, 38.0, 18.0), "$n", 12.0, 0.27, if chosen { ink } else { t.soft }, 1)
+    }
+    hit(pane, r, FILTER + i, "${filter_name(i)}, $n")
+}
+
+fn Window.navigation(ui: Window, t: Theme) needs { Mac, Graphics } {
+    let pane = ui.sidebar
+    erase(pane)
+    let _ = box(pane, frame(SIDE - 1.0, 0.0, 1.0, ui.height), t.rule, 0.0)
+    let _ = picture(pane, frame(19.0, 44.0, 40.0, 40.0), brand(40.0))
+    caption(pane, frame(64.0, 50.0, 124.0, 33.0), "Moro", 23.0, 0.46, t.ink)
+    for i in 0..6 { ui.nav(t, i, 108.0 + 37.0 * i.to_f64()) }
+    let _ = box(pane, frame(23.0, 346.0, SIDE - 46.0, 1.0), t.rule, 0.0)
+    caption(pane, frame(24.0, 366.0, 160.0, 20.0), "Sources", 12.0, 0.36, t.soft)
+    ui.nav(t, 6, 389.0)
+    ui.nav(t, 7, 426.0)
+    let y = ui.height - 54.0
+    symbol(pane, frame(22.0, y, 22.0, 34.0), "gearshape", 16.0, 0.1, t.dim)
+    caption(pane, frame(50.0, y + 8.0, 126.0, 20.0), "Settings", 13.0, 0.11, t.ink)
+    hit(pane, frame(12.0, y, SIDE - 24.0, 34.0), SETTINGS, "Settings")
+}
+
+fn Window.header(ui: Window, t: Theme) needs { Mac } {
+    let pane = ui.top
+    erase(pane)
+    let w = ui.width - SIDE
+    let title = filter_name(ui.list.page)
+    caption(pane, frame(24.0, 21.0, 280.0, 35.0), title, 23.0, 0.4, t.ink)
+    primary(pane, frame(w - 137.0, 19.0, 112.0, 35.0), ADD, "Add Links", t)
+    let active = ui.list.counts[1] + ui.list.counts[2] > 0
+    let name = if active { "Pause All" } else { "Resume All" }
+    let colour = if !active && ui.list.counts[3] == 0 { t.soft } else { t.dim }
+    symbol(pane, frame(24.0, 69.0, 15.0, 28.0), if active { "pause.fill" } else { "play.fill" }, 11.0, 0.0, colour)
+    caption(pane, frame(44.0, 75.0, 98.0, 19.0), name, 12.5, 0.24, colour)
+    hit(pane, frame(19.0, 67.0, 101.0, 31.0), if active { HOLD_ALL } else { PLAY_ALL }, name)
+    let _ = box(pane, frame(128.0, 76.0, 1.0, 15.0), t.track, 0.0)
+    let n = ui.list.indices.len()
+    let count = if n == 1 { "1 file" } else { "$n files" }
+    caption(pane, frame(145.0, 75.0, 180.0, 19.0), count, 12.5, 0.0, t.soft)
+    if ui.list.page == 4 && n > 0 {
+        align(pane, frame(w - 350.0, 75.0, 155.0, 19.0), "Clear History", 12.5, 0.15, t.dim, 1)
+        hit(pane, frame(w - 310.0, 66.0, 120.0, 32.0), CLEAR, "Clear completed items")
+    }
+    let order = match ui.list.sort { 1 => "Name", 2 => "Size", 3 => "Status", _ => "Queue order" }
+    align(pane, frame(w - 180.0, 75.0, 130.0, 19.0), order, 12.5, 0.2, t.dim, 1)
+    symbol(pane, frame(w - 42.0, 70.0, 17.0, 26.0), "arrow.up.arrow.down", 12.0, 0.2, t.dim)
+    hit(pane, frame(w - 151.0, 65.0, 132.0, 34.0), ORDER, "Sort list")
+    let _ = box(pane, frame(0.0, TOP - 1.0, w, 1.0), t.rule, 0.0)
+}
+
+fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac } {
+    let pane = ui.footer
+    let w = ui.width - SIDE
+    let speed: u64 = 0
+    for meter in s.rates.values_view() { speed += meter.rate }
+    let busy = ui.list.counts[1]
+    let name = (std.path.file_name(s.q.prefs.destination) ?? "Downloads").clone()
+    let status = if !s.checking.is_empty() { s.checking.clone() }
+        else if busy > 0 { "${moro.size_text(speed)}/s   ·   $busy active" }
+        else if s.unpacking > 0 { "Extracting archive…" }
+        else if ui.list.counts[3] > 0 { "Downloads paused" }
+        else if ui.list.counts[2] > 0 { "Waiting to download" }
+        else { "Ready" }
+    let key = "$status/$name"
+    if key == ui.footer_key { return }
+    ui.footer_key = move key
+    erase(pane)
+    let _ = box(pane, frame(0.0, 0.0, w, 1.0), t.rule, 0.0)
+    symbol(pane, frame(24.0, 8.0, 17.0, 28.0), if busy > 0 { "arrow.down" } else { "waveform.path.ecg" },
+        13.0, 0.27, if busy > 0 { t.fruit } else { t.dim })
+    caption(pane, frame(47.0, 14.0, 240.0, 19.0), status, 12.0, 0.09, t.dim)
+    if !s.checking.is_empty() {
+        tool(pane, frame(220.0, 6.0, 27.0, 31.0), CANCEL_LOOKUP, "xmark.circle", "Cancel import", t.dim)
+    }
+    align(pane, frame(w - 290.0, 14.0, 239.0, 18.0), name, 12.0, 0.15, t.dim, 1)
+    symbol(pane, frame(w - 44.0, 7.0, 20.0, 28.0), "folder", 13.5, 0.12, t.dim)
+    hit(pane, frame(w - 200.0, 1.0, 183.0, FOOT - 1.0), BROWSE, "Open download folder")
+}
+
+fn Window.blank(ui: Window, t: Theme) needs { Mac, Graphics } {
+    let pane = ui.empty
+    erase(pane)
+    let show = ui.list.indices.is_empty()
+    set(pane, c"setHidden:", if show { 0 } else { 1 })
+    if !show { return }
+    let w = ui.width - SIDE
+    let y = (ui.height - TOP - FOOT) / 2.0 - 120.0
+    let searching = !ui.list.query.is_empty()
+    let fresh = ui.list.counts[0] == 0 && !searching
+    if fresh {
+        let _ = picture(pane, frame(w / 2.0 - 44.0, y, 88.0, 88.0), brand(88.0))
+    } else {
+        symbol(pane, frame(w / 2.0 - 44.0, y, 88.0, 88.0), if searching { "magnifyingglass" } else { filter_symbol(ui.list.page) }, 39.0, 0.0, t.soft)
+    }
+    let title = if fresh { "Drop links here" } else if searching { "No matching downloads" } else { "Nothing here yet" }
+    let note = if fresh { "Paste with ⌘V or add links to review them first." }
+        else if searching { "Try a different filename or source." } else { "New items will appear here automatically." }
+    align(pane, frame(0.0, y + 103.0, w, 32.0), title, 22.0, 0.47, t.ink, 2)
+    align(pane, frame(0.0, y + 141.0, w, 25.0), note, 14.0, 0.0, t.dim, 2)
+    if fresh { primary(pane, frame(w / 2.0 - 56.0, y + 186.0, 112.0, 36.0), ADD, "Add Links", t) }
+}

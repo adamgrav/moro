@@ -1,0 +1,129 @@
+namespace desk
+
+pub extern service Graphics {
+    fn rgb() -> u64 = "CGColorSpaceCreateDeviceRGB";
+    fn bitmap(data: u64, w: u64, h: u64, bpc: u64, row: u64, space: u64, info: u32) -> u64 = "CGBitmapContextCreate";
+    fn release_space(space: u64) = "CGColorSpaceRelease";
+    fn scale(ctx: u64, x: f64, y: f64) = "CGContextScaleCTM";
+    fn translate(ctx: u64, x: f64, y: f64) = "CGContextTranslateCTM";
+    fn image(ctx: u64) -> u64 = "CGBitmapContextCreateImage";
+    fn release_image(image: u64) = "CGImageRelease";
+    fn release(ctx: u64) = "CGContextRelease";
+}
+
+fn shape() -> u64 needs { Mac } { get(Mac.cls(c"NSBezierPath"), c"bezierPath") }
+fn start(p: u64, x: f64, y: f64) needs { Mac } { let _ = Mac.pair(p, Mac.sel(c"moveToPoint:"), x, y) }
+fn line(p: u64, x: f64, y: f64) needs { Mac } { let _ = Mac.pair(p, Mac.sel(c"lineToPoint:"), x, y) }
+fn curve(p: u64, x: f64, y: f64, u: f64, v: f64, a: f64, b: f64) needs { Mac } {
+    Mac.curve(p, Mac.sel(c"curveToPoint:controlPoint1:controlPoint2:"), x, y, u, v, a, b)
+}
+fn circle(x: f64, y: f64, r: f64) -> u64 needs { Mac } {
+    Mac.rect(Mac.cls(c"NSBezierPath"), Mac.sel(c"bezierPathWithOvalInRect:"), x - r, y - r, r * 2.0, r * 2.0)
+}
+fn fill(path: u64, rgb: u64) needs { Mac } { act(colour(rgb), c"setFill"); act(path, c"fill") }
+fn shade(path: u64, low: u64, high: u64, degrees: f64) needs { Mac } {
+    let gradient = auto(Mac.two(alloc(c"NSGradient"), Mac.sel(c"initWithStartingColor:endingColor:"), colour(low), colour(high)))
+    Mac.gradient(gradient, Mac.sel(c"drawInBezierPath:angle:"), path, degrees)
+}
+fn cast(path: u64, rgb: u64, alpha: f64, blur: f64, dy: f64) needs { Mac } {
+    let context = Mac.cls(c"NSGraphicsContext")
+    act(context, c"saveGraphicsState")
+    let shadow = make(c"NSShadow")
+    let _ = Mac.pair(shadow, Mac.sel(c"setShadowOffset:"), 0.0, dy)
+    real(shadow, c"setShadowBlurRadius:", blur)
+    set(shadow, c"setShadowColor:", Mac.real(colour(rgb), Mac.sel(c"colorWithAlphaComponent:"), alpha))
+    act(shadow, c"set")
+    fill(path, rgb)
+    act(context, c"restoreGraphicsState")
+}
+
+// A segment cut from a blood orange, a single leaf and a download arrow.
+// Artwork uses a 256-point coordinate system, positive Y up.
+priv fn draw_citrus(tile: bool, tiny: bool) needs { Mac } {
+    if tile {
+        let board = Mac.round(Mac.cls(c"NSBezierPath"), Mac.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 25.0, 25.0, 206.0, 206.0, 47.0, 47.0)
+        cast(board, 0x4a1908, 0.26, 6.0, -3.0)
+        shade(board, 0xffe6cf, 0xfffef9, 100.0)
+    }
+    let rind = circle(128.0, 118.0, 75.0)
+    if tile { cast(rind, 0xb8380a, 0.32, 9.0, -5.0) }
+    shade(rind, 0xe1360c, 0xffb33e, 114.0)
+    if !tiny {
+        shade(circle(128.0, 118.0, 69.5), 0xffb367, 0xffe199, 101.0)
+    }
+    let pulp = circle(128.0, 118.0, if tiny { 66.0 } else { 65.5 })
+    shade(pulp, 0xbd1034, 0xff772e, 118.0)
+    if !tiny {
+        let sections = shape()
+        for (x, y) in [(66.0f64, 99.0f64), (74.0, 154.0), (114.0, 181.0), (160.0, 174.0),
+                (190.0, 139.0), (188.0, 94.0), (155.0, 59.0), (105.0, 57.0)] {
+            start(sections, 128.0, 118.0)
+            line(sections, x, y)
+        }
+        let tint = Mac.real(colour(0xffc270), Mac.sel(c"colorWithAlphaComponent:"), 0.5)
+        act(tint, c"setStroke")
+        real(sections, c"setLineWidth:", 2.7)
+        act(sections, c"stroke")
+    }
+    let leaf = shape()
+    start(leaf, 125.0, 188.0)
+    curve(leaf, 182.0, 214.0, 133.0, 214.0, 159.0, 222.0)
+    curve(leaf, 125.0, 188.0, 175.0, 188.0, 151.0, 179.0)
+    act(leaf, c"closePath")
+    if tile { cast(leaf, 0x462608, 0.22, 3.0, -1.5) }
+    shade(leaf, 0x07503a, 0x75b958, 115.0)
+    let arrow = shape()
+    start(arrow, 116.0, 155.0)
+    curve(arrow, 124.0, 163.0, 116.0, 161.0, 118.0, 163.0)
+    line(arrow, 132.0, 163.0)
+    curve(arrow, 140.0, 155.0, 138.0, 163.0, 140.0, 161.0)
+    line(arrow, 140.0, 116.0)
+    line(arrow, 155.0, 131.0)
+    curve(arrow, 170.0, 116.0, 165.0, 141.0, 180.0, 126.0)
+    line(arrow, 136.0, 82.0)
+    curve(arrow, 120.0, 82.0, 131.0, 77.0, 125.0, 77.0)
+    line(arrow, 86.0, 116.0)
+    curve(arrow, 101.0, 131.0, 76.0, 126.0, 91.0, 141.0)
+    line(arrow, 116.0, 116.0)
+    act(arrow, c"closePath")
+    if !tiny { cast(arrow, 0x8e0826, 0.36, 4.0, -2.0) }
+    shade(arrow, 0xffecd4, 0xffffff, 90.0)
+}
+
+fn bitmap(size: u64, tile: bool) -> u64 needs { Graphics, Mac } {
+    let space = Graphics.rgb()
+    defer Graphics.release_space(space)
+    let context = Graphics.bitmap(0, size, size, 8, size * 4, space, 1)
+    if context == 0 { return 0 }
+    defer Graphics.release(context)
+    let driver = Mac.cls(c"NSGraphicsContext")
+    act(driver, c"saveGraphicsState")
+    defer act(driver, c"restoreGraphicsState")
+    set(driver, c"setCurrentContext:", Mac.two(driver, Mac.sel(c"graphicsContextWithCGContext:flipped:"), context, 0))
+    let scale = size.to_f64() / (if tile { 256.0 } else { 184.0 })
+    Graphics.scale(context, scale, scale)
+    if !tile { Graphics.translate(context, -36.0, -38.0) }
+    draw_citrus(tile, size <= 48)
+    let image = Graphics.image(context)
+    defer Graphics.release_image(image)
+    auto(one(alloc(c"NSBitmapImageRep"), c"initWithCGImage:", image))
+}
+
+fn brand(points: f64) -> u64 needs { Graphics, Mac } {
+    let rep = bitmap(256, false)
+    let image = auto(Mac.pair(alloc(c"NSImage"), Mac.sel(c"initWithSize:"), points, points))
+    set(image, c"addRepresentation:", rep)
+    image
+}
+
+pub fn icons() -> u8 needs { std.sys.Env, Graphics, Mac } {
+    let pool = Mac.pool()
+    defer Mac.pop(pool)
+    let args = std.os.args()
+    if args.is_empty() { return 2 }
+    for n in [16u64, 32, 128, 256, 512] {
+        let base = "${args[0]}/icon_${n}x${n}"
+        if !png(bitmap(n, true), "$base.png") || !png(bitmap(n * 2, true), "$base@2x.png") { return 1 }
+    }
+    0
+}

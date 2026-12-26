@@ -1,0 +1,66 @@
+namespace desk
+
+fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, std.sys.Clock } {
+    let n = list.indices.len()
+    let content = std.f64.max(h, n.to_f64() * HEIGHT)
+    let doc_size = rect(list.doc, c"frame")
+    if doc_size.w != w || doc_size.h != content { place(list.doc, 0.0, 0.0, w, content) }
+    let viewport = rect(get(list.scroll, c"contentView"), c"bounds")
+    let first = (std.f64.max(0.0, viewport.y) / HEIGHT).to_u64()
+    let leading = if first == 0 { 0 } else { first - 1 }
+    list.y = viewport.y
+    let visible = (h / HEIGHT).to_u64() + 4
+    while list.cells.len() < visible && list.cells.len() < n {
+        list.cells.push(Cell { view: view(list.doc) })
+    }
+    let now = seconds()
+    for slot in 0..list.cells.len() {
+        let row = list.cells[slot].view
+        let pos = leading + slot
+        if pos >= n || slot >= visible {
+            set(row, c"setHidden:", 1)
+            list.cells[slot].signature = ""
+            continue
+        }
+        let i = list.indices[pos]
+        let j = s.q.jobs[i]
+        let selected = j.id == list.selected
+        let status = state_text(s, j, now)
+        let token = "$pos/${j.id}/${j.bytes}/${j.size}/$selected/${s.rate(j.id)}/$status/${j.name}/${j.issue}"
+        list.cells[slot].index = i
+        if list.cells[slot].signature == token { continue }
+        list.cells[slot].signature = move token
+        set(row, c"setHidden:", 0)
+        place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)
+        erase(row)
+        paint_row(row, s, j, slot, w, t, selected, now)
+    }
+}
+
+fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Clock } {
+    let r = rect(ui.root, c"bounds")
+    let query = label_value(ui.search)
+    let dark = dark_mode(ui.id)
+    let t = theme(dark)
+    let resize = r.w != ui.width || r.h != ui.height || dark != ui.dark
+    if resize { ui.resize(t, r.w, r.h) }
+    if query != ui.list.query {
+        ui.list.query = query.clone()
+        ui.list.scroll_to(0.0)
+        s.changed = true
+    }
+    if s.changed || resize {
+        ui.list.refresh(s.q)
+        let signature = "${ui.list.page}:${ui.list.sort}:${ui.list.indices.len()}:$query"
+        for n in ui.list.counts { signature.push("/$n") }
+        if ui.header_key != signature {
+            ui.header_key = move signature
+            ui.navigation(t)
+            ui.header(t)
+            ui.blank(t)
+        }
+        ui.foot(s, t)
+        s.changed = false
+    }
+    ui.list.rows(s, t, r.w - SIDE, r.h - TOP - FOOT)
+}
