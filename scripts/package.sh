@@ -15,6 +15,7 @@ resources="$app/Contents/Resources"
 diff -rq target/Moro.app "$app"
 python3 -B tests/package.py "$app"
 blood build desk.smoke.main --release -o .work/smoke
+python3 -B tests/outline.py .work/smoke "$resources/bin/7zz"
 python3 -B tests/workflow.py .work/smoke "$resources/bin/7zz"
 mv -f "$work/$dest" "target/$dest"
 (cd target && /usr/bin/shasum -a 256 "$dest" > "$dest.sha256" && /usr/bin/shasum -a 256 -c "$dest.sha256")

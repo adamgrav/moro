@@ -18,6 +18,7 @@ for check in asan ubsan tsan; do
         python3 -B tests/snahp.py "$probe"
         blood build desk.smoke.main --dev --asan -o .work/ui-asan
         python3 -B tests/smoke.py .work/ui-asan
+        python3 -B tests/outline.py .work/ui-asan "$MORO_7Z"
         python3 -B tests/workflow.py .work/ui-asan "$MORO_7Z"
         if [[ -d .work/cmdr ]]; then
             python3 -B tests/workflow.py .work/ui-asan "$MORO_7Z" .work/cmdr

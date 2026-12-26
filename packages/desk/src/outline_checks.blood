@@ -1,0 +1,78 @@
+namespace desk
+
+// Three independent processes use one temporary store and key. Drive the
+// actual paste, disclosure, folder selection, delete, undo and start buttons.
+fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let begin = std.sys.Clock.now()
+    ui.show(mut s)
+    set(ui.id, c"makeFirstResponder:", 0)
+    if mode == "outline-save" {
+        ui.pasteboard = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
+        defer act(ui.pasteboard, c"releaseGlobally")
+        let fixture = std.sys.Fs.read_text("$dir/post") ?? fail fault("Missing paste fixture")
+        assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(fixture), ns("public.utf8-plain-text")) != 0
+        assert ui.keyboard(s, test_key(ui.id, 9, true, true)) && pop_action() == 0
+        assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
+        ui.handle(mut s, bus, db, mut vault, PASTE)?
+        while !s.checking.is_empty() {
+            if std.sys.Clock.now() - begin > 5000000000 { fail fault("Paste timed out") }
+            s.tick(bus, db, mut vault)?
+            ui.show(mut s)
+            ui.questions(mut s)
+            assert ui.sheet.mode == .Closed && !ui.list.stash && s.q.jobs.is_empty()
+            std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+        }
+        assert s.result.is_none() && s.q.stash.len() == 4 && ui.list.issues == 1
+        assert s.q.stash[3].state == .Blocked
+        return
+    }
+    if mode == "outline-done" {
+        assert s.q.stash.len() == 3 && s.q.jobs.len() == 1
+        assert s.q.jobs[0].phase == .Done && s.q.jobs[0].title() == "Frames-1.bin"
+        assert s.q.jobs[0].sealed.is_empty()
+        ui.click(mut s, bus, db, mut vault, STASH)?
+        assert ui.list.issues == 1 && ui.list.indices.len() == 3
+        ui.click(mut s, bus, db, mut vault, FILTER + 5)?
+        assert ui.list.indices.len() == 1
+        return
+    }
+    assert mode == "outline-start" && s.q.stash.len() == 4 && s.q.jobs.is_empty()
+    s.tick(bus, db, mut vault)?
+    assert !s.result.is_some() && s.checking.is_empty() && s.q.jobs.is_empty()
+    ui.click(mut s, bus, db, mut vault, STASH)?
+    let tree = ui.list.tree.visible.clone()
+    assert tree.len() == 6 && ui.list.tree.rows[tree[0]].name == "Vault"
+    assert ui.list.tree.rows[tree[1]].name == "_Shell"
+    ui.click(mut s, bus, db, mut vault, ROW + 3)?
+    assert ui.list.tree.visible.len() == 3
+    set(ui.search, c"setStringValue:", ns("shell"))
+    ui.show(mut s)
+    assert ui.list.tree.visible.len() == 3 && ui.list.indices.len() == 1
+    ui.click(mut s, bus, db, mut vault, ROW + 14)?
+    assert ui.list.picked == 1
+    set(ui.search, c"setStringValue:", ns("unrequested"))
+    ui.show(mut s)
+    assert ui.list.hidden == 1 && ui.list.picked == 1
+    set(ui.search, c"setStringValue:", ns(""))
+    ui.show(mut s)
+    assert ui.list.tree.visible.len() == 3 && ui.list.picked == 1
+    ui.click(mut s, bus, db, mut vault, DROP_SAVED)?
+    assert db.load(dir)?.stash.len() == 3
+    ui.click(mut s, bus, db, mut vault, UNDO_DROP)?
+    assert db.load(dir)?.stash.len() == 4
+    ui.click(mut s, bus, db, mut vault, ROW + 3)?
+    ui.click(mut s, bus, db, mut vault, ROW + 14)?
+    ui.click(mut s, bus, db, mut vault, START_SAVED)?
+    assert s.q.stash.len() == 3 && s.q.jobs.len() == 1 && !ui.list.stash
+    assert ui.list.tree.visible.len() == 4
+    assert s.q.jobs[0].group == "Vault/_Shell"
+    while s.q.jobs[0].phase != .Done {
+        if std.sys.Clock.now() - begin > 10000000000 { fail fault("Saved download timed out") }
+        if s.q.jobs[0].phase == .Failed { fail fault(s.q.jobs[0].issue) }
+        s.tick(bus, db, mut vault)?
+        ui.show(mut s)
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+    assert s.q.jobs[0].title() == "Frames-1.bin"
+}

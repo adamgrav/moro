@@ -259,6 +259,11 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
+    if mode.starts_with("outline-") {
+        vault.key = io(try std.sys.Fs.read_regular_bounded_nofollow("$folder/test-key", 32))?
+        assert vault.key.len() == 32
+        q.recover(db)?
+    }
     let s = Session.new(move q, decoder)
     let ui = Window.open(s.q.prefs)
     real(ui.id, c"setAlphaValue:", 0.0)
@@ -292,7 +297,8 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
-        if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }
+        if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }
+        else if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }
         else { try workflow(mut ui, mut s, db, mut vault, bus, mode) }
     }?
 }
