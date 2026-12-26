@@ -58,6 +58,8 @@ struct List {
     tree: moro.Outline = moro.Outline {}
     summaries: Map<u64, Summary> = Map.new()
     folded: Set<str> = Set.new()
+    other_folded: Set<str> = Set.new()
+    folded_stash: bool = false
     stash_roots: Set<str> = Set.new()
     search_folded: Set<str> = Set.new()
     save_to: str = ""
@@ -258,6 +260,11 @@ fn List.saved(mut list: List, q: Queue) {
 
 fn List.refresh(mut list: List, q: Queue) {
     list.summaries.clear()
+    if list.stash != list.folded_stash {
+        std.mem.swap(mut list.folded, mut list.other_folded)
+        list.folded_stash = list.stash
+        list.search_folded.clear()
+    }
     list.saved(q)
     list.downloads(q)
     list.tree = moro.Outline {}
@@ -286,8 +293,14 @@ fn List.refresh(mut list: List, q: Queue) {
         }
         if list.sort <= 1 { list.tree.order_folders({ i => q.jobs[i].title() }) }
     }
-    if list.filtered() { list.tree.flatten(list.search_folded) }
-    else { list.tree.flatten(list.folded) }
+    if list.filtered() {
+        list.tree.retain_folders(mut list.search_folded)
+        list.tree.flatten(list.search_folded)
+    } else {
+        list.search_folded.clear()
+        list.tree.retain_folders(mut list.folded)
+        list.tree.flatten(list.folded)
+    }
     if list.selection(q).is_none() {
         list.selected = 0
         list.selected_folder = ""

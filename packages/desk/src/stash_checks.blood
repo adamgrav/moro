@@ -9,6 +9,7 @@ fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
 }
 
 fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
+    check_folder_churn()
     let db = Store.open("$path/inspections.db")?
     defer Store.close(move db)
     let vault = Vault { temporary: true }
@@ -233,4 +234,40 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     assert q.add(db, mut vault, [part])? == 1
     assert q.stash.len() == 1 && q.jobs.len() == 2 && family(q.jobs[0], q.jobs[1])
     assert vault.open(q.jobs[1].id, q.jobs[1].sealed)?.url == second
+}
+
+
+// Hidden siblings and the other tab keep their disclosures. Repeated
+// imports and removals must not retain an ever-growing history of paths.
+fn check_folder_churn() {
+    let q = Queue { prefs: Prefs { destination: "/fixture" }, jobs: Vec.new() }
+    q.jobs.push(Job { id: 1, folder: "/fixture", host: "web", group: "A", name: "test", sealed: "", fingerprint: "" })
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new() }
+    list.refresh(q)
+    list.collapse(std.u64.MAX)
+    assert list.folded.len() == 1
+    for cycle in 0..5 {
+        list.stash = true
+        for i in 0..1000 {
+            q.stash.push(Saved { id: i + 2, state: .Ready, host: "web", name: "test", group: "Root-$cycle-$i/Child", collection: "C", sealed: "", fingerprint: "" })
+        }
+        list.refresh(q)
+        assert list.stash_roots.len() == 1000 && list.folded.len() == 1000
+        list.query = "Root-$cycle-11"
+        list.refresh(q)
+        list.collapse(std.u64.MAX)
+        assert !list.search_folded.is_empty() && list.folded.len() == 1000
+        q.stash.clear()
+        list.refresh(q)
+        assert list.search_folded.is_empty() && list.folded.len() == 1000
+        list.query = ""
+        list.refresh(q)
+        assert list.folded.is_empty() && list.stash_roots.is_empty()
+        list.stash = false
+        list.refresh(q)
+        assert list.folded.len() == 1 && list.tree.visible.len() == 2
+    }
+    q.jobs.clear()
+    list.refresh(q)
+    assert list.folded.is_empty() && list.other_folded.is_empty()
 }

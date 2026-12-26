@@ -118,7 +118,8 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     }
     act(app, c"updateWindows")
     let pending = ui.sheet.mode == .Closed && (s.prompt.is_some() || s.result.is_some() || s.locked != 0 || !s.notice.is_empty())
-    let working = pending || busy > 0 || !s.checking.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
+    let inspecting = !s.checking.is_empty() && s.prompt.is_none()
+    let working = pending || busy > 0 || inspecting || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
     let delay = if std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if s.blocked() { 0.5 }
         else if working { 0.065 }

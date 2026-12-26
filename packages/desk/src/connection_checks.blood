@@ -16,6 +16,11 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     let batch = s.scanning
     assert batch > 0 && s.reviews.contains(batch) && bus.tools.len() == 1
     s.network(bus, Connection { sleeping: true })
+    let prompt = Challenge { password: true, retry: false }
+    s.apply(bus, db, mut vault, .Ask { prompt: prompt.clone() })?
+    assert s.prompt.is_none() && bus.answers.len() == 1
+    let .Ok(answer) = bus.answers.try_recv() else { fail fault("Missing cancellation") }
+    assert answer.is_none()
     s.apply(bus, db, mut vault, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new() } })?
     assert s.scanning == 0 && s.q.stash[0].state == .Checking && s.reviews.contains(batch)
     s.network(bus, Connection { disconnected: true, changed_route: true })
@@ -24,7 +29,15 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.network(bus, Connection {})
     s.tick(bus, db, mut vault)?
     assert bus.tools.len() == 2 && s.scanning == batch
+    s.apply(bus, db, mut vault, .Ask { prompt })?
+    for _ in 0..2 {
+        s.network(bus, Connection { disconnected: true })
+        s.network(bus, Connection { changed_route: true })
+        s.tick(bus, db, mut vault)?
+        assert s.prompt.is_some() && s.scanning == batch && bus.tools.len() == 2 && bus.answers.len() == 0
+    }
     s.cancel_batch(bus, db)?
+    assert bus.answers.len() == 1 && s.prompt.is_none()
     s.apply(bus, db, mut vault, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new() } })?
     assert s.q.stash[0].state == .Blocked
     let items: Vec<Item> = Vec.new()

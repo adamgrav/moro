@@ -61,6 +61,11 @@ pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destina
     let _ = tree.append(parent, Branch { index, depth })
 }
 
+/// Forget removed folders using the keys of a complete outline for this view.
+pub fn Outline.retain_folders(tree: Outline, mut closed: Set<str>) {
+    closed.retain({ key => tree.paths.contains(key) })
+}
+
 pub fn Outline.flatten(mut tree: Outline, closed: Set<str>) {
     tree.visible.clear()
     let stack = tree.roots.clone()

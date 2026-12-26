@@ -243,7 +243,7 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
     let _ = bus.tools.send(.Inspect { links })
 }
 
-fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch: Batch, canceled: bool) needs { Library } fails { Fault } {
+fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch: Batch) needs { Library } fails { Fault } {
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()
     let blocked: Map<str, u64> = Map.new()
@@ -256,12 +256,6 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if entry.state == .Checking && entry.batch == s.scanning {
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
-            if canceled && entry.replaces == 0 {
-                let deferred = entry.clone()
-                deferred.issue = "Inspection canceled"
-                deferred.state = .Blocked
-                fresh.push(move deferred)
-            }
         } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
         } else if entry.state == .Blocked {
@@ -269,11 +263,6 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
     }
     if drop.is_empty() { return }
-    if canceled {
-        s.q.edit_stash(db, drop, move fresh)?
-        if s.paste_batch == s.scanning { s.feedback("Inspection stopped · Retry in Stash", 0, true) }
-        return
-    }
     if replacement != 0 && batch.items.is_empty() && !batch.failed.is_empty() {
         let reason = batch.failed[0].reason.clone()
         for original in s.q.stash {
@@ -414,14 +403,15 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
-    let canceled = bus.stopped(0)
+    // A canceled inspection clears scanning when it records the edit.
+    // Listed still owns the worker slot until this acknowledgement.
     bus.clear(0)
     s.checking = ""
     s.changed = true
     if s.scanning == 0 { return }
     let review = s.reviews.remove(s.scanning)
     if s.paste_batch == s.scanning && review && !batch.items.is_empty() { s.paste_batch = 0 }
-    if move (try s.complete_scan(db, mut vault, mut batch, canceled)) is .Err(reason) {
+    if move (try s.complete_scan(db, mut vault, mut batch)) is .Err(reason) {
         s.scanning = 0
         s.inspection_blocked = true
         if reason.journal && reason.reason == .Storage { s.freeze(bus, reason) }
@@ -431,11 +421,11 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     if s.paste_batch == s.scanning {
         // A review without any usable files has no sheet to open. Keep
         // “Show in Stash” available when the user pasted from Downloads.
-        if review && !canceled && s.toast.tone == .Failed { s.banner = "Check failed links in Stash" }
+        if review && s.toast.tone == .Failed { s.banner = "Check failed links in Stash" }
         s.paste_batch = 0
     }
     s.scanning = 0
-    if review && !canceled && !batch.items.is_empty() { s.result = .Some(move batch) }
+    if review && !batch.items.is_empty() { s.result = .Some(move batch) }
 }
 
 // Undo holds only sealed rows. A second edit replaces the undo slot.
