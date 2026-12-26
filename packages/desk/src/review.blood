@@ -21,14 +21,31 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     let (scroll, doc) = scroller(p.pane)
     p.scroll = scroll
     p.doc = doc
-    place(scroll, 25.0, 132.0, 602.0, 282.0)
+    let archives = false
+    for item in batch.items {
+        if moro.volume(item.name).is_some() { archives = true; break }
+    }
+    let h = if archives { 235.0 } else { 282.0 }
+    place(scroll, 25.0, 132.0, 602.0, h)
     let _ = box(p.pane, frame(26.0, 131.0, 600.0, 1.0), t.rule, 0.0)
-    let _ = box(p.pane, frame(26.0, 414.0, 600.0, 1.0), t.rule, 0.0)
+    let _ = box(p.pane, frame(26.0, 132.0 + h, 600.0, 1.0), t.rule, 0.0)
     for _ in 0..8 {
         p.list.push(view(doc))
         p.row.push(0)
     }
-    p.folder(t, path, 652.0, 428.0)
+    p.folder(t, path, 652.0, 146.0 + h)
+    if archives {
+        let field = make(c"NSSecureTextField")
+        set(field, c"setPlaceholderString:", ns("Archive password (optional)"))
+        set(field, c"setAccessibilityLabel:", ns("Archive password"))
+        set(field, c"setBezelStyle:", 1)
+        set(field, c"setUsesSingleLineMode:", 1)
+        place(field, 26.0, 427.0, 288.0, 29.0)
+        connect(field, ACCEPT)
+        add(p.pane, field)
+        p.secret = field
+        caption(p.pane, frame(328.0, 433.0, 299.0, 22.0), "For these archives only. Never saved.", 12.0, 0.0, t.dim)
+    }
     p.summary = label(p.pane, frame(26.0, 503.0, 364.0, 24.0), "", 13.0, 0.22, t.ink)
     p.label = "\n"
     p.render(batch, t)
@@ -63,7 +80,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
             if query.is_empty() || std.text.lower(item.name).contains(query) || std.text.lower(item.path).contains(query) ||
                 item.host.contains(query) { p.matches.push(i) }
         }
-        let h = std.f64.max(282.0, p.matches.len().to_f64() * ROW_H)
+        let h = std.f64.max(rect(p.scroll, c"frame").h, p.matches.len().to_f64() * ROW_H)
         place(p.doc, 0.0, 0.0, 602.0, h)
         let clip = get(p.scroll, c"contentView")
         let _ = Mac.pair(clip, Mac.sel(c"scrollToPoint:"), 0.0, 0.0)

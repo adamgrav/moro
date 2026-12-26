@@ -25,7 +25,7 @@ SETS = {
 }
 
 
-def check(binary, decoder, corpus, name):
+def check(binary, decoder, corpus, name, mode):
     parts = {f"Film.part{i}.rar": (corpus / name / f"{name}.part{i}.rar").read_bytes()
              for i in range(1, 4)}
 
@@ -44,7 +44,7 @@ def check(binary, decoder, corpus, name):
                 collision = folder / "Film.part2.rar"
                 collision.write_bytes(b"leave this alone")
                 url = f"http://127.0.0.1:{server.server_port}"
-                proc = subprocess.run([binary, url, str(folder), "parts", decoder],
+                proc = subprocess.run([binary, url, str(folder), mode, decoder],
                                       timeout=20, capture_output=True)
                 assert proc.returncode == 0, (name, proc)
                 assert collision.read_bytes() == b"leave this alone"
@@ -55,13 +55,16 @@ def check(binary, decoder, corpus, name):
                        for p in (folder / "Film").iterdir()}
                 assert got == EXPECTED, got
                 assert not list(folder.glob(".moro-*"))
-                assert all(b"test_password_1" not in p.read_bytes() for p in folder.glob("store*"))
+                for secret in (b"test_password_1", b"wrong_password"):
+                    assert secret not in proc.stdout + proc.stderr
+                    assert all(secret not in p.read_bytes() for p in folder.glob("store*"))
         finally:
             server.shutdown()
             thread.join()
-    print(name, "passed")
+    print(name, mode, "passed")
 
 
 if __name__ == "__main__":
     for kind in SETS:
-        check(sys.argv[1], sys.argv[2], Path(sys.argv[3]), kind)
+        for case in ("parts", "parts-correct", "parts-retry"):
+            check(sys.argv[1], sys.argv[2], Path(sys.argv[3]), kind, case)

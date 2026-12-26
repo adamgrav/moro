@@ -12,7 +12,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
     if args.len() < 3 || !args[0].starts_with("http://127.0.0.1:") { return 2 }
     try {
         let folder = io(try std.sys.Fs.resolve(args[1]))?
-        if args[2] == "session" || args[2] == "quit" || args[2] == "remove" || args[2] == "parts" {
+        if args[2] == "session" || args[2] == "quit" || args[2] == "remove" || args[2].starts_with("parts") {
             check_session(folder, args[0], test_decoder(args[3])?, args[2])?
             return 0
         }

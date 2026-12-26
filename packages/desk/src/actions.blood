@@ -74,7 +74,10 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         if ok && s.result is .Some(batch) {
             let items = ui.sheet.chosen(batch)
             if items.is_empty() { return }
+            let secret = if ui.sheet.secret == 0 { "" } else { label_value(ui.sheet.secret) }
+            if !valid_password(secret) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
             let added = s.q.add_to(db, mut vault, items, ui.sheet.destination)?
+            s.remember(added, secret)
             if added == 0 { s.notice = "Those files are already in your list." }
             s.schedule = true
             ui.filter(0)

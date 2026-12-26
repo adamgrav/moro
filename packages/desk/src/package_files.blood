@@ -16,12 +16,22 @@ fn Queue.archive(q: Queue, i: u64) -> Archive fails { Fault } {
     for job in q.jobs {
         if !family(entry, job) { continue }
         if job.phase != .Done { fail fault(WAIT_PARTS) }
-        parts.push(Part { original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
+        parts.push(Part { id: job.id, original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
     }
     let dir = std.path.parent(entry.target) ?? fail fault("Missing archive location")
     let archive = Archive { dir, parts }
     let _ = part_order(archive)?
     archive
+}
+
+// Remember a review-sheet password only for archive files actually accepted
+// in this import. It never enters a Job, the store, or a command line.
+fn Session.remember(mut s: Session, added: u64, password: str) {
+    if password.is_empty() || !valid_password(password) { return }
+    for i in (s.q.jobs.len() - added)..s.q.jobs.len() {
+        let job = s.q.jobs[i]
+        if moro.volume(job.name).is_some() { s.passwords.insert(job.id, password.clone()) }
+    }
 }
 
 fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
@@ -32,13 +42,17 @@ fn Session.unpack(mut s: Session, bus: Bus, i: u64, password: str) -> bool {
         s.changed = true
         return false
     } }
-    let q = s.q
-    s.pending.retain({ other =>
-        if q.find(other) is .Some(pos) { !family(q.jobs[i], q.jobs[pos]) } else { false }
-    })
+    let members: Set<u64> = Set.new()
+    let secret = ""
+    for part in archive.parts {
+        let _ = members.insert(part.id)
+        if s.passwords.remove(part.id) is .Some(saved) { secret = saved.clone() }
+    }
+    if !password.is_empty() { secret = password.clone() }
+    s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id
     s.changed = true
-    let _ = bus.tools.send(.Expand { id, archive, decoder: s.decoder.clone(), password: password.clone() })
+    let _ = bus.tools.send(.Expand { id, archive, decoder: s.decoder.clone(), password: secret })
     true
 }
 

@@ -16,6 +16,7 @@ struct Sheet {
     window: u64 = 0
     pane: u64 = 0
     input: u64 = 0
+    secret: u64 = 0
     submit: u64 = 0
     dir: u64 = 0
     destination: str = ""
@@ -81,6 +82,7 @@ fn Sheet.present(panel: Sheet, window: u64) needs { Mac } {
 fn Sheet.close(mut panel: Sheet, window: u64) needs { Mac } {
     if panel.mode == .Closed { return }
     if panel.mode == .Password || panel.mode == .Unlock { set(panel.input, c"setStringValue:", ns("")) }
+    if panel.secret != 0 { set(panel.secret, c"setStringValue:", ns("")) }
     if panel.mode == .Paste { set(panel.input, c"setString:", ns("")) }
     set(window, c"endSheet:", panel.window)
     Mac.associate(window, Mac.sel(c"moroSheet"), 0, 1)

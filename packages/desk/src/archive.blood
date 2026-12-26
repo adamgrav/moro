@@ -12,7 +12,7 @@ pub shareable extern service Extract {
 bundle Extraction = { std.sys.Fs, std.sys.Random, std.sys.Clock, Extract, Disk }
 
 struct Decoder { bin: str, profile: str }
-struct Part { path: str, original: str, size: u64, stage: Stage }
+struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
 struct Archive { dir: str, parts: Vec<Part> }
 
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
@@ -65,8 +65,12 @@ fn snapshot(p: Part, input: str, stopped: () -> bool) needs { Extraction } fails
 
 struct InputSet { dir: str, first: str }
 
+fn valid_password(password: str) -> bool {
+    password.len() < 1024 && !password.contains("\r") && !password.contains("\n") && !password.contains("\0")
+}
+
 fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool) needs { Extract, std.sys.Clock } fails { Fault } {
-    if password.len() >= 1024 || password.contains("\r") || password.contains("\n") || password.contains("\0") {
+    if !valid_password(password) {
         fail fault("Unsupported archive password")
     }
     let err = fault("Couldn't start the isolated extractor")

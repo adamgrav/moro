@@ -71,6 +71,14 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     review.render(batch, t)
     review.choose(batch, SELECT_ALL, t)
     assert review.chosen(batch).len() == 7
+    let volumes = Batch { items: Vec.new(), errors: Vec.new() }
+    for n in 1..=4 {
+        volumes.items.push(Item { source: Source {}, host: "mega.nz", path: "Tangerine / Masters",
+            name: "Tangerine — graded masters.part$n.rar", size: if n < 4 { 2100000000 } else { 440000000 } })
+    }
+    let package = review_sheet(t, volumes, s.q.prefs.destination)
+    assert package.secret != 0 && review.secret == 0
+    if !capture(package.pane, "$out/archives.png") { return 1 }
     Mac.pop(panels)
     let before = std.sys.Clock.now()
     for i in 0..10000 {

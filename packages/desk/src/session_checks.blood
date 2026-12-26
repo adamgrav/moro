@@ -13,7 +13,7 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
-    if mode == "parts" {
+    if mode.starts_with("parts") {
         for j in fresh.jobs { assert j.phase == .Done && j.extracted.ends_with("/Film") && j.issue.is_empty() }
     } else if mode == "remove" {
         assert !victim.is_empty() && present(victim).is_none()
@@ -23,7 +23,7 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
 }
 
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
-    if mode == "parts" { exercise_parts(mut s, bus, db, mut vault, base)?; return }
+    if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
     s.inspect(bus, input)
     let start = std.sys.Clock.now()
@@ -70,7 +70,7 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
 }
 
 // Known password for Cmdr's public synthetic RAR fixtures.
-fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
     s.inspect(bus, "$base/Film.part3.rar\n$base/Film.part1.rar\n$base/Film.part2.rar")
     let start = std.sys.Clock.now()
     let answered = false
@@ -79,11 +79,15 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
         s.tick(bus, db, mut vault)?
         if s.result is .Some(batch) {
             assert batch.errors.is_empty() && s.q.add(db, mut vault, batch.items)? == 3
+            if mode != "parts" {
+                s.remember(3, if mode == "parts-correct" { "test_password_1" } else { "wrong_password" })
+                assert s.passwords.len() == 3
+            }
             s.schedule = true
             s.result = .None
         }
         if s.locked != 0 {
-            assert !answered
+            assert !answered && mode != "parts-correct" && s.passwords.is_empty()
             for j in s.q.jobs { assert j.phase == .Done }
             let .Some(i) = s.q.find(s.locked) else { fail fault("Missing archive") }
             assert s.unpack(bus, i, "test_password_1")
@@ -91,7 +95,7 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
             answered = true
         }
         for j in s.q.jobs {
-            if !j.extracted.is_empty() { assert answered; return }
+            if !j.extracted.is_empty() { assert (answered || mode == "parts-correct") && s.passwords.is_empty(); return }
             if j.phase == .Failed || (!j.issue.is_empty() && j.issue != WAIT_PARTS && s.unpacking == 0) { fail fault(j.issue) }
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
