@@ -120,9 +120,27 @@ def decoder_crash(binary, decoder, slow):
         print("Parent death during decode, live writer lock and automatic extraction recovery passed")
 
 
+def pressure_and_passwords(binary, decoder):
+    for case in ("database", "mixed"):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            with zipfile.ZipFile(root / "input.zip", "w") as archive:
+                archive.writestr("file.txt", b"fixture")
+            subprocess.run([binary, "http://127.0.0.1:1", root, case + "-archive", decoder],
+                           check=True, timeout=15)
+            assert not list(root.glob(".moro-*")) and not (root / "Set-1").exists()
+            if case == "database":
+                assert (root / "Set/file.txt").read_bytes() == b"fixture"
+            else:
+                for file in root.glob("mixed*"):
+                    assert b"one-use-answer" not in file.read_bytes()
+    print("Queue storage failure after extraction, overlapping site and archive prompts passed")
+
+
 if __name__ == "__main__":
     for boundary in ("before", "after", "moved"):
         run(sys.argv[1], sys.argv[2], boundary)
     print("Archive recovery at both sides of rename and after folder replacement passed")
+    pressure_and_passwords(sys.argv[1], sys.argv[2])
     if len(sys.argv) > 3:
         decoder_crash(*sys.argv[1:])

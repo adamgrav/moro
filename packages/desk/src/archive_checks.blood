@@ -3,6 +3,7 @@ namespace desk
 // Crash at the boundary between staging, rename, and the final transaction.
 // This process only sees a generated ZIP in a temporary directory.
 fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extraction } fails { Fault } {
+    if mode == "mixed-archive" { mixed_archives(root, bin)?; return }
     let db = Store.open("$root/history")?
     defer Store.close(move db)
     let external = mode.starts_with("disk-")
@@ -89,6 +90,24 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     assert s.q.jobs.len() == 1
     run.decode(tool, archive, password, { => false })?
     let dest = "$folder/Set"
+    if mode == "database-archive" {
+        // Fail the last write *after* a successful rename. A retry of the
+        // transaction must adopt that exact folder and must not extract again.
+        db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER reject_output BEFORE UPDATE ON queue WHEN NEW.id > 0 AND json_extract(NEW.payload,'$.extracted')<>'' BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
+        let id = s.q.jobs[0].id
+        tell(bus.updates, .Expanded { id })
+        s.tick(bus, db, mut vault)?
+        assert s.blocked() && s.unpacking == 0 && bus.tools.len() == 0
+        assert s.q.jobs[0].expansion.is_some() && s.q.jobs[0].extracted.is_empty()
+        let marker = io(try std.sys.Fs.lstat(dest))?
+        db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_output")?
+        s.reopen_at = 0
+        s.tick(bus, db, mut vault)?
+        s.tick(bus, db, mut vault)?
+        assert !s.blocked() && s.pending.is_empty() && s.q.jobs[0].extracted == dest
+        assert bus.tools.len() == 0 && io(try std.sys.Fs.lstat(dest))?.inode == marker.inode
+        return
+    }
     let record = s.q.jobs[0].clone()
     let current = run.clone()
     current.target = dest.clone()
@@ -99,4 +118,49 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     io(try std.sys.write_text("$root/checkpoint", "ready"))?
     std.sys.Clock.sleep(std.time.Duration { ns: 12000000000 })
     fail fault("Test driver did not terminate the fixture")
+}
+
+// Model two encrypted sets, one unrelated archive, and a pending site
+// challenge. The answers are never written to SQLite or the command line.
+fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
+    let db = Store.open("$root/mixed")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let q = db.load(root)?
+    for i in 0..3 {
+        let item = Item { name: "Set-$i.zip", host: "example.org", source: Source { url: "https://example.org/$i" } }
+        assert q.add(db, mut vault, [item])? == 1
+        let _ = q.jobs[i].prepare(db, mut vault)?
+        q.jobs[i].pending = true
+        q.jobs[i].publish(db, Receipt { size: 0, name: "" })?
+    }
+    let s = Session.new(move q, test_decoder(bin)?)
+    s.checking = "Waiting for a site answer"
+    s.prompt = .Some(Challenge { password: true, retry: false })
+    for k in 0..2 {
+        s.tick(bus, db, mut vault)?
+        let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
+        let .Expand { id, .. } = task else { fail fault("Unexpected task") }
+        assert id == s.q.jobs[2 - k].id
+        s.apply(bus, db, mut vault, .Locked { id, issue: Fault { message: "Password", password: true } })?
+        assert s.locked == s.q.jobs[2].id
+    }
+    s.tick(bus, db, mut vault)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Other archive blocked") }
+    let .Expand { id, .. } = task else { fail fault("Unexpected task") }
+    assert id == s.q.jobs[0].id && s.prompts.len() == 1
+    s.answer_password(bus, db, 2, "one-use-answer")?
+    s.locked = 0
+    assert s.passwords.len() == 1 && s.unpacking == id
+    s.apply(bus, db, mut vault, .Locked { id, issue: fault("Synthetic stop") })?
+    s.tick(bus, db, mut vault)?
+    assert s.locked == s.q.jobs[1].id && s.prompt.is_some() && s.passwords.is_empty()
+    let .Ok(retry) = bus.tools.try_recv() else { fail fault("No retry was scheduled") }
+    let .Expand { id: again, password, .. } = retry else { fail fault("Unexpected task") }
+    assert password == "one-use-answer" && again == s.q.jobs[2].id
+    s.apply(bus, db, mut vault, .Locked { id: again, issue: fault("Synthetic stop") })?
+    assert s.prompts.is_empty() && s.pending.is_empty()
 }

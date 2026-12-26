@@ -67,6 +67,33 @@ fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) nee
         return
     }
     s.q.record_archive(db, id, "", issue.message)?
-    if issue.password { s.locked = id; s.outcome(.Password) }
+    if issue.password { s.require_password(id) }
     else { s.outcome(.Failed) }
+}
+
+// The inspection and extraction helpers can run independently. Even a
+// password sheet left open overnight must not hold up unrelated archives.
+fn Session.require_password(mut s: Session, id: u64) needs { std.sys.Clock } {
+    if s.locked == 0 { s.locked = id }
+    else { s.prompts.push(id) }
+    s.outcome(.Password)
+}
+
+fn Session.next_password(mut s: Session) {
+    while s.locked == 0 && !s.prompts.is_empty() {
+        let id = s.prompts.pop() ?? break
+        if s.q.find(id) is .Some(i) && !s.q.jobs[i].issue.is_empty() { s.locked = id }
+    }
+}
+
+fn Session.answer_password(mut s: Session, bus: Bus, db: Store, i: u64, password: str) needs { Library } fails { Fault } {
+    if s.unpacking == 0 {
+        let _ = s.unpack(bus, db, i, password)?
+    } else {
+        // Keep the answer only in this session. The download remains visible
+        // in Needs attention until the existing extraction ends.
+        let id = s.q.jobs[i].id
+        s.passwords.insert(id, password.clone())
+        s.pending.push(id)
+    }
 }

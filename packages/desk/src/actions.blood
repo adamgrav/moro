@@ -118,7 +118,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
             let answer = label_value(ui.sheet.input)
             if answer.is_empty() { return }
             if !valid_password(answer) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
-            let _ = s.unpack(bus, db, i, answer)?
+            s.answer_password(bus, db, i, answer)?
         }
         s.locked = 0
     }

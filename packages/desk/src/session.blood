@@ -17,6 +17,7 @@ struct Session {
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
     locked: u64 = 0
+    prompts: Vec<u64> = Vec.new()
     scanning: u64 = 0
     reviews: Set<u64> = Set.new()
     inspection_blocked: bool = false
@@ -339,11 +340,12 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
     s.revisit_archives(db)?
     s.recheck_disks()
     s.dispatch(bus, db, mut vault)?
-    if !s.sleeping && s.unpacking == 0 && s.locked == 0 {
+    s.next_password()
+    if !s.sleeping && s.unpacking == 0 {
         while !s.pending.is_empty() {
             let id = s.pending.pop() ?? break
             let .Some(i) = s.q.find(id) else { continue }
-            if !s.q.jobs[i].extracted.is_empty() || s.q.jobs[i].archive_wait() || s.q.jobs[i].expansion.is_some() { continue }
+            if (!s.q.jobs[i].extracted.is_empty() && !s.passwords.contains(id)) || s.q.jobs[i].archive_wait() || s.q.jobs[i].expansion.is_some() { continue }
             if s.unpack(bus, db, i, "")? { break }
         }
     }
