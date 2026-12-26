@@ -37,6 +37,40 @@ test "links markdown html punctuation and balanced parens" {
     assert(got[3] == "https://d.test/y")
 }
 
+test "links extract bbcode url and code with query brackets" {
+    let got = moro.links(
+        "[url]https://a.test/x[/url] [url=https://a.test/y]caption[/url] [CODE]https://b.test/z[/code] [Url=https://c.test/q?x=[1]&u=https://d.test/[::1]]cap[/URL]",
+    )
+    assert(got.len() == 4)
+    assert(got[0] == "https://a.test/x")
+    assert(got[1] == "https://a.test/y")
+    assert(got[2] == "https://b.test/z")
+    assert(got[3] == "https://c.test/q?x=[1]&u=https://d.test/[::1]")
+}
+
+test "links preserve non bbcode bracket paths and mixed markup" {
+    let got = moro.links(
+        "https://a.test/path/[x]/z, [t](https://b.test/wiki/Foo_(bar)) <https://c.test/q?x=[1]> [x](https://d.test/y)",
+    )
+    assert(got.len() == 4)
+    assert(got[0] == "https://a.test/path/[x]/z")
+    assert(got[1] == "https://b.test/wiki/Foo_(bar)")
+    assert(got[2] == "https://c.test/q?x=[1]")
+    assert(got[3] == "https://d.test/y")
+}
+
+test "links bbcode mixed paste stays linear" {
+    let text = ""
+    for i in 0..1000 {
+        text.push("[URL=https://host.test/")
+        std.text.push_u64(mut text, i % 25)
+        text.push("]cap[/URL] [code]https://b.test/[x][/code] ")
+    }
+    let got = moro.links(text)
+    assert(got.len() == 26)
+    assert(got[1] == "https://b.test/[x]")
+}
+
 test "links large mixed text stays linear" {
     let text = ""
     for i in 0..2000 {

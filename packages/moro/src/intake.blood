@@ -28,9 +28,23 @@ priv fn delim_byte(b: u8) -> bool {
 /// Byte index where the URL body containing `from` ends (before trimming).
 priv fn scan_end(text: str, from: u64) -> u64 {
     let n = text.len()
+    let url_attr = from >= 5 && matches_scheme(text, from - 5, "[url=")
+    let depth: u64 = 1
     loop (j: u64 = from) {
         if j >= n { break j }
         let b = text.byte(j)
+        if b == 91 {
+            if matches_scheme(text, j, "[/url]") || matches_scheme(text, j, "[/code]") {
+                break j
+            }
+            if url_attr { depth += 1 }
+            continue(j + 1)
+        }
+        if url_attr && b == 93 {
+            if depth == 1 { break j }
+            depth -= 1
+            continue(j + 1)
+        }
         if b < 128 {
             if delim_byte(b) { break j }
             continue(j + 1)
