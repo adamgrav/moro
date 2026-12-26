@@ -133,9 +133,13 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         let entry = s.q.stash[i]
         if entry.state == .Checking { pending.insert(entry.fingerprint.clone(), i) }
     }
-    for link in links {
-        if link.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
-        if pending.lookup_str(digest(link)) is .Some(i) { duplicate = i; continue }
+    let submitted: Set<str> = Set.new()
+    for raw in links {
+        if raw.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
+        let link = inspection_url(raw)
+        let key = digest(link)
+        if !submitted.insert_str_view(key) { continue }
+        if pending.lookup_str(key) is .Some(i) { duplicate = i; continue }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
         entry.batch = batch
@@ -225,6 +229,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         s.feedback("Link kept · $reason", replacement, true)
         return
     }
+    for link in batch.resolved_posts {
+        if blocked.lookup_str(digest(link)) is .Some(old) { let _ = drop.insert(old) }
+    }
     batch.identify(s.scanning)
     let id = s.q.next()
     let duplicates: u64 = 0
@@ -237,8 +244,10 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let listings: Set<str> = Set.new()
     for item in mut batch.items {
         let tag = fingerprint(item.source)
-        let listing = if item.refresh.is_empty() { "" } else { digest(item.refresh) }
-        if !listing.is_empty() { let _ = listings.insert_str_view(listing) }
+        let listing = if !item.refresh.is_empty() { digest(item.refresh) }
+            else if !item.source.id.is_empty() { digest("https://mega.nz/file/${item.source.id}#${item.source.key}") }
+            else { "" }
+        if !item.refresh.is_empty() { let _ = listings.insert_str_view(listing) }
         let _ = observed.insert_str_view(tag)
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
         if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
@@ -258,6 +267,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
                 item = previous.item(mut vault)?
                 continue
             }
+            if item.source.folder.is_empty() && previous.group.is_empty() { item.collection = previous.collection.clone() }
             if previous.known_parts > item.known_parts && previous.collection == item.collection &&
                 volume_key(previous.collection, previous.group, previous.name) == volume_key(item.collection, item.path, item.name) {
                 item.known_parts = previous.known_parts
@@ -292,13 +302,36 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
     }
     let seen: Set<str> = Set.new()
+    let unavailable: Map<str, str> = Map.new()
     for miss in batch.failed {
-        let tag = digest(miss.link)
-        if !seen.insert_str_view(tag) { continue }
+        if miss.reason == "MEGA link no longer available" || miss.reason == "No files found in this MEGA selection" {
+            unavailable.insert(digest(inspection_url(miss.link)), miss.reason.clone())
+        }
+    }
+    // A confirmed removal affects the exact reference we inspected. A
+    // timeout, a bad pasted key or another subtree cannot invalidate it.
+    if !unavailable.is_empty() {
+        for entry in s.q.stash {
+            if entry.listing.is_empty() || drop.contains(entry.id) || observed.contains(entry.fingerprint) { continue }
+            let .Some(reason) = unavailable.get_view_str(entry.listing) else { continue }
+            let stale = entry.clone()
+            stale.state = .Blocked
+            stale.issue = reason.to_owned()
+            let _ = drop.insert(stale.id)
+            let _ = seen.insert_str_view(stale.listing)
+            if first_new == 0 { first_new = stale.id }
+            fresh.push(move stale)
+        }
+    }
+    for miss in batch.failed {
+        let url = inspection_url(miss.link)
+        let tag = digest(url)
+        if !seen.insert_str_view(tag) || listings.contains(tag) { continue }
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
-        if first_new == 0 { first_new = id }
-        fresh.push(saved_link(mut vault, id, miss.link, miss.reason)?)
-        id += 1
+        let target = blocked.lookup_str(tag) ?? id
+        if first_new == 0 { first_new = target }
+        fresh.push(saved_link(mut vault, target, url, miss.reason)?)
+        if target == id { id += 1 }
     }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
     s.q.edit_stash(db, drop, move fresh)?
@@ -441,6 +474,9 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         return
     }
     let source = vault.open(entry.id, entry.sealed)?
+    if source.url.is_empty() && !source.id.is_empty() && source.folder.is_empty() {
+        source.url = "https://mega.nz/file/${source.id}#${source.key}"
+    }
     if source.url.is_empty() { fail fault("Paste the original share link to refresh it.") }
     s.inspect(bus, db, mut vault, source.url, false, if entry.state == .Blocked && entry.listing.is_empty() { entry.id } else { 0 })?
 }

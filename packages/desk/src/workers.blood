@@ -10,6 +10,7 @@ struct Batch {
     items: Vec<Item>
     errors: Vec<str>
     failed: Vec<Miss> = Vec.new()
+    resolved_posts: Vec<str> = Vec.new()
 }
 
 fn Batch.miss(mut b: Batch, link: str, message: str) {
@@ -157,6 +158,14 @@ fn share_reference(share: moro.Share) -> str {
     "$base/$kind/${share.child}"
 }
 
+fn inspection_url(link: str) -> str {
+    if moro.address(link) is .Some(addr) && addr.provider == .Mega && moro.share(addr.path) is .Some(share) {
+        if share.folder { return share_reference(share) }
+        return "https://mega.nz/file/${share.handle}#${share.key}"
+    }
+    link.clone()
+}
+
 fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
     let seen: Set<str> = Set.new()
     let pending: Vec<moro.Share> = Vec.new()
@@ -223,6 +232,7 @@ fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, an
                 batch.miss(link, message)
                 continue
             } }
+            batch.resolved_posts.push(link.clone())
             for next in results { resolved.push(next.clone()) }
         } else { resolved.push(link.clone()) }
         if resolved.len() > MAX_ROWS {

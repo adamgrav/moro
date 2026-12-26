@@ -96,10 +96,25 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert q.stash[0].name == "Cover.png" && q.stash[0].group == first.path
     assert q.stash[0].item(mut vault)?.source.key == first.source.key
     assert q.stash[1].state == .Blocked && (try q.stash[1].item(mut vault)).is_err()
-    fixture_listing(mut s, bus, db, mut vault, link, [first, second])?
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     let recovered = db.load(path)?
     assert recovered.stash.len() == 2 && recovered.stash[1].state == .Ready
     assert recovered.stash[1].id == two && bus.jobs.len() == 0
+    // A removed share disables its existing leaves and cannot append a
+    // second top-level failure with the very same source.
+    let legacy = "https://mega.nz/#F!Folder01!AAAAAAAAAAAAAAAAAAAAAA"
+    assert inspection_url(legacy) == link
+    s.inspect(bus, db, mut vault, legacy, false, 0)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing listing") }
+    let .Inspect { links } = task else { fail fault("Wrong task") }
+    assert links.len() == 1 && links[0] == link
+    let gone = Batch { items: Vec.new(), errors: Vec.new() }
+    gone.miss(link, "MEGA link no longer available")
+    s.scan_done(bus, db, mut vault, move gone)
+    let stale = db.load(path)?
+    assert stale.stash.len() == 2 && stale.stash[0].state == .Blocked && stale.stash[1].state == .Blocked
+    fixture_listing(mut s, bus, db, mut vault, link, [first, second])?
+    assert s.q.stash[0].id == one && s.q.stash[1].id == two && s.q.stash[1].state == .Ready
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
