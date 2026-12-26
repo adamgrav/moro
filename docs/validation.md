@@ -49,7 +49,15 @@ Run `python3 -B tests/mega_time.py .work/probe PATH_TO_PREVIOUS_PROBE` after bui
 | 128 MiB unpaced, 5 runs | 833.4 MiB/s | 824.5 MiB/s | 12.3 / 28.2 MiB |
 | 8 MiB unpaced, 5 runs | 212.1 MiB/s | 230.6 MiB/s | 12.4 / 12.2 MiB |
 
-The 3.6× gain requires an independent bottleneck per connection. A shared bandwidth limit, latency, throttling or a slow range can change the result. The public SDK sample comparison timed out before the listing returned. No live speedup or speed difference with another client has been established. For a useful live comparison, use the same authorized file on the same connection, one file active in each client, one client at a time. Compare elapsed time through verification as well as sustained aggregate rates.
+The 3.6× gain was measured with an independent bottleneck per connection. A shared bandwidth limit, latency, throttling or a slow range can change the result.
+
+### Live MEGA sample, 26 December 2026
+
+The public SDK listing returned 1,615 items in 529 ms. In one sequential pair the same 17,337,076-byte file took 2.031 s with one GET (8.54 MB/s), then 1.332 s with four concurrent ranges (13.02 MB/s). Both transfers passed integrity verification and the temporary files were discarded. Times include acquiring a storage ticket, transfer, verification and file sync. They exclude the folder listing.
+
+This development probe compared both algorithms in one executable before the final change to how the worker checks for quota replies on other streams. The 1.52× ratio is a single short-file observation. Startup cost, caching and test order can affect it. Sustained throughput and a comparison with another client remain open.
+
+For a useful live comparison, use the same authorized file on the same connection, one file active in each client, one client at a time. Compare elapsed time through verification as well as sustained aggregate rates.
 
 [Range tests](../tests/mega.py) require overlapping requests and exercise uneven tails, corrupted data, early EOF on the first and later ranges, resumed coverage, and a quota response behind a stalled head. [Native checks](../packages/desk/src/outline_checks.blood) cover redirect, focus without disclosure, partial and failed imports, dismissal, expiry, and expanding and collapsing the graph.
 
