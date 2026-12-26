@@ -82,7 +82,14 @@ fn Job.destination(mut job: Job) -> str needs { std.sys.Fs, Disk } fails { Fault
 fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Library } fails { Fault } {
     let dest = job.destination()?
     let source = vault.open(job.id, job.sealed)?
-    if job.stage.dir.is_empty() {
+    let fresh = job.stage.dir.is_empty()
+    errdefer {
+        if fresh && !job.stage.dir.is_empty() {
+            job.stage.discard()
+            job.stage = Stage {}
+        }
+    }
+    if fresh {
         job.stage = Stage.make(dest)?
     } else {
         if (std.path.parent(job.stage.dir) ?? "") != dest { fail fault("The partial file moved") }

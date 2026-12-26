@@ -61,6 +61,13 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert !s.notice.is_empty() && !db.load("")?.prefs.notifications
     s.notice = ""
     s.request_alerts = false
+    s.freeze(bus, Fault { journal: true, reason: .Storage, message: "Disk full. Couldn't save the queue." })
+    ui.show(mut s)
+    assert !s.prevent_sleep(1) && s.reopen_at > seconds()
+    ui.click(mut s, bus, db, mut vault, RETRY_STORE)?
+    assert s.reopen_at == 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && db.load("")?.prefs.stay_awake
     ui.click(mut s, bus, db, mut vault, ADD)?
     assert ui.sheet.mode == .Paste
     let padding = "note ".repeat(30000)

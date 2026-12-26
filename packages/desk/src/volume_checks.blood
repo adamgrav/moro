@@ -52,6 +52,13 @@ fn volume_checks(path: str, mode: str) needs { Library } fails { Fault } {
             assert j.phase == .Waiting && j.failures == 0 && j.wait_reason == .Volume
         }
         assert !s.q.jobs[3].target.is_empty() && s.wake > seconds()
+        let root = s.q.jobs[0].root.clone()
+        for i in 0..10000 {
+            s.q.jobs.push(Job { id: s.q.next_id + i, name: "test", host: "site", folder: dir.clone(),
+                root: root.clone(), fingerprint: "", sealed: "" })
+        }
+        s.q.defer_folder(0)
+        assert s.q.choose(seconds()).is_none()
         return
     }
     assert mode == "volume-restore" && bus.jobs.len() == 3

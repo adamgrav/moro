@@ -1,0 +1,90 @@
+namespace desk
+
+// A failed queue write freezes admission. Rebuild from committed records
+// only after every worker that could still modify an owned file has stopped.
+fn Session.blocked(s: Session) -> bool { !s.store_error.is_empty() }
+
+fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { std.sys.Clock } {
+    if !s.blocked() {
+        for id in s.writers.items_view() { bus.interrupt(id) }
+        if s.unpacking != 0 { bus.interrupt(s.unpacking) }
+        if s.scanning != 0 { s.stop_listing(bus) }
+        s.rates.clear()
+        s.interrupted.clear()
+        s.quota_probe = 0
+        s.outcome(.Failed)
+    }
+    s.store_error = issue.message.clone()
+    s.reopen_at = seconds() + 30
+    s.schedule = false
+    s.changed = true
+}
+
+// Results arriving while suspended cannot be published, since there is no
+// reliable place to record the intent. Keep provider waits in memory until
+// the database accepts them. Relaunch revalidates the bytes on disk.
+fn Session.drain(mut s: Session, bus: Bus) needs { std.sys.Clock } {
+    loop {
+        let .Ok(event) = bus.updates.try_recv() else { break }
+        match move event {
+            .Ready { id, .. } => { let _ = s.writers.remove(id); bus.clear(id) }
+            .Problem { id, issue } => {
+                let _ = s.writers.remove(id)
+                bus.clear(id)
+                if issue.retry && issue.wait > 0 && s.q.find(id) is .Some(i) {
+                    if issue.quota { s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1) }
+                    s.q.jobs[i].problem(issue, seconds() + 1)
+                }
+            }
+            .Ask { .. } => { let _ = bus.answers.send(.None) }
+            .Listed { .. } => { s.checking = ""; bus.clear(0) }
+            .Expanded { id } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
+            _ => ()
+        }
+    }
+}
+
+fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
+    db.run(c"ROLLBACK") ?? ()
+    let restored = db.load(s.q.prefs.destination)?
+    restored.prefs.mega_after = std.num.max(s.q.prefs.mega_after, restored.prefs.mega_after)
+    db.settings(restored.prefs)?
+    restored.recover(db)?
+    for j in mut restored.jobs {
+        if j.phase != .Queued && j.phase != .Waiting { continue }
+        let .Some(i) = s.q.find(j.id) else { continue }
+        let old = s.q.jobs[i]
+        if old.wait_reason == .Provider && old.after > j.after {
+            j.after = old.after
+            j.issue = old.issue.clone()
+            j.phase = .Waiting
+            j.wait_reason = .Provider
+            db.save(j)?
+        }
+    }
+    s.q = move restored
+    s.pending.clear()
+    for j in s.q.jobs {
+        if j.phase == .Done && j.pending && j.extracted.is_empty() { s.pending.push(j.id) }
+    }
+    s.inspection_blocked = false
+    s.check_pending = true
+    s.store_error = ""
+    s.reopen_at = 0
+    s.schedule = true
+    s.changed = true
+    s.feedback("Queue storage restored", 0, false)
+}
+
+fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    if s.blocked() {
+        s.drain(bus)
+        if !s.writers.is_empty() || s.unpacking != 0 || !s.checking.is_empty() || seconds() < s.reopen_at { return }
+        if move (try s.reload(db)) is .Err(reason) { s.freeze(bus, reason) }
+        return
+    }
+    if move (try s.advance(bus, db, mut vault)) is .Err(reason) {
+        if !reason.journal { fail reason }
+        s.freeze(bus, reason)
+    }
+}

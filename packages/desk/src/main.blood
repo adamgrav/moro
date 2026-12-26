@@ -59,18 +59,22 @@ fn launch() needs { Interface, Work, std.tasks.Tasks } fails { Fault } {
     let vault = Vault {}
     defer Vault.close(move vault)
     let q = db.load(system_folder(15)?)?
-    q.recover(db)?
+    let recovery = try q.recover(db)
     let resources = string(get(get(Mac.cls(c"NSBundle"), c"mainBundle"), c"resourcePath"))
     let decoder = Decoder { bin: "$resources/bin/7zz", profile: "$resources/extract.sb" }
     let s = Session.new(move q, decoder)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    if recovery is .Err(reason) {
+        if !reason.journal { fail reason.clone() }
+        s.freeze(bus, reason)
+    }
     let ui = Window.open(s.q.prefs)
     let _ = one(ui.id, c"setFrameAutosaveName:", ns("MoroMainWindow"))
     ui.show(mut s)
     set(ui.id, c"makeKeyAndOrderFront:", 0)
     set(ui.id, c"makeFirstResponder:", 0)
     act(desktop(), c"activate")
-    let bus = Bus.new()
-    defer Bus.free(move bus)
     operate(mut ui, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
 }
 

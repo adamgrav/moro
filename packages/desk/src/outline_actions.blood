@@ -119,6 +119,7 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     s.q.group_pauses.retain({ id, _ => !done.contains(id) })
     if !pending.is_empty() {
         db.run(c"BEGIN IMMEDIATE")?
+        errdefer { db.run(c"ROLLBACK") ?? () }
         for id in pending.items_view() { if done.contains(id) { db.write(id, "")? } }
         db.run(c"COMMIT")?
     }

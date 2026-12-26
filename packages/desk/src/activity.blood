@@ -8,11 +8,12 @@ fn Session.failed(mut s: Session, db: Store, i: u64, issue: Fault) needs { SQL, 
     if issue.reason == .Storage && (try s.q.jobs[i].mount()).is_err() {
         s.q.failed(db, i, missing_volume())?
     } else { s.q.failed(db, i, issue)? }
+    s.q.defer_folder(i)
     if s.q.jobs[i].phase == .Failed { s.outcome(.Failed) }
 }
 
 fn Session.prevent_sleep(s: Session, active: u64) -> bool {
-    s.q.prefs.stay_awake && !s.sleeping && (s.unpacking != 0 || (active > 0 && !s.disconnected))
+    s.q.prefs.stay_awake && !s.blocked() && !s.sleeping && (s.unpacking != 0 || (active > 0 && !s.disconnected))
 }
 
 fn Session.deliver(mut s: Session, busy: bool) needs { Mac, std.sys.Clock } {

@@ -421,12 +421,13 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     if s.scanning == 0 { return }
     let review = s.reviews.remove(s.scanning)
     if s.paste_batch == s.scanning && review && !batch.items.is_empty() { s.paste_batch = 0 }
-    s.complete_scan(db, mut vault, mut batch, canceled) catch { Fault { message, .. } => {
+    if move (try s.complete_scan(db, mut vault, mut batch, canceled)) is .Err(reason) {
         s.scanning = 0
         s.inspection_blocked = true
-        s.notice = message.clone()
+        if reason.journal && reason.reason == .Storage { s.freeze(bus, reason) }
+        else { s.notice = reason.message.clone() }
         return
-    } }
+    }
     if s.paste_batch == s.scanning {
         // A review without any usable files has no sheet to open. Keep
         // “Show in Stash” available when the user pasted from Downloads.

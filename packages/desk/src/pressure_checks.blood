@@ -1,0 +1,59 @@
+namespace desk
+
+// Exercise SQLite's real SQLITE_FULL result without filling the user's disk.
+fn check_store_pressure(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/pressure.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    db.settings(s.q.prefs)?
+    let items: Vec<Item> = Vec.new()
+    for i in 0..2 {
+        items.push(Item { source: Source { url: "https://example.net/$i" }, host: "example.net", name: "Pressure-$i" })
+    }
+    assert s.q.add(db, mut vault, items)? == 2
+    let a = s.q.jobs[0].id
+    let b = s.q.jobs[1].id
+    db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER reject_start BEFORE UPDATE ON queue WHEN NEW.id > 0 BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.store_error.contains("Disk full") && s.writers.is_empty()
+    assert bus.jobs.len() == 0 && db.load(path)?.jobs[0].phase == .Queued
+    assert s.q.jobs[0].stage.dir.is_empty()
+    db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_start")?
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked()
+    s.tick(bus, db, mut vault)?
+    assert s.writers.len() == 2 && bus.jobs.len() == 2
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("done"))?
+    }
+    // Fail the write *after* exclusive rename. A second worker still owns a
+    // partial, so the queue must wait for its acknowledgement before reload.
+    db.run(c"CREATE TRIGGER reject_done BEFORE UPDATE ON queue WHEN NEW.id > 0 AND json_extract(NEW.payload,'$.sealed')='' BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
+    tell(bus.updates, .Ready { id: a, receipt: Receipt { name: "", size: 4 } })
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.writers.len() == 1 && bus.stopped(b)
+    assert db.load(path)?.jobs[0].phase == .Publishing
+    assert (std.sys.Fs.read_text("$path/Pressure-0") ?? "") == "done"
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && bus.jobs.len() == 2
+    tell(bus.updates, .Problem { id: b, issue: Fault { message: "Later", wait: 1800, retry: true } })
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.writers.is_empty() && !bus.stopped(b)
+    db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_done")?
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.q.jobs[0].phase == .Done
+    assert s.q.jobs[1].phase == .Waiting && s.q.jobs[1].after > seconds() + 1700
+    assert present("$path/Pressure-0-1").is_none()
+    s.tick(bus, db, mut vault)?
+    assert bus.jobs.len() == 2 && db.load(path)?.jobs[0].sealed.is_empty()
+    s.forget(bus, db, 1)?
+}

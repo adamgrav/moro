@@ -74,9 +74,9 @@ linear struct Store { handle: u64 }
 
 fn checked(rc: i32) fails { Fault } {
     if rc == 0 { return }
-    if rc == 5 || rc == 6 { fail fault("The queue is open in another copy of Moro") }
-    if rc == 13 { fail fault("Disk full. Couldn't save the queue.") }
-    fail fault("Couldn't access the queue (SQLite $rc)")
+    if rc == 5 || rc == 6 { fail Fault { message: "The queue is open in another copy of Moro", journal: true } }
+    if rc == 13 { fail Fault { message: "Disk full. Couldn't save the queue.", reason: .Storage, journal: true } }
+    fail Fault { message: "Couldn't access the queue (SQLite $rc)", journal: true }
 }
 
 fn Store.run(db: Store, sql: std.ffi.CStr) needs { SQL } fails { Fault } {

@@ -94,3 +94,19 @@ fn Session.recheck_disks(mut s: Session) {
     s.schedule = true
     s.changed = true
 }
+
+// A disconnected disk with thousands of queued files needs just one
+// filesystem check per minute. This hint is session-local. The first job
+// stores its specific failure and every admission still checks the root.
+fn Queue.defer_folder(mut q: Queue, index: u64) {
+    if q.jobs[index].wait_reason != .Volume { return }
+    let missing = q.jobs[index].clone()
+    for j in mut q.jobs {
+        if j.phase != .Queued && !(j.phase == .Waiting && j.wait_reason == .Volume) { continue }
+        if j.folder != missing.folder || !j.root.same(missing.root) { continue }
+        j.phase = .Waiting
+        j.wait_reason = .Volume
+        j.issue = missing.issue.clone()
+        j.after = missing.after
+    }
+}

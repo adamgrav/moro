@@ -8,6 +8,10 @@ fn Window.present(mut ui: Window, move sheet: Sheet) needs { Mac } {
 }
 
 fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
+    if s.blocked() {
+        if ui.sheet.mode == .Unlock && s.prompt.is_none() { ui.sheet.close(ui.id) }
+        return
+    }
     if ui.sheet.mode == .Review && s.result is .Some(batch) {
         ui.sheet.render(batch, theme(ui.dark))
         return
@@ -159,6 +163,11 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
 }
 
 fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
+    if s.blocked() && action != DISMISS {
+        if action == RETRY_STORE { s.reopen_at = 0; return }
+        if ui.sheet.mode != .Closed || (action != DOWNLOADS && action != STASH && action != FILTER_MENU &&
+            action != FOLD && action != ORDER && action != SHOW_MATCHES && (action < FILTER || action >= ROW)) { return }
+    }
     if ui.sheet.mode != .Closed { ui.sheet_action(mut s, bus, db, mut vault, action)?; return }
     s.changed = true
     if action == DOWNLOADS || action == STASH {

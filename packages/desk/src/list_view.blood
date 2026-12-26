@@ -35,6 +35,7 @@ const HIDE_BANNER: u64 = 76
 const REDRAW: u64 = 77
 const SPEED_GRAPH: u64 = 78
 const HIDE_TOAST: u64 = 79
+const RETRY_STORE: u64 = 80
 const FILTER: u64 = 100
 const ROW: u64 = 1000
 
@@ -395,6 +396,7 @@ fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
 }
 
 fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
+    if s.blocked() && category(j) <= 2 { return "Queue suspended" }
     if s.extracting(j) { return "Extracting…" }
     let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
     if (j.phase == .Waiting || j.phase == .Queued) && j.local_wait() {

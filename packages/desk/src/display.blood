@@ -213,13 +213,13 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         caption(parent, frame(edge + offset, 11.0, 127.0 - offset, 19.0), status, 12.0, 0.1, shade)
         progress_cell(parent, t, w - 335.0, st)
         align(parent, frame(w - 195.0, 11.0, 96.0, 19.0), amount, 12.0, 0.0, t.dim, 1)
-        if folder {
+        if folder && !s.blocked() {
             let hold = st.active + st.waiting > 0
             if hold || st.paused > 0 {
                 tool(parent, frame(w - 83.0, 3.0, 31.0, 32.0), tag + 1,
                     if hold { "pause.fill" } else { "play.fill" }, if hold { "Pause folder" } else { "Resume folder" }, t.dim)
             }
-        } else {
+        } else if !s.blocked() {
             let (action, help) = row_button(s.q.jobs[i], s.extracting(s.q.jobs[i]))
             tool(parent, frame(w - 83.0, 3.0, 31.0, 32.0), tag + 1, action, help, t.dim)
         }
@@ -284,7 +284,8 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             else if branch.folder() { folder_title(branch, "", s.q.jobs[i].group) }
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
         let status = if branch.section { "" } else if branch.folder() {
-            if !list.stash { st.status(list.closed(branch.key)) }
+            if !list.stash && s.blocked() && st.active + st.waiting > 0 { "Queue suspended" }
+            else if !list.stash { st.status(list.closed(branch.key)) }
             else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
             else { files_text(st.files) }
         } else if list.stash {
@@ -297,10 +298,10 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         } else {
             let job = s.q.jobs[i]
             let rate = s.rate(job.id)
-            if job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
+            if !s.blocked() && job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
             else { state_text(s, job, now) }
         }
-        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        let token = "${s.blocked()}/${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
         list.cells[slot].index = index
         if list.cells[slot].signature == token { continue }
         list.cells[slot].signature = move token
@@ -332,10 +333,10 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
         }
         s.locate_now = false
         let list = ui.list
-        let signature = "${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
+        let signature = "${s.blocked()}:${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
         if ui.header_key != signature {
             ui.header_key = move signature
-            ui.header(t)
+            ui.header(t, s.blocked())
             ui.blank(t)
         }
         s.changed = false

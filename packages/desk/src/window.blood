@@ -105,7 +105,7 @@ fn status_filter(stash: bool, page: u64) -> str {
     filter_name(page)
 }
 
-fn Window.header(ui: Window, t: Theme) needs { Mac, Graphics } {
+fn Window.header(ui: Window, t: Theme, suspended: bool) needs { Mac, Graphics } {
     let pane = ui.top
     erase(pane)
     let w = ui.width
@@ -116,7 +116,7 @@ fn Window.header(ui: Window, t: Theme) needs { Mac, Graphics } {
     caption(bar, frame(130.0, 19.0, 94.0, 26.0), "Moro", 18.0, 0.46, t.ink)
     let x = w / 2.0 - 148.0
     let _ = box(bar, frame(x - 3.0, 12.0, 296.0, 37.0), t.well, 10.0)
-    tab(bar, t, x, 161.0, "Downloads", "tray.and.arrow.down", DOWNLOADS, list.counts[1], !saved)
+    tab(bar, t, x, 161.0, "Downloads", "tray.and.arrow.down", DOWNLOADS, if suspended { 0 } else { list.counts[1] }, !saved)
     tab(bar, t, x + 163.0, 127.0, "Stash", "archivebox", STASH, list.imports, saved)
     tool(bar, frame(w - 234.0, 14.0, 32.0, 32.0), SETTINGS, "gearshape", "Settings", t.dim)
     let _ = box(bar, frame(w - 189.0, 14.0, 168.0, 33.0), t.well, 8.0)
@@ -130,7 +130,7 @@ fn Window.header(ui: Window, t: Theme) needs { Mac, Graphics } {
     let title = if saved { "Stash" } else { "Downloads" }
     caption(pane, frame(23.0, 74.0, 158.0, 30.0), title, 22.0, 0.43, t.ink)
     let next = if saved { 97.0 } else { 162.0 }
-    let count = if list.filtered() { "${list.indices.len()} shown" }
+    let count = if suspended { "Suspended" } else if list.filtered() { "${list.indices.len()} shown" }
         else if saved { if list.imports == 1 { "1 import" } else { "${list.imports} imports" } }
         else { "${list.counts[1]} active" }
     caption(pane, frame(next, 82.0, 94.0, 19.0), count, 12.0, 0.08, t.dim)
@@ -174,7 +174,10 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.
     let active = busy + list.counts[2] > 0
     let checking = !s.checking.is_empty()
     let undo = !s.undo.is_empty()
-    let status = if checking { s.checking.clone() }
+    let status = if s.blocked() {
+            let wait = s.reopen_at - std.num.min(s.reopen_at, now)
+            if wait == 0 { "Checking queue storage…" } else { "${s.store_error}   ·   Retrying in ${wait}s" }
+        } else if checking { s.checking.clone() }
         else if !s.banner.is_empty() { s.banner.clone() }
         else if s.offline() { "Offline   ·   Resumes when connected" }
         else if list.stash { "Paste to save. Choose files whenever you’re ready." }
@@ -192,6 +195,12 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.
     erase(pane)
     paint(pane, t.side, 0.0)
     let _ = box(pane, frame(0.0, 0.0, w, 1.0), t.rule, 0.0)
+    if s.blocked() {
+        symbol(pane, frame(22.0, 10.0, 19.0, 34.0), "exclamationmark.triangle", 15.0, 0.1, t.red)
+        caption(pane, frame(51.0, 19.0, w - 225.0, 20.0), status, 13.0, 0.12, t.ink)
+        pill(pane, frame(w - 137.0, 11.0, 115.0, 32.0), RETRY_STORE, "Retry Now", t, true)
+        return
+    }
     if list.stash && list.picked > 0 {
         let amount = size_label(list.picked_bytes, list.unknown)
         let hidden = if list.hidden > 0 { " · ${list.hidden} hidden" } else { "" }

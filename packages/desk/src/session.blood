@@ -43,6 +43,9 @@ struct Session {
     request_alerts: bool = false
     alerts: moro.Alerts = moro.Alerts {}
     volumes_changed: bool = false
+    writers: Set<u64> = Set.new()
+    store_error: str = ""
+    reopen_at: u64 = 0
 }
 
 fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
@@ -191,6 +194,7 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
 
 fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u64> needs { Library } fails { Fault } {
     let _ = s.rates.remove(id)
+    let _ = s.writers.remove(id)
     let resume = s.interrupted.remove(id)
     if s.quota_probe == id { s.quota_probe = 0 }
     s.schedule = true
@@ -217,6 +221,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         s.changed = true
         if !s.q.jobs[i].target.is_empty() {
             s.q.restore_transfer(db, i)?
+            s.q.defer_folder(i)
             if s.q.jobs[i].phase == .Done && s.q.jobs[i].pending { s.pending.push(s.q.jobs[i].id) }
             if s.q.jobs[i].phase != .Queued { s.schedule = true; continue }
         }
@@ -232,6 +237,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         let files = if source.id.is_empty() { 1 } else { s.q.sharing(now) }
         let job = s.q.jobs[i]
         if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.quota_probe = job.id }
+        let _ = s.writers.insert(job.id)
         let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files })
     }
     for job in s.q.jobs {
@@ -311,11 +317,14 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
     }
 }
 
-fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     loop {
         let next = bus.updates.try_recv()
         match move next {
-            .Ok(event) => s.apply(bus, db, mut vault, move event)?
+            .Ok(event) => {
+                s.apply(bus, db, mut vault, move event)?
+                if s.blocked() { return }
+            }
             .Err(_) => break
         }
     }

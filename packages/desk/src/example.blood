@@ -70,6 +70,14 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
         if mode <= 2 {
             let options = settings_sheet(theme(mode == 2), s.q.prefs)
             if !capture(options.pane, "$out/settings-$name.png") { return 1 }
+            s.store_error = "Disk full. Couldn't save the queue."
+            s.reopen_at = seconds() + 30
+            s.changed = true
+            ui.show(mut s)
+            if !capture(ui.root, "$out/queue-wait-$name.png") { return 1 }
+            s.store_error = ""
+            s.reopen_at = 0
+            s.changed = true
             ui.graph_open = true
             ui.show(mut s)
             if !capture(ui.root, "$out/speed-$name.png") { return 1 }

@@ -105,6 +105,7 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     assert prefs.parallel == 2 && !prefs.notifications && !prefs.stay_awake
     sharing_checks(seconds())
     check_connections(path)?
+    check_store_pressure(path)?
     check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }
