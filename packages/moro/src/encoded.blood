@@ -1,0 +1,36 @@
+namespace moro
+
+priv fn decode(raw: [u8], alphabet: std.enc.Base64) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec_with(raw, alphabet, .Strict) catch {
+        std.Malformed { .. } => return .None
+    }
+    let text = bytes.to_str() catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(text)
+}
+
+/// Finds base64-encoded tokens that decode to text containing an HTTP(S) link.
+pub fn decoded_text(text: str) -> str {
+    let out = ""
+    for token in std.text.words_views(text) {
+        if token.len() < 4 || token.len() > 65536 || token.len() % 4 == 1 {
+            continue
+        }
+        let raw = std.bytes.of_str(token)
+        for alphabet in [std.enc.Base64.Standard, .StandardNoPad, .Url, .UrlNoPad] {
+            let .Some(decoded) = decode(raw.view_of(), alphabet) else {
+                continue
+            }
+            let lower = std.text.ascii_lower_str(decoded)
+            if lower.contains("http://") || lower.contains("https://") {
+                if !out.is_empty() {
+                    out.push("\n")
+                }
+                out.push(decoded)
+            }
+            break
+        }
+    }
+    out
+}
