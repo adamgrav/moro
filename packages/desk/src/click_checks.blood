@@ -396,6 +396,59 @@ fn power_check(mut s: Session) needs { Interface } fails { Fault } {
     }
 }
 
+fn check_progress(mut ui: Window, mut s: Session) needs { Interface } {
+    // The leading file first streams without a length. AppKit should
+    // update in place until the progress column needs a different layout.
+    s.q.jobs[0].phase = .Busy
+    s.changed = true
+    ui.show(mut s)
+    let target = locate(ui.root, ROW + 10)
+    assert target != 0 && ui.list.cells[1].gauge.target == target
+    assert ui.list.cells[1].gauge.fill == 0
+    s.progress(0, 32000, 0)
+    ui.show(mut s)
+    assert locate(ui.root, ROW + 10) == target
+    assert label_value(ui.list.cells[1].gauge.text) == moro.size_text(32000)
+    assert string(get(target, c"toolTip")).contains(moro.size_text(32000))
+    s.progress(0, 0, 1000000)
+    ui.show(mut s)
+    let gauge = ui.list.cells[1].gauge.clone()
+    assert gauge.fill != 0 && get(gauge.fill, c"isHidden") != 0
+    let pause = locate(ui.root, ROW + 11)
+    assert pause != 0 && label_value(gauge.text) == "0%"
+    s.progress(0, 500000, 1000000)
+    s.rates.insert(s.q.jobs[0].id, Meter { since: std.sys.Clock.now(), last: 500000, rate: 10000000 })
+    ui.show(mut s)
+    assert ui.list.cells[1].gauge.target == gauge.target && locate(ui.root, ROW + 11) == pause
+    assert label_value(gauge.text) == "50%" && get(gauge.fill, c"isHidden") == 0
+    assert rect(gauge.fill, c"frame").w == 44.5
+    let expected = "${moro.size_text(10000000)}/s"
+    assert label_value(gauge.caption) == expected
+    assert string(get(gauge.target, c"accessibilityLabel")).contains(expected)
+    assert string(get(gauge.target, c"toolTip")).contains(moro.size_text(500000))
+    s.progress(0, 0, 1000000)
+    ui.show(mut s)
+    assert ui.list.cells[1].gauge.fill == gauge.fill && get(gauge.fill, c"isHidden") != 0
+    assert label_value(gauge.text) == "0%"
+
+    // Cached folder summaries must repaint both ancestors of a busy job.
+    s.q.jobs[0].group = "Library/Extras"
+    s.changed = true
+    ui.show(mut s)
+    s.progress(0, 750000, 1000000)
+    ui.show(mut s)
+    let parents: u64 = 0
+    for cell in ui.list.cells {
+        if cell.gauge.text == 0 { continue }
+        assert label_value(cell.gauge.text) == "75%"
+        if ui.list.tree.rows[cell.index].folder() { parents += 1 }
+    }
+    assert parents == 2
+    s.q.jobs[0].group = ""
+    s.changed = true
+    ui.show(mut s)
+}
+
 // A completion reorders queue rows. The third waiting file moves up,
 // retains its native control, and must still respond to that control
 // even after the list is filtered down to a single file.
@@ -403,6 +456,7 @@ fn check_shifted_row(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut va
     s.control_jobs(db, mut vault, base, 6)?
     ui.show(mut s)
     assert ui.list.cells.len() == 7
+    check_progress(mut ui, mut s)
     let tag = ROW + 31
     let button = locate(ui.root, tag)
     let top = rect(ui.list.cells[3].view, c"frame").y
@@ -410,6 +464,7 @@ fn check_shifted_row(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut va
     s.q.jobs[0].phase = .Done
     s.changed = true
     ui.show(mut s)
+    for cell in ui.list.cells { assert cell.gauge.target == 0 }
     if locate(ui.root, tag) != button || rect(ui.list.cells[3].view, c"frame").y + HEIGHT != top {
         fail fault("The waiting file's control did not move with its row")
     }

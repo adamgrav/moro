@@ -126,18 +126,75 @@ fn Saved.action(entry: Saved) -> str {
     "Retry"
 }
 
-fn progress_cell(parent: u64, t: Theme, x: f64, st: Summary) needs { Mac } {
+// The row owns these AppKit views. Its layout signature guarantees
+// that the controls and their meaning are unchanged between updates.
+struct Gauge {
+    caption: u64 = 0
+    fill: u64 = 0
+    text: u64 = 0
+    target: u64 = 0
+    status: str = ""
+    bytes: u64 = 0
+}
+
+fn progress_cell(parent: u64, t: Theme, x: f64, st: Summary, caption: u64) -> Gauge needs { Mac } {
+    let g = Gauge { caption }
+    if !st.unknown && st.done != st.files {
+        let _ = box(parent, frame(x, 17.0, 89.0, 4.0), t.track, 2.0)
+        // Empty inactive rows cannot gain bytes without a new layout.
+        if st.active > 0 || st.bytes > 0 {
+            g.fill = box(parent, frame(x, 17.0, 3.0, 4.0), if st.active > 0 { t.primary } else { t.soft }, 2.0)
+        }
+    }
+    let r = if st.unknown { frame(x, 11.0, 135.0, 18.0) } else { frame(x + 92.0, 11.0, 43.0, 18.0) }
+    g.text = label(parent, r, "", 12.0, 0.0, t.dim)
+    set(g.text, c"setAlignment:", 2)
+    g
+}
+
+fn Gauge.progress(g: Gauge, x: f64, st: Summary) needs { Mac } {
     if st.unknown {
-        align(parent, frame(x, 11.0, 135.0, 18.0), if st.files > 1 { "${st.done} of ${st.files}" } else { moro.size_text(st.bytes) }, 12.0, 0.0, t.dim, 1)
+        let value = if st.files > 1 { "${st.done} of ${st.files}" } else { moro.size_text(st.bytes) }
+        set(g.text, c"setStringValue:", ns(value))
         return
     }
-    let complete = st.done == st.files
-    let ratio = if complete { 1.0 } else if st.size == 0 { 0.0 } else { std.f64.min(1.0, st.bytes.to_f64() / st.size.to_f64()) }
-    if !complete {
-        let _ = box(parent, frame(x, 17.0, 89.0, 4.0), t.track, 2.0)
-        if ratio > 0.0 { let _ = box(parent, frame(x, 17.0, std.f64.max(3.0, 89.0 * ratio), 4.0), if st.active > 0 { t.primary } else { t.soft }, 2.0) }
+    let ratio = if st.done == st.files { 1.0 } else if st.size == 0 { 0.0 } else { std.f64.min(1.0, st.bytes.to_f64() / st.size.to_f64()) }
+    if g.fill != 0 {
+        set(g.fill, c"setHidden:", if ratio > 0.0 { 0 } else { 1 })
+        if ratio > 0.0 { place(g.fill, x, 17.0, std.f64.max(3.0, 89.0 * ratio), 4.0) }
     }
-    align(parent, frame(x + 92.0, 11.0, 43.0, 18.0), "${(ratio * 100.0).to_u64()}%", 12.0, 0.0, t.dim, 1)
+    set(g.text, c"setStringValue:", ns("${(ratio * 100.0).to_u64()}%"))
+}
+
+fn Gauge.update(mut g: Gauge, s: Session, row: moro.Branch, stash: bool, w: f64, st: Summary, status: str, name: str) needs { Mac } {
+    let folder = row.folder()
+    let i = row.index
+    let fresh = g.status.is_empty()
+    let changed = fresh || status != g.status
+    if !changed && st.bytes == g.bytes { return }
+    if !stash {
+        if !fresh && changed { set(g.caption, c"setStringValue:", ns(status)) }
+        if fresh || st.bytes != g.bytes { g.progress(w - 335.0, st) }
+    }
+    g.bytes = st.bytes
+    if folder && !changed { return }
+    let amount = size_label(st.size, st.unknown)
+    let info = if folder { "$name, ${files_text(st.files)}, $amount, $status" }
+        else if stash { "$name, $status" } else { "$name, $status, $amount" }
+    if changed {
+        set(g.target, c"setAccessibilityLabel:", ns(info))
+        g.status = status.clone()
+    }
+    let tip = if folder { info.clone() }
+        else if stash {
+            let entry = s.q.stash[i]
+            let path = listing_path(entry.ancestor, entry.group)
+            if path.is_empty() { "$name · $status" } else { "$path/$name · $status" }
+        } else {
+            let j = s.q.jobs[i]
+            "${j.host} · ${moro.size_text(j.bytes)} / $amount · ${j.issue}"
+        }
+    set(g.target, c"setToolTip:", ns(tip))
 }
 
 // Only include ancestors of this branch. Its first matching leaf may be
@@ -167,7 +224,8 @@ fn outline_title(parent: u64, r: Rect, name: str, folder: bool, size: f64, ink: 
     set(title, c"setAttributedStringValue:", text)
 }
 
-fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str) needs { Mac } {
+fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str) -> Gauge needs { Mac } {
+    let g = Gauge {}
     let tag = ROW + slot * 10
     let i = row.index
     let folder = row.folder()
@@ -183,7 +241,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         symbol(parent, frame(22.0, 0.0, 18.0, HEIGHT), "folder", 13.0, 0.0, t.dim)
         caption(parent, frame(48.0, 11.0, w - 80.0, 19.0), name, 12.0, 0.18, t.dim)
         hit(parent, frame(18.0, 0.0, w - 36.0, HEIGHT), tag + 5, "Open $name in Finder")
-        return
+        return g
     }
     if selected || (stash && st.selected > 0 && st.selected == st.selectable) || (folder && row.depth == 0) {
         let _ = box(parent, frame(12.0, 1.0, w - 24.0, HEIGHT - 2.0), if selected { t.active }
@@ -212,8 +270,8 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         let mark = if shade == t.red { "exclamationmark.triangle" } else if finished { "checkmark.circle" } else { "" }
         let offset = if mark.is_empty() { 0.0 } else { 21.0 }
         if !mark.is_empty() { symbol(parent, frame(edge, 0.0, 16.0, HEIGHT), mark, 13.0, 0.1, shade) }
-        caption(parent, frame(edge + offset, 11.0, 127.0 - offset, 19.0), status, 12.0, 0.1, shade)
-        progress_cell(parent, t, w - 335.0, st)
+        let line = label(parent, frame(edge + offset, 11.0, 127.0 - offset, 19.0), status, 12.0, 0.1, shade)
+        g = progress_cell(parent, t, w - 335.0, st, line)
         align(parent, frame(w - 195.0, 11.0, 96.0, 19.0), amount, 12.0, 0.0, t.dim, 1)
         if folder && !s.blocked() {
             let hold = st.active + st.waiting > 0
@@ -227,20 +285,11 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         }
     }
     let right = if blocked { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
-    let info = if folder { "$name, ${files_text(st.files)}, $amount, $status" }
-        else if stash { "$name, $status" } else { "$name, $status, $amount" }
-    hit(parent, frame(x, 0.0, right - x, HEIGHT), tag, info)
-    let tip = if folder { info.clone() }
-        else if stash {
-            let entry = s.q.stash[i]
-            let path = listing_path(entry.ancestor, entry.group)
-            if path.is_empty() { "$name · $status" } else { "$path/$name · $status" }
-        } else {
-            let j = s.q.jobs[i]
-            "${j.host} · ${moro.size_text(j.bytes)} / $amount · ${j.issue}"
-        }
-    set(get(get(parent, c"subviews"), c"lastObject"), c"setToolTip:", ns(tip))
+    g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, name)
+    set(g.target, c"setTransparent:", 1)
+    g.update(s, row, stash, w, st, status, name)
     tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
+    g
 }
 
 // Match only the small pool of visible cells. When a job completes,
@@ -310,6 +359,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let row = list.cells[slot].view
         if pos >= n || offset >= visible {
             set(row, c"setHidden:", 1)
+            list.cells[slot].gauge = Gauge {}
             list.cells[slot].signature = ""
             list.cells[slot].job = 0
             continue
@@ -342,20 +392,29 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             else { state_text(s, job, now) }
         }
         let job = if !list.stash && branch.key.is_empty() { s.q.jobs[i].id } else { 0 }
-        let token = "${s.blocked()}/${list.stash}/$job/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        // Only progress, speed and their accessible descriptions can
+        // change without rebuilding a live row's layout and actions.
+        let extracting = job != 0 && s.extracting(s.q.jobs[i])
+        let live = !list.stash && st.active > 0 && !s.blocked() && !extracting &&
+            (branch.folder() || (s.q.jobs[i].phase == .Busy && !s.q.jobs[i].removing))
+        let fixed = if live { "" } else { "$status/${st.bytes}" }
+        let token = "${s.blocked()}/${list.stash}/$job/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
         list.cells[slot].job = job
         list.cells[slot].position = pos
         if list.cells[slot].signature == token {
             if moved { place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT) }
+            if live { list.cells[slot].gauge.update(s, branch, false, w, st, status, name) }
             continue
         }
         list.cells[slot].signature = move token
         set(row, c"setHidden:", 0)
         place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)
+        list.cells[slot].gauge = Gauge {}
         erase(row)
-        paint_entry(row, list, s, branch, slot, w, t, st, status, name)
+        let gauge = paint_entry(row, list, s, branch, slot, w, t, st, status, name)
+        if live { list.cells[slot].gauge = move gauge }
     }
 }
 

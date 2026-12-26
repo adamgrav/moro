@@ -41,6 +41,7 @@ const ROW: u64 = 1000
 
 struct Cell {
     view: u64
+    gauge: Gauge = Gauge {}
     signature: str = ""
     index: u64 = 0
     position: u64 = 0

@@ -4,7 +4,7 @@ fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) ->
     Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "/Example/Downloads" }
 }
 
-fn samples() -> Session needs { Timer, std.sys.Clock } {
+fn samples() -> Session {
     let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
     q.jobs.push(sample(1, "Studio masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
     q.jobs.push(sample(2, "Sicily, spring 2026.mov", .Busy, 975000000, 263000000, "media.example.org"))
@@ -30,10 +30,7 @@ fn samples() -> Session needs { Timer, std.sys.Clock } {
     q.stash.push(Saved { id: 106, state: .Blocked, name: "MEGA folder", host: "mega.nz", issue: "MEGA link no longer available", fingerprint: "", sealed: "" })
     q.stash.push(Saved { id: 107, state: .Blocked, name: "Protected post", host: "lnk.snahp.eu", issue: "Skipped Snahp link", fingerprint: "", sealed: "" })
     q.stash.push(Saved { id: 108, state: .Blocked, name: "Recording session", host: "web.example", issue: "Connection interrupted", fingerprint: "", sealed: "" })
-    let s = Session.new(move q, Decoder { bin: "", profile: "" })
-    s.rates.insert(1, Meter { since: std.sys.Clock.now(), last: 0, rate: 14320000 })
-    s.rates.insert(2, Meter { since: std.sys.Clock.now(), last: 0, rate: 7300000 })
-    s
+    Session.new(move q, Decoder { bin: "", profile: "" })
 }
 
 pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
@@ -47,7 +44,8 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     act(app, c"finishLaunching")
     let s = samples()
     let ui = Window.open(s.q.prefs)
-    s.speeds.edge = std.sys.Clock.now()
+    // This graph is a fixed example. Leave its clock stopped so a
+    // slow capture cannot append an unrelated zero-speed sample.
     for i in 0..60 {
         let v = 12800000 + (i * 1614321 % 3171000) + (i / 9 * 1798100 % 7532000)
         s.speeds.samples.push(v)
@@ -57,6 +55,10 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     for mode in 1..=4 {
         let scene = Mac.pool()
         defer Mac.pop(scene)
+        if mode <= 3 {
+            s.rates.insert(1, Meter { since: std.sys.Clock.now(), last: 0, rate: 14320000 })
+            s.rates.insert(2, Meter { since: std.sys.Clock.now(), last: 0, rate: 7300000 })
+        }
         if mode == 3 {
             let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), 890.0, 568.0)
             s.q.jobs[0].name = "A stratospherically long filename to confirm how the window truncates a title.part34.rar"
