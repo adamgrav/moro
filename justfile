@@ -33,7 +33,7 @@ test-rar: native
 test-volumes: native
     mkdir -p .work
     blood build desk.rig.main --release -o .work/volume-test
-    python3 -Bu tests/volumes.py .work/volume-test
+    python3 -Bu tests/volumes.py .work/volume-test "$MORO_7Z"
 
 # A private queue, three new transfers every 150 seconds for roughly one day.
 endurance cycles="576" interval="150": native

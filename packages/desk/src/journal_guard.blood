@@ -63,10 +63,7 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
         }
     }
     s.q = move restored
-    s.pending.clear()
-    for j in s.q.jobs {
-        if j.phase == .Done && j.pending && j.extracted.is_empty() { s.pending.push(j.id) }
-    }
+    s.schedule_archives()
     s.inspection_blocked = false
     s.check_pending = true
     s.store_error = ""

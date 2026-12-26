@@ -9,11 +9,14 @@ for check in asan ubsan tsan; do
     probe=".work/rig-$check"
     blood build desk.rig.main --dev "--$check" -o "$probe"
     python3 -B tests/session.py "$probe" "$MORO_7Z"
+    python3 -B tests/soak_cases.py "$probe" "$MORO_7Z"
     if [[ $check != tsan ]]; then
         python3 -B tests/mega.py "$probe"
     fi
     if [[ $check == asan ]]; then
         python3 -B tests/journal.py "$probe"
+        /usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/slow_decoder.c -o .work/slow-decoder
+        python3 -B tests/archive_restart.py "$probe" "$MORO_7Z" .work/slow-decoder
         python3 -B tests/transfer.py "$probe"
         python3 -B tests/snahp.py "$probe"
         blood build desk.smoke.main --dev --asan -o .work/ui-asan

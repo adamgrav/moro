@@ -125,7 +125,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
         else if !s.toast.title.is_empty() || pump.initial_until != 0 { 0.1 }
         else if s.alerts.due != 0 { 0.25 }
         else if s.speeds.edge != 0 { 0.5 }
-        else if s.wake != 0 || !s.undo.is_empty() || !s.banner.is_empty() { 0.9 }
+        else if s.wake != 0 || s.archive_wake != 0 || !s.undo.is_empty() || !s.banner.is_empty() { 0.9 }
         else { 10.0 }
     let event = poll(delay)
     if event != 0 {

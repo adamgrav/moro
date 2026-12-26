@@ -1,0 +1,72 @@
+namespace desk
+
+fn Job.archive_wait(j: Job) -> bool {
+    j.phase == .Done && (j.local_wait() || j.wait_reason == .Writer)
+}
+
+fn Queue.defer_archive(mut q: Queue, db: Store, i: u64, reason: Fault) needs { SQL, std.sys.Clock } fails { Fault } {
+    let j = q.jobs[i].clone()
+    j.issue = reason.message.clone()
+    j.after = seconds() + reason.wait
+    j.wait_reason = reason.reason
+    db.save(j)?
+    q.jobs[i] = move j
+}
+
+fn Session.schedule_archives(mut s: Session) {
+    s.pending.clear()
+    s.archive_wake = 0
+    for j in s.q.jobs {
+        if j.archive_wait() {
+            if s.archive_wake == 0 || j.after < s.archive_wake { s.archive_wake = j.after }
+        } else if j.phase == .Done && j.pending && j.extracted.is_empty() && j.expansion.is_none() {
+            s.pending.push(j.id)
+        }
+    }
+}
+
+// This timer is independent of the download lanes. A locked directory may
+// still be in use by a decoder whose parent was forcibly terminated.
+fn Session.revisit_archives(mut s: Session, db: Store) needs { Library } fails { Fault } {
+    if s.archive_wake == 0 || s.sleeping { return }
+    let now = seconds()
+    if now < s.archive_wake && !s.volumes_changed { return }
+    s.archive_wake = 0
+    for i in 0..s.q.jobs.len() {
+        if !s.q.jobs[i].archive_wait() { continue }
+        if now >= s.q.jobs[i].after || (s.volumes_changed && s.q.jobs[i].wait_reason == .Volume) {
+            if s.q.jobs[i].expansion.is_some() {
+                s.q.recover_archive(db, i)?
+            } else {
+                s.q.jobs[i].after = 0
+                s.q.jobs[i].wait_reason = .Other
+                s.q.jobs[i].issue = ""
+            }
+            s.changed = true
+            let current = s.q.jobs[i]
+            if !current.archive_wait() && current.pending && current.extracted.is_empty() { s.pending.push(current.id) }
+        }
+        let j = s.q.jobs[i]
+        if j.archive_wait() && (s.archive_wake == 0 || j.after < s.archive_wake) { s.archive_wake = j.after }
+    }
+}
+
+fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) needs { Library } fails { Fault } {
+    if issue.journal { fail issue.clone() }
+    let .Some(i) = s.q.find(id) else { return }
+    s.changed = true
+    if issue.message == WAIT_PARTS {
+        s.q.jobs[i].issue = WAIT_PARTS
+        return
+    }
+    let error = if (try s.q.jobs[i].mount()).is_err() { missing_volume() } else { issue.clone() }
+    if error.retry && (error.reason == .Volume || error.reason == .Storage) && s.q.jobs[i].pending {
+        s.q.defer_archive(db, i, error)?
+        let after = s.q.jobs[i].after
+        if s.archive_wake == 0 || after < s.archive_wake { s.archive_wake = after }
+        return
+    }
+    s.q.record_archive(db, id, "", issue.message)?
+    if issue.password { s.locked = id; s.outcome(.Password) }
+    else { s.outcome(.Failed) }
+}

@@ -113,7 +113,7 @@ fn category(job: Job) -> u64 {
     }
 }
 
-fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.issue.is_empty() && job.issue != WAIT_PARTS) }
+fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.archive_wait() && !job.issue.is_empty() && job.issue != WAIT_PARTS) }
 
 // Completion changes status and counts, rarely the filename. Cache only
 // the case-folded titles and index permutation, never queue or file data.
@@ -152,12 +152,12 @@ fn List.downloads(mut list: List, q: Queue) {
     for at in 0..q.jobs.len() {
         let i = if !list.stash && list.sort == 1 { list.alphabetic[at] } else { at }
         let j = q.jobs[i]
-        let group = category(j)
+        let group = if j.archive_wait() { 2 } else { category(j) }
         let provider: u64 = if j.host == "mega.nz" { 6 } else { 7 }
         list.counts[0] += 1
         list.counts[group] += 1
         list.counts[provider] += 1
-        if group == 2 && provider == 6 { list.mega_waiting = true }
+        if group == 2 && provider == 6 && !j.archive_wait() { list.mega_waiting = true }
         let needs_help = attention(j)
         if needs_help && group != 5 { list.counts[5] += 1 }
         if list.stash { continue }
@@ -398,6 +398,10 @@ fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
 fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if s.blocked() && category(j) <= 2 { return "Queue suspended" }
     if s.extracting(j) { return "Extracting…" }
+    if j.archive_wait() {
+        if j.wait_reason == .Writer { return "Waiting for extractor" }
+        return if j.wait_reason == .Volume { "Reconnect folder" } else { "Disk full" }
+    }
     let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
     if (j.phase == .Waiting || j.phase == .Queued) && j.local_wait() {
         return if j.wait_reason == .Volume { "Reconnect folder" } else { "Disk full" }

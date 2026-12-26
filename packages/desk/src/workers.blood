@@ -250,13 +250,13 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
         match task {
             .Inspect { links } => tell(updates, .Listed { batch: preview(origins, links, updates, answers, cancel) })
             .Expand { id, run, decoder, archive, password } => {
-                try {
-                    run.decode(decoder, archive, password, { => stopped(cancel, id) })?
-                    tell(updates, .Expanded { id })
-                } catch { Fault { message, password: locked, .. } => {
-                    run.discard()
-                    tell(updates, .Locked { id, issue: Fault { message: message.clone(), password: locked } })
-                } }
+                match move (try run.decode(decoder, archive, password, { => stopped(cancel, id) })) {
+                    .Ok(_) => tell(updates, .Expanded { id })
+                    .Err(issue) => {
+                        run.discard()
+                        tell(updates, .Locked { id, issue })
+                    }
+                }
             }
         }
     }

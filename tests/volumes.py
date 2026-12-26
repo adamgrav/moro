@@ -7,6 +7,7 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 from soak_cases import check_outputs, phase, select_root
 
@@ -32,10 +33,29 @@ def mounted(image, target):
         image_tool("detach", target, "-quiet")
 
 
-def space_pressure(binary, private, mount):
+def archive_case(binary, decoder, private, mount, note, state):
+    root = private / f"{note}-journal"
+    folder = mount / note
+    if not root.exists():
+        root.mkdir()
+        folder.mkdir()
+        select_root(root, folder)
+        with zipfile.ZipFile(root / "input.zip", "w") as archive:
+            archive.writestr("file.txt", b"fixture")
+    run = subprocess.run([binary, "http://127.0.0.1:1", root, f"disk-{state}-archive", decoder],
+                         capture_output=True, timeout=16)
+    assert run.returncode == 0, (note, state, run.stderr[-1200:])
+    if state == "restore":
+        assert (folder / "Set/file.txt").read_bytes() == b"fixture"
+        assert not list(folder.glob(".moro-*")) and not (folder / "Set-1").exists()
+        assert (folder / "Set.zip").read_bytes() == (root / "input.zip").read_bytes()
+
+
+def space_pressure(binary, decoder, private, mount):
     # The queue and test process run outside the image. Never fill another
     # filesystem, even if an image was detached while running this test.
     phase(binary, private, "space-seed")
+    archive_case(binary, decoder, private, mount, "space", "seed")
     filler = mount / "filler"
     with filler.open("xb", buffering=0) as f:
         dev = os.fstat(f.fileno()).st_dev
@@ -54,34 +74,50 @@ def space_pressure(binary, private, mount):
         else:
             raise AssertionError("Expected disk full inside the image")
     phase(binary, private, "space-write")
+    archive_case(binary, decoder, private, mount, "space", "full")
     filler.unlink()
+    archive_case(binary, decoder, private, mount, "space", "restore")
     phase(binary, private, "space-free")
     print("Real ENOSPC, deferred admission, intact prefix and space recovery passed")
 
 
-def verify(binary):
+def verify(binary, decoder):
     with tempfile.TemporaryDirectory() as tmp:
         private = Path(tmp).resolve()
         first = private / "first.sparseimage"
         second = private / "second.sparseimage"
         mount = private / "mounted"
         folder = mount / "destination"
+        cases = ("seed", "before", "after")
         with mounted(first, mount):
             folder.mkdir()
             select_root(private, folder)
             phase(binary, private, "volume-seed")
+            for case in cases:
+                archive_case(binary, decoder, private, mount, case, case)
+            published = (mount / "after/Set").stat().st_ino
+        for case in cases:
+            archive_case(binary, decoder, private, mount, case, "missing")
         phase(binary, private, "volume-missing")
         with mounted(second, mount):
             folder.mkdir()
             phase(binary, private, "volume-missing")
             assert not list(folder.iterdir())
+            for case in cases:
+                (mount / case).mkdir()
+                archive_case(binary, decoder, private, mount, case, "missing")
+                assert not list((mount / case).iterdir())
         # Keep a different device attached when reconnecting the first image.
         with mounted(second, private / "decoy"), mounted(first, mount):
             phase(binary, private, "volume-restore")
             check_outputs(folder)
             print("Reattachment and substitution of identically named APFS volumes passed")
-            space_pressure(binary, private, mount)
+            for case in cases:
+                archive_case(binary, decoder, private, mount, case, "restore")
+            assert (mount / "after/Set").stat().st_ino == published
+            print("Archive recovery across disconnect before extraction and either side of rename passed")
+            space_pressure(binary, decoder, private, mount)
 
 
 if __name__ == "__main__":
-    verify(sys.argv[1])
+    verify(*sys.argv[1:])

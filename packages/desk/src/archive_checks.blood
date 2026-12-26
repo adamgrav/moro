@@ -5,24 +5,58 @@ namespace desk
 fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extraction } fails { Fault } {
     let db = Store.open("$root/history")?
     defer Store.close(move db)
-    let q = db.load(root)?
+    let external = mode.starts_with("disk-")
+    let folder = if external { std.sys.Fs.read_text("$root/root") ?? fail fault("Missing fixture root") } else { root.clone() }
+    let q = db.load(folder)?
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let bus = Bus.new()
     defer Bus.free(move bus)
     let decoder = test_decoder(bin)?
-    if mode == "recover-archive" || mode == "moved-archive" {
+    let restore = mode == "disk-restore-archive" || mode == "disk-missing-archive" || mode == "disk-full-archive"
+    if mode == "recover-archive" || mode == "moved-archive" || mode == "watch-archive" || restore {
         q.recover(db)?
         let s = Session.new(move q, decoder)
         assert s.q.jobs.len() == 1
+        if restore {
+            if mode == "disk-restore-archive" && s.q.jobs[0].archive_wait() {
+                // Expire the one-minute free-space check. A mount event can
+                // independently wake a disconnected-volume wait.
+                s.q.jobs[0].after = seconds()
+                s.archive_wake = seconds()
+            }
+            s.volumes_changed = true
+            s.tick(bus, db, mut vault)?
+            if mode != "disk-restore-archive" {
+                assert s.q.jobs[0].archive_wait() && s.unpacking == 0 && bus.tools.len() == 0
+                let saved = db.load(folder)?
+                let reason: WaitReason = if mode == "disk-full-archive" { .Storage } else { .Volume }
+                assert saved.jobs[0].pending && saved.jobs[0].wait_reason == reason && saved.jobs[0].after > seconds()
+                assert !attention(s.q.jobs[0])
+                return
+            }
+        }
         if mode == "moved-archive" {
             assert s.pending.is_empty() && s.q.jobs[0].issue.contains("moved")
             assert s.q.jobs[0].extracted.is_empty() && s.q.jobs[0].expansion.is_none()
             return
         }
-        if !s.pending.is_empty() {
-            assert s.pending.len() == 1 && s.q.jobs[0].extracted.is_empty()
-            s.tick(bus, db, mut vault)?
+        if mode == "watch-archive" {
+            assert s.q.jobs[0].archive_wait() && s.q.jobs[0].wait_reason == .Writer
+            assert s.pending.is_empty() && s.unpacking == 0 && bus.tools.len() == 0
+            io(try std.sys.write_text("$root/blocked", "deferred"))?
+            let until = seconds() + 10
+            while bus.tools.len() == 0 {
+                if seconds() >= until { fail fault("Stuck waiting for extractor") }
+                s.tick(bus, db, mut vault)?
+                std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+            }
+        }
+        if !s.pending.is_empty() || bus.tools.len() > 0 {
+            if bus.tools.len() == 0 {
+                assert s.pending.len() == 1 && s.q.jobs[0].extracted.is_empty()
+                s.tick(bus, db, mut vault)?
+            }
             let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
             let .Expand { id, run, archive, decoder: tool, password } = task else { fail fault("Unexpected task") }
             assert password.is_empty()
@@ -46,6 +80,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     }
     q.jobs[0].pending = true
     q.jobs[0].publish(db, Receipt { size: bytes.len(), name: "" })?
+    if mode == "disk-seed-archive" { return }
     let s = Session.new(move q, decoder)
     s.tick(bus, db, mut vault)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
@@ -53,13 +88,14 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     s.control(bus, db, [0], .Clear)?
     assert s.q.jobs.len() == 1
     run.decode(tool, archive, password, { => false })?
-    let dest = "$root/Set"
+    let dest = "$folder/Set"
     let record = s.q.jobs[0].clone()
     let current = run.clone()
     current.target = dest.clone()
     record.expansion = .Some(move current)
     db.save(record)?
-    if mode == "after-archive" { assert move_exclusive("${run.stage.dir}/output", dest)? }
+    if mode == "after-archive" || mode == "disk-after-archive" { assert move_exclusive("${run.stage.dir}/output", dest)? }
+    if external { return }
     io(try std.sys.write_text("$root/checkpoint", "ready"))?
     std.sys.Clock.sleep(std.time.Duration { ns: 12000000000 })
     fail fault("Test driver did not terminate the fixture")

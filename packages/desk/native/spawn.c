@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/param.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -41,6 +42,28 @@ static int chdir_action(posix_spawn_file_actions_t *actions, const char *path) {
 #pragma clang diagnostic pop
 }
 
+// The decoder holds this lock on its own output directory for its entire
+// lifetime. A killed parent must not let the next instance reclaim an
+// unfinished tree while the old child can still write to it.
+static int lock_output(const char *output) {
+    int fd = open(output, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
+
+int moro_output_busy(const char *output) {
+    int fd = lock_output(output);
+    if (fd < 0) return errno == EWOULDBLOCK ? 1 : -1;
+    close(fd);
+    return 0;
+}
+
 Child *moro_child_open(const char *profile, const char *bin, const char *source,
                        const char *out, const char *first, const uint8_t *input, size_t len) {
     char app[PATH_MAX+12], src[PATH_MAX+12], dst[PATH_MAX+12], output[PATH_MAX+4];
@@ -59,8 +82,8 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
     int in[2] = {-1,-1}, err[2] = {-1,-1};
     posix_spawn_file_actions_t actions = NULL;
     posix_spawnattr_t attr = NULL;
-    int ok = 0;
-    if (pipe(in) || pipe(err) ||
+    int ok = 0, guard = -1;
+    if (pipe(in) || pipe(err) || (guard = lock_output(out)) < 0 ||
         fcntl(err[0], F_SETFL, O_NONBLOCK) < 0 ||
         write(in[1], input, len) != (ssize_t)len ||
         posix_spawnattr_init(&attr) ||
@@ -69,12 +92,14 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
         posix_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO) ||
         posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) ||
         posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO) ||
+        posix_spawn_file_actions_adddup2(&actions, guard, 3) ||
         chdir_action(&actions, out)) goto end;
     ok = posix_spawn(&c->pid, args[0], &actions, &attr, args, env) == 0;
 end:
     if (actions) posix_spawn_file_actions_destroy(&actions);
     if (attr) posix_spawnattr_destroy(&attr);
     close(in[0]); close(in[1]); close(err[1]);
+    if (guard >= 0) close(guard);
     if (!ok) {
         close(err[0]);
         free(c);

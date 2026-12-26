@@ -12,6 +12,10 @@ struct Expansion {
 
 fn Expansion.begin(dir: str) -> Expansion needs { Disk, std.sys.Random, std.sys.Fs } fails { Fault } {
     if io(try std.sys.Fs.resolve(dir))? != dir { fail fault("The archive folder changed") }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(dir) ?? fail fault("Invalid extraction folder")
+        if Disk.space(path) < EXTRACTION_RESERVE { fail low_space("Not enough disk space for extraction") }
+    }
     let work = "$dir/.moro-${unique()?}"
     io(try std.sys.Fs.create_dir_mode(work, 448))?
     errdefer { std.sys.Fs.remove(work) ?? () }

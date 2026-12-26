@@ -60,7 +60,69 @@ def run(binary, extractor, case, resume=None):
                 assert (root / "Kept/file.txt").read_bytes() == b"fixture"
 
 
+def decoder_crash(binary, decoder, slow):
+    """Kill only the parent fixture. Its sandboxed helper still has work."""
+    import fcntl
+    import os
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        with zipfile.ZipFile(root / "input.zip", "w") as archive:
+            archive.writestr("file.txt", b"fixture")
+
+        def command(phase, tool):
+            return [binary, "http://127.0.0.1:1", str(root), phase + "-archive", tool]
+
+        def await_file(pattern, child):
+            until = time.monotonic() + 12
+            while time.monotonic() < until:
+                found = next(root.glob(pattern), None)
+                if found is not None:
+                    return found
+                if child.poll() is not None:
+                    raise AssertionError(child.communicate())
+                time.sleep(.005)
+            raise AssertionError(pattern)
+
+        parent = subprocess.Popen(command("before", slow), stderr=subprocess.PIPE)
+        try:
+            marker = await_file(".moro-*/output/writer", parent)
+        finally:
+            if parent.poll() is None:
+                parent.kill()
+            parent.wait(timeout=5)
+        output = marker.parent
+        fd = os.open(output, os.O_RDONLY)
+        restarted = None
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("Orphan decoder did not inherit the directory lock")
+            restarted = subprocess.Popen(command("watch", decoder), stderr=subprocess.PIPE)
+            await_file("blocked", restarted)
+            assert marker.read_bytes() == b"busy"
+            assert len(list(root.glob(".moro-*"))) == 1
+        finally:
+            os.close(fd)
+            if output.exists():
+                (output / "release").touch()
+            if restarted is not None:
+                _, errors = restarted.communicate(timeout=14)
+                assert restarted.returncode == 0, errors
+        assert (root / "Set/file.txt").read_bytes() == b"fixture"
+        assert not list(root.rglob("writer")) and not list(root.glob(".moro-*"))
+        assert not (root / "Set-1").exists()
+        for _ in range(2):
+            subprocess.run(command("recover", decoder), check=True, timeout=10)
+        print("Parent death during decode, live writer lock and automatic extraction recovery passed")
+
+
 if __name__ == "__main__":
     for boundary in ("before", "after", "moved"):
         run(sys.argv[1], sys.argv[2], boundary)
     print("Archive recovery at both sides of rename and after folder replacement passed")
+    if len(sys.argv) > 3:
+        decoder_crash(*sys.argv[1:])

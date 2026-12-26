@@ -12,7 +12,8 @@ struct Session {
     decoder: Decoder
     speeds: moro.SpeedHistory = moro.SpeedHistory {}
     rates: Map<u64, Meter>
-    pending: Vec<u64>
+    pending: Vec<u64> = Vec.new()
+    archive_wake: u64 = 0
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
     locked: u64 = 0
@@ -49,12 +50,10 @@ struct Session {
 }
 
 fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
-    let pending: Vec<u64> = Vec.new()
-    for j in q.jobs {
-        if j.phase == .Done && j.pending && j.extracted.is_empty() { pending.push(j.id) }
-    }
     let notice = if q.kept_partial { KEPT_PARTIAL } else { "" }
-    Session { q, decoder, rates: Map.new(), pending, notice }
+    let s = Session { q, decoder, rates: Map.new(), notice }
+    s.schedule_archives()
+    s
 }
 
 fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
@@ -295,24 +294,18 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
         }
         .Expanded { id } => {
             s.unpacking = 0
-            if bus.stopped(id) { s.q.record_archive(db, id, "", "Extraction stopped")? }
-            else {
-                s.q.publish_archive(db, id)?
-                if s.q.find(id) is .Some(i) {
-                    s.outcome(if s.q.jobs[i].extracted.is_empty() { .Failed } else { .Extracted })
-                }
-            }
+            let stopped = bus.stopped(id)
             bus.clear(id)
+            if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
+            else if move (try s.q.publish_archive(db, id)) is .Err(reason) { s.archive_problem(db, id, reason)? }
+            else if s.q.find(id).is_some() { s.outcome(.Extracted) }
         }
         .Locked { id, issue } => {
             s.unpacking = 0
             let stopped = bus.stopped(id)
             bus.clear(id)
-            s.q.record_archive(db, id, "", issue.message)?
-            if !stopped && s.q.find(id).is_some() {
-                if issue.password { s.locked = id; s.outcome(.Password) }
-                else { s.outcome(.Failed) }
-            }
+            if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
+            else { s.archive_problem(db, id, issue)? }
         }
     }
 }
@@ -343,13 +336,14 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
         s.inspection_blocked = true
         s.notice = message.clone()
     } }
+    s.revisit_archives(db)?
     s.recheck_disks()
     s.dispatch(bus, db, mut vault)?
-    if !s.sleeping && s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
+    if !s.sleeping && s.unpacking == 0 && s.locked == 0 {
         while !s.pending.is_empty() {
             let id = s.pending.pop() ?? break
             let .Some(i) = s.q.find(id) else { continue }
-            if !s.q.jobs[i].extracted.is_empty() { continue }
+            if !s.q.jobs[i].extracted.is_empty() || s.q.jobs[i].archive_wait() || s.q.jobs[i].expansion.is_some() { continue }
             if s.unpack(bus, db, i, "")? { break }
         }
     }

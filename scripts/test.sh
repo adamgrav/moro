@@ -13,7 +13,8 @@ python3 -B tests/transfer.py .work/probe
 python3 -B tests/mega.py .work/probe
 python3 -B tests/snahp.py .work/probe
 python3 -B tests/journal.py .work/probe
-python3 -B tests/archive_restart.py .work/probe "$MORO_7Z"
+/usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/slow_decoder.c -o .work/slow-decoder
+python3 -B tests/archive_restart.py .work/probe "$MORO_7Z" .work/slow-decoder
 python3 -B tests/extract.py .work/probe "$MORO_7Z" "$@"
 python3 -B tests/session.py .work/probe "$MORO_7Z"
 python3 -B tests/soak_cases.py .work/probe "$MORO_7Z"

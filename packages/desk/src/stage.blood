@@ -1,6 +1,7 @@
 namespace desk
 
 pub shareable extern service Disk {
+    fn busy(output: std.ffi.CStr) -> i32 = "moro_output_busy";
     fn identify(dir: std.ffi.CStr, mut dev: u64, mut inode: u64, mut token: [u8]) -> i32 = "moro_root";
     fn issue(code: i32) -> i32 = "moro_disk_issue";
     fn space(dir: std.ffi.CStr) -> u64 = "moro_available";

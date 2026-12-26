@@ -10,6 +10,9 @@ pub shareable extern service Extract {
 
 bundle Extraction = { std.sys.Fs, std.sys.Random, std.sys.Clock, Extract, Disk }
 
+// Leave room for normal filesystem operations while the decoder runs.
+const EXTRACTION_RESERVE: u64 = 268435456
+
 struct Decoder { bin: str, profile: str }
 struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
 struct Archive { dir: str, parts: Vec<Part> }
@@ -44,8 +47,8 @@ fn snapshot(p: Part, input: str, stopped: () -> bool) needs { Extraction } fails
     provide { std.mem.Arena } {
         let dest = std.ffi.CStr.from_str(path) ?? fail changed
         if Extract.clone_file(file.borrow().raw_fd(), -2, dest, 0) == 0 { return }
-        if Disk.space(std.ffi.CStr.from_str(input) ?? fail changed) < s.len + 268435456 {
-            fail fault("Not enough space to stage this archive")
+        if Disk.space(std.ffi.CStr.from_str(input) ?? fail changed) < s.len + EXTRACTION_RESERVE {
+            fail low_space("Not enough space to stage this archive")
         }
     }
     let out = io(try std.sys.Fs.open(path, .CreateNew))?
@@ -90,6 +93,9 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
             if code == 0 { return }
             if code != -1 {
                 let reason = std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move log))
+                if reason.contains("no space left on device") || reason.contains("not enough space") {
+                    fail low_space("Not enough disk space for extraction")
+                }
                 if reason.contains("password") || reason.contains("encrypted") {
                     fail Fault { message: "Archive password required or incorrect", password: true }
                 }
@@ -99,7 +105,7 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
                 if code < 0 || reason.contains("sandbox-exec") { fail err }
                 fail fault("Couldn't extract. Check the archive and all its parts.")
             }
-            if Disk.space(dst) < 268435456 { fail fault("Not enough disk space for extraction") }
+            if Disk.space(dst) < EXTRACTION_RESERVE { fail low_space("Not enough disk space for extraction") }
             std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
         }
     }
