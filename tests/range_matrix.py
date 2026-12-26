@@ -139,7 +139,7 @@ def digest_file(path):
 def sample(binary, link, api, size, plan, expected=None):
     count, width, buffer = plan
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = ["/usr/bin/time", "-lp", binary, api, tmp, str(count), str(width), str(buffer), str(size)]
+        cmd = ["/usr/bin/time", "-lp", binary, api, tmp, str(count or "auto"), str(width), str(buffer), str(size)]
         result = subprocess.run(cmd, input=link, capture_output=True, timeout=300)
         stats = result.stderr.decode(errors="replace")
         if result.returncode:
@@ -162,7 +162,8 @@ def sample(binary, link, api, size, plan, expected=None):
             sustained = round((steady[-1][0]-steady[0][0])/MIB/(steady[-1][1]-steady[0][1]), 2)
         cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
         peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
-        return digest, dict(plan=f"{count}x{width}/{buffer}", size=size, seconds=round(seconds, 4),
+        name = f"{count}x{width}/{buffer}" if count else "auto"
+        return digest, dict(plan=name, size=size, seconds=round(seconds, 4),
                             mib_s=round(size/MIB/seconds, 2), steady_mib_s=sustained,
                             first_ms=round(events[0][1]*1000, 1),
                             publish_ms=round((int(finished)-int(verified))/1e6, 2),
@@ -170,6 +171,8 @@ def sample(binary, link, api, size, plan, expected=None):
 
 
 def config(text):
+    if text == "auto":
+        return 0, 0, 0  # Run the production solo-file policy, including buffer capacity.
     # count x range in MiB / receive capacity in KiB
     m = re.fullmatch(r"([1248])x(1|2|4|8|16)(?:/(\d+))?", text)
     if not m:
@@ -213,8 +216,14 @@ def run(args):
                     with local_origin(origin) as base:
                         _, row = sample(args.binary, link, base, size, plan, expected)
                     row.update(origin.verify())
-                    if plan[0] == 1:
-                        assert row["gets"] == 1 and row["sockets"] == 1
+                    streams, width, _ = plan
+                    if not streams:
+                        streams, width = (1, 0) if size < 16*MIB else (4, 4) if size < 64*MIB else (8, 2)
+                    span = width*MIB if streams > 1 else size
+                    assert row["gets"] == (size + span - 1)//span
+                    assert 1 <= row["sockets"] <= streams
+                    if streams > 1:
+                        assert all(hi-lo+1 == min(span, size-lo) for lo, hi, *_ in origin.requests)
                 print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)
 
 
@@ -223,7 +232,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--mib", type=int, default=64)
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["lanes", "shared"])
-    parser.add_argument("--plans", nargs="+", type=config, help="streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512. One stream requests the whole file.")
+    parser.add_argument("--plans", nargs="+", type=config, help="auto (production solo file) or streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512. One stream requests the whole file.")
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--live-size", type=int, default=0, help="opt into a live file with this exact byte count")
     run(parser.parse_args())

@@ -52,7 +52,7 @@ test-restarts trials="100": native
 bench-ranges: native
     mkdir -p .work
     blood build desk.sample.main --release -o .work/sample
-    python3 -Bu tests/range_matrix.py .work/sample --plans 1x4 2x4 4x4 8x2 8x4 --profiles lanes shared wan skew --rounds 3
+    python3 -Bu tests/range_matrix.py .work/sample --plans 1x4 2x4 4x4 auto 8x4/2048 --profiles lanes shared wan skew --rounds 3
 
 # Pass a JDownloader application path to opt in to a local-only paired run.
 bench-workers peer="": native

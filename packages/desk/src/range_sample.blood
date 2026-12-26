@@ -11,12 +11,17 @@ pub fn range_sample() -> u8 needs { Transfer, std.sys.Env, std.sys.Stdio, std.sy
         let api = args[0].clone()
         let live = api == "live"
         if live { api = MEGA_API } else if !api.starts_with("http://127.0.0.1:") { return 2 }
-        let count = std.num.parse_u64(args[2]) ?? return 2
+        let automatic = args[2] == "auto"
+        let count = if automatic { 1 } else { std.num.parse_u64(args[2]) ?? return 2 }
         let width = std.num.parse_u64(args[3]) ?? return 2
         let buffer = std.num.parse_u64(args[4]) ?? return 2
         let target = std.num.parse_u64(args[5]) ?? return 2
-        if count > 8 || width == 0 || width > 16 || buffer < 64 || buffer > 8192 { return 2 }
-        let plan = RangePlan { fixed: .Some(moro.Ranges { count, bytes: width * 1048576 }), capacity: buffer * 1024 }
+        let plan = RangePlan {}
+        if !automatic {
+            if count > 8 || width == 0 || width > 16 || buffer < 64 || buffer > 8192 { return 2 }
+            plan.fixed = .Some(moro.Ranges { count, bytes: width * 1048576 })
+            plan.capacity = buffer * 1024
+        }
         let data = io(try std.sys.Stdio.read_all_bytes(8192))?
         let link = data.to_str() ?? fail bad_key()
         let .Some(addr) = moro.address(link.trim()) else { fail bad_key() }

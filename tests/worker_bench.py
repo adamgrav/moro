@@ -212,7 +212,8 @@ def session(args, name, sequence):
             end = saved[filename][0]
             assert start >= previous and end > start
             previous = end
-            print(json.dumps(dict(program=name, session=sequence, position=position, mib=LENGTH, cap=RATE,
+            phase = "cold" if position == 1 else "warmup" if position == 2 else "steady"
+            print(json.dumps(dict(program=name, session=sequence, position=position, phase=phase, mib=LENGTH, cap=RATE,
                                   start_s=round((start - began) / 1e9, 3),
                                   mib_s=round(LENGTH * 1e9 / (end - start), 2),
                                   **metrics(rows, start, end))), flush=True)
