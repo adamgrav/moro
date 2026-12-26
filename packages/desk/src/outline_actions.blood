@@ -79,6 +79,12 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
     s.control_as(bus, db, chosen, if pause { .Pause } else { .Resume }, if pause { scope.clone() } else { "" })?
 }
 
+// A deferred recovery has no worker in this session. Explicit removal
+// leaves its inaccessible or locked directory alone. Bulk cleanup excludes it.
+fn Session.cannot_remove(s: Session, j: Job) -> bool {
+    s.extracting(j) || (j.expansion.is_some() && !j.archive_wait())
+}
+
 // Stop all affected writers only after their removal intent is durable.
 // A busy job keeps its lane and its stage until acknowledge() runs.
 fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
@@ -88,7 +94,7 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in indices {
         let j = s.q.jobs[i].clone()
-        if s.extracting(j) || j.expansion.is_some() {
+        if s.cannot_remove(j) {
             fail fault("Wait for extraction to finish or stop it before removing these files.")
         }
         if j.phase == .Done || j.stage.dir.is_empty() {
@@ -115,6 +121,8 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     }
     s.q.jobs.retain({ j => !done.contains(j.id) })
     s.pending.retain({ id => !done.contains(id) })
+    s.prompts.retain({ id => !done.contains(id) })
+    if done.contains(s.locked) { s.locked = 0 }
     s.passwords.retain({ id, _ => !done.contains(id) })
     s.q.group_pauses.retain({ id, _ => !done.contains(id) })
     if !pending.is_empty() {
@@ -130,9 +138,11 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
     let unfinished: u64 = 0
     let running = false
     let pending = false
+    let retained = false
     for i in indices {
         let j = s.q.jobs[i]
-        if s.extracting(j) || j.expansion.is_some() { fail fault("An archive is extracting. Wait for it or stop extraction first.") }
+        if s.cannot_remove(j) { fail fault("An archive is extracting. Wait for it or stop extraction first.") }
+        if j.archive_wait() && j.expansion.is_some() { retained = true }
         if j.phase == .Done { if j.pending || j.issue == WAIT_PARTS { pending = true }; continue }
         unfinished += 1
         if category(j) <= 2 { running = true }
@@ -149,6 +159,7 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
             else { "$completed completed history entries will also be cleared. " })
     }
     if pending { message.push("Moro will stop waiting to extract the removed archive parts. ") }
+    if retained { message.push("Temporary extraction folders will stay on disk. ") }
     message.push("Completed files and extracted folders stay on disk.")
     set(panel, c"setMessageText:", ns(title))
     set(panel, c"setInformativeText:", ns(message))

@@ -96,6 +96,10 @@ def verify(binary, decoder):
             for case in cases:
                 archive_case(binary, decoder, private, mount, case, case)
             published = (mount / "after/Set").stat().st_ino
+            archive_case(binary, decoder, private, mount, "forget", "before")
+            held = next((mount / "forget").glob(".moro-*/output/file.txt"))
+            marker = held.stat().st_ino
+        archive_case(binary, decoder, private, mount, "forget", "forget")
         for case in cases:
             archive_case(binary, decoder, private, mount, case, "missing")
         phase(binary, private, "volume-missing")
@@ -116,6 +120,10 @@ def verify(binary, decoder):
                 archive_case(binary, decoder, private, mount, case, "restore")
             assert (mount / "after/Set").stat().st_ino == published
             print("Archive recovery across disconnect before extraction and either side of rename passed")
+            assert held.stat().st_ino == marker and held.read_bytes() == b"fixture"
+            assert (mount / "forget/Set.zip").read_bytes() == (private / "forget-journal/input.zip").read_bytes()
+            assert not (mount / "forget/Set").exists()
+            print("Explicitly removing a deferred extraction preserved its original ZIP and temporary folder")
             space_pressure(binary, decoder, private, mount)
 
 

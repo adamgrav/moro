@@ -447,6 +447,7 @@ fn Job.reveal_path(j: Job) -> str {
 
 fn row_button(j: Job, extracting: bool) -> (str, str) {
     if extracting { return ("stop.fill", "Stop extraction") }
+    if j.archive_wait() { return ("arrow.clockwise", "Check Again") }
     match j.phase {
         .Done => if !j.issue.is_empty() { ("shippingbox", "Extract archive") }
             else if !j.extracted.is_empty() { ("folder", "Reveal Extracted Folder") }

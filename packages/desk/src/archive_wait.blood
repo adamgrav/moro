@@ -4,6 +4,15 @@ fn Job.archive_wait(j: Job) -> bool {
     j.phase == .Done && (j.local_wait() || j.wait_reason == .Writer)
 }
 
+// Use the same recovery path as a mount event or the retry timer. A
+// previous decoder may still hold the output, even on an explicit retry.
+fn Session.check_archive(mut s: Session, index: u64) needs { std.sys.Clock } {
+    if !s.q.jobs[index].archive_wait() { return }
+    s.archive_wake = seconds()
+    s.q.jobs[index].after = s.archive_wake
+    s.changed = true
+}
+
 fn Queue.defer_archive(mut q: Queue, db: Store, i: u64, reason: Fault) needs { SQL, std.sys.Clock } fails { Fault } {
     let j = q.jobs[i].clone()
     j.issue = reason.message.clone()

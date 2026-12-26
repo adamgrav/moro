@@ -133,6 +133,7 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
         match job.phase {
             .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
+                if job.archive_wait() { s.check_archive(i); return }
                 if !job.issue.is_empty() {
                     if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
                 } else { reveal(job.reveal_path()) }

@@ -15,19 +15,31 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     let bus = Bus.new()
     defer Bus.free(move bus)
     let decoder = test_decoder(bin)?
-    let restore = mode == "disk-restore-archive" || mode == "disk-missing-archive" || mode == "disk-full-archive"
+    let restore = mode == "disk-restore-archive" || mode == "disk-missing-archive" ||
+        mode == "disk-full-archive" || mode == "disk-forget-archive"
     if mode == "recover-archive" || mode == "moved-archive" || mode == "watch-archive" || restore {
         q.recover(db)?
         let s = Session.new(move q, decoder)
         assert s.q.jobs.len() == 1
         if restore {
-            if mode == "disk-restore-archive" && s.q.jobs[0].archive_wait() {
-                // Expire the one-minute free-space check. A mount event can
-                // independently wake a disconnected-volume wait.
-                s.q.jobs[0].after = seconds()
-                s.archive_wake = seconds()
+            if mode == "disk-forget-archive" {
+                assert s.q.jobs[0].archive_wait() && s.q.jobs[0].expansion.is_some()
+                let (_, help) = row_button(s.q.jobs[0], false)
+                assert help == "Check Again" && !s.clearable(s.q.jobs[0])
+                s.control(bus, db, [0], .Clear)?
+                assert s.q.jobs.len() == 1
+                s.check_archive(0)
+                s.tick(bus, db, mut vault)?
+                assert s.q.jobs[0].after > seconds() && s.q.jobs[0].archive_wait()
+                s.remove_group(bus, db, [0])?
+                s.volumes_changed = true
+                s.tick(bus, db, mut vault)?
+                assert db.load(folder)?.jobs.is_empty() && s.q.jobs.is_empty() && bus.tools.len() == 0
+                return
             }
-            s.volumes_changed = true
+            if mode == "disk-restore-archive" && s.q.jobs[0].wait_reason == .Storage {
+                s.check_archive(0)
+            } else { s.volumes_changed = true }
             s.tick(bus, db, mut vault)?
             if mode != "disk-restore-archive" {
                 assert s.q.jobs[0].archive_wait() && s.unpacking == 0 && bus.tools.len() == 0
@@ -89,6 +101,8 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     let .Expand { run, archive, decoder: tool, password, .. } = task else { fail fault("Unexpected task") }
     s.control(bus, db, [0], .Clear)?
     assert s.q.jobs.len() == 1
+    if (try s.remove_group(bus, db, [0])).is_ok() { fail fault("Removed a live extraction") }
+    assert db.load(folder)?.jobs.len() == 1
     run.decode(tool, archive, password, { => false })?
     let dest = "$folder/Set"
     if mode == "database-archive" {

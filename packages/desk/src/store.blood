@@ -163,6 +163,14 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
         } else {
             let record = std.json.decode<Job>(json) ?? fail bad
             if id < 0 || record.id != id.to_u64() { fail bad }
+            // A deferred extraction can still name a member removed from
+            // history. Do not assign its ID to an unrelated job after restart.
+            if record.expansion is .Some(run) {
+                for member in run.members {
+                    if member == 0 || member > 9223372036854775807 { fail bad }
+                    q.next_id = std.num.max(q.next_id, member + 1)
+                }
+            }
             q.jobs.push(move record)
         }
     }
