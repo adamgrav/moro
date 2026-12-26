@@ -1,0 +1,66 @@
+namespace moro.tests
+
+fn found(name: str) -> moro.Volume {
+    moro.volume(name) ?? moro.Volume { stem: "", group: "", number: 0 }
+}
+
+test "plain archives" {
+    let rar = found("Foo.RAR")
+    assert(rar.stem == "Foo")
+    assert(rar.group == "Foo.rar")
+    assert(rar.number == 1)
+    let zip = found("My.Movie.ZIP")
+    assert(zip.stem == "My.Movie")
+    assert(zip.group == "My.Movie.zip")
+    assert(zip.number == 1)
+    let seven = found("Anime.7z")
+    assert(seven.stem == "Anime")
+    assert(seven.group == "Anime.7z")
+    assert(seven.number == 1)
+}
+
+test "numbered rar volumes" {
+    let part = found("Foo.part003.rar")
+    assert(part.stem == "Foo")
+    assert(part.group == "Foo.rar")
+    assert(part.number == 3)
+    let old = found("Foo.R00")
+    assert(old.stem == "Foo")
+    assert(old.group == "Foo.rar")
+    assert(old.number == 2)
+    assert(found("Foo.r99").number == 101)
+}
+
+test "split zip and 7z volumes" {
+    let seven = found("Show.7z.001")
+    assert(seven.stem == "Show")
+    assert(seven.group == "Show.7z")
+    assert(seven.number == 1)
+    let zip = found("Pack.ZIP.002")
+    assert(zip.stem == "Pack")
+    assert(zip.group == "Pack.zip")
+    assert(zip.number == 2)
+}
+
+test "rejects malformed or unsupported names" {
+    assert(moro.volume(".zip").is_none())
+    assert(moro.volume(".part001.rar").is_none())
+    assert(moro.volume("Foo.part0.rar").is_none())
+    assert(moro.volume("Foo.part.rar").is_none())
+    assert(moro.volume("Foo.part18446744073709551616.rar").is_none())
+    assert(moro.volume("Foo.zip.0").is_none())
+    assert(moro.volume("Foo.zip.18446744073709551616").is_none())
+    assert(moro.volume("Foo.tar").is_none())
+    assert(moro.volume("Foo.001").is_none())
+    assert(moro.volume("Foo").is_none())
+}
+
+test "preserves unicode stems and large numbers" {
+    let unicode = found("电影🎬.part004.RAR")
+    assert(unicode.stem == "电影🎬")
+    assert(unicode.group == "电影🎬.rar")
+    assert(unicode.number == 4)
+    let max = found("Big.zip.18446744073709551615")
+    assert(max.stem == "Big")
+    assert(max.number == 18446744073709551615)
+}
