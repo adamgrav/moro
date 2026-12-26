@@ -11,7 +11,6 @@ struct Session {
     q: Queue
     decoder: Decoder
     rates: Map<u64, Meter>
-    remove: Set<u64>
     pending: Vec<u64>
     unpacking: u64 = 0
     locked: u64 = 0
@@ -25,7 +24,7 @@ struct Session {
 }
 
 fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
-    Session { q, decoder, rates: Map.new(), remove: Set.new(), pending: Vec.new() }
+    Session { q, decoder, rates: Map.new(), pending: Vec.new() }
 }
 
 fn Session.inspect(mut s: Session, bus: Bus, text: str) {
@@ -65,45 +64,85 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.s
     s.q.jobs[i].size = size
 }
 
-fn Session.pause(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL } fails { Fault } {
-    if s.q.jobs[i].phase == .Done || s.q.jobs[i].phase == .Failed { return }
-    let job = s.q.jobs[i].clone()
-    job.phase = .Paused
-    job.after = 0
-    job.issue = ""
-    db.save(job)?
-    if s.q.jobs[i].phase == .Busy {
-        // Keep its slot reserved until the matching worker acknowledges.
-        bus.interrupt(job.id)
-    } else { s.q.jobs[i] = move job }
-    s.changed = true
+@derive(Copy, Eq)
+enum Control { Pause, Resume, Promote, Clear }
+
+fn Job.control(mut j: Job, action: Control) -> bool {
+    if action == .Clear { return j.phase == .Done }
+    if j.phase == .Done { return false }
+    if action == .Pause {
+        if j.phase == .Failed || j.phase == .Paused { return false }
+        j.phase = .Paused
+    } else {
+        if j.phase == .Busy { return false }
+        j.phase = .Queued
+        if action == .Promote { j.priority = 1 }
+        j.failures = 0
+    }
+    j.after = 0
+    j.issue = ""
+    true
 }
 
-fn Session.resume(mut s: Session, db: Store, i: u64, promote: bool) needs { SQL } fails { Fault } {
-    let job = s.q.jobs[i].clone()
-    if job.phase == .Done || job.phase == .Busy { return }
-    job.phase = .Queued
-    if promote { job.priority = 1 }
-    job.failures = 0
-    job.after = 0
-    job.issue = ""
-    db.save(job)?
-    s.q.jobs[i] = move job
+// Commit the entire edit before changing the live queue or signaling workers.
+// Pause keeps each lane reserved until its worker acknowledges the stop.
+fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control) needs { SQL } fails { Fault } {
+    let removed: Set<u64> = Set.new()
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for i in indices {
+        let j = s.q.jobs[i].clone()
+        if !j.control(action) { continue }
+        if action == .Clear {
+            db.write(j.id, "")?
+            let _ = removed.insert(j.id)
+        } else { db.save(j)? }
+    }
+    db.run(c"COMMIT")?
+    if action == .Clear {
+        if removed.contains(s.unpacking) { bus.interrupt(s.unpacking) }
+        s.q.jobs.retain({ j => !removed.contains(j.id) })
+    } else {
+        for i in indices {
+            if action == .Pause && s.q.jobs[i].phase == .Busy { bus.interrupt(s.q.jobs[i].id) }
+            else { let _ = s.q.jobs[i].control(action) }
+        }
+    }
     s.schedule = true
     s.changed = true
 }
 
+fn Session.all(mut s: Session, bus: Bus, db: Store, pause: bool) needs { SQL } fails { Fault } {
+    let indices: Vec<u64> = Vec.new()
+    for i in 0..s.q.jobs.len() {
+        let phase = s.q.jobs[i].phase
+        if (pause && (phase == .Busy || phase == .Queued || phase == .Waiting)) ||
+            (!pause && phase == .Paused) { indices.push(i) }
+    }
+    s.control(bus, db, indices, if pause { .Pause } else { .Resume })?
+}
+
 fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.sys.Fs } fails { Fault } {
     let id = s.q.jobs[i].id
-    if s.q.jobs[i].phase == .Busy {
-        s.pause(bus, db, i)?
-        let _ = s.remove.insert(id)
-        return
+    if s.q.jobs[i].phase != .Done && !s.q.jobs[i].stage.dir.is_empty() {
+        // Record removal before interrupting the writer. Relaunch can finish
+        // the cleanup even if quit wins the race with its acknowledgement.
+        if !s.q.jobs[i].removing {
+            let job = s.q.jobs[i].clone()
+            job.removing = true
+            db.save(job)?
+            s.q.jobs[i].removing = true
+        }
+        if s.q.jobs[i].phase == .Busy {
+            bus.interrupt(id)
+            s.changed = true
+            return
+        }
+        s.q.jobs[i].stage.discard()
     }
-    if s.unpacking == id { bus.interrupt(id) }
     db.write(id, "")?
-    let old = s.q.jobs.remove(i) ?? return
-    if old.phase != .Done { old.stage.discard() }
+    if s.unpacking == id { bus.interrupt(id) }
+    let _ = s.q.jobs.remove(i) ?? return
     s.changed = true
 }
 
@@ -116,11 +155,9 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
     s.q.jobs[i].phase = .Paused
     let path = "${s.q.jobs[i].stage.dir}/partial"
     if present(path) is .Some(stat) && s.q.jobs[i].stage.same(stat) { s.q.jobs[i].bytes = stat.len }
-    if s.remove.remove(id) {
+    if s.q.jobs[i].removing {
         s.forget(bus, db, i)?
-    } else {
-        s.pause(bus, db, i)?
-    }
+    } else { db.save(s.q.jobs[i])? }
     .None
 }
 

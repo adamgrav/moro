@@ -36,6 +36,7 @@ struct Job {
     issue: str = ""
     extracted: str = ""
     finished: u64 = 0
+    removing: bool = false
 }
 
 @derive(std.Json)
@@ -51,6 +52,7 @@ struct Prefs {
 struct Queue {
     prefs: Prefs
     jobs: Vec<Job>
+    next_id: u64 = 1
 }
 
 linear struct Store { handle: u64 }

@@ -165,14 +165,14 @@ fn helper(tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update
     }
 }
 
-fn supervise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, quit: bool,
+fn supervise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
     scope {
         let helpers = fork { helper(tools, updates, answers, cancel) }
         let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..LANES { lanes.push_linear(fork { transfer(jobs, updates, cancel) }) }
-        let outcome = try exercise(mut s, bus, db, mut vault, base, quit)
+        let outcome = try exercise(mut s, bus, db, mut vault, base, mode)
         let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
         jobs.close()
         tools.close()

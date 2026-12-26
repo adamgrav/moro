@@ -56,7 +56,7 @@ def verify(binary, decoder):
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
-            for mode in ("session", "quit"):
+            for mode in ("session", "quit", "remove"):
                 offsets.clear()
                 with tempfile.TemporaryDirectory() as tmp:
                     folder = Path(tmp).resolve()
@@ -70,13 +70,15 @@ def verify(binary, decoder):
                         assert not (folder / "gone").exists()
                         assert (folder / "Pack" / "Notes" / "readme.txt").read_text() == "Moro"
                         assert not list(folder.glob(".moro-*"))
+                    elif mode == "remove":
+                        assert not (folder / "slow.bin").exists()
                     else:
                         assert not (folder / "slow.bin").exists()
                         assert list(folder.glob(".moro-*/partial"))
         finally:
             server.shutdown()
             thread.join()
-    print("Queue, concurrent worker, pause, auto-extract and quit checks passed")
+    print("Queue, concurrent worker, pause, auto-extract, remove and quit checks passed")
 
 
 if __name__ == "__main__":

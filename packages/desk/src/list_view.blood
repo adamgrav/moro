@@ -136,7 +136,7 @@ fn state_text(s: Session, j: Job, now: u64) -> str {
     }
     match j.phase {
         .Busy => {
-            if s.remove.contains(j.id) { return "Removing…" }
+            if j.removing { return "Removing…" }
             let rate = s.rate(j.id)
             if rate > 0 && j.size > j.bytes { return "${moro.interval((j.size - j.bytes) / rate)} left" }
             if j.bytes == 0 { "Connecting…" } else { "Downloading" }

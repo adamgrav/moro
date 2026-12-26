@@ -25,7 +25,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         last = job.id
     }
     let fresh: Vec<Job> = Vec.new()
-    let id = std.num.max(last + 1, seconds() * 1000000)
+    let id = std.num.max(q.next_id, std.num.max(last + 1, seconds() * 1000000))
     for item in items {
         let tag = fingerprint(item.source)
         if !seen.insert_str_view(tag) { continue }
@@ -40,6 +40,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
     errdefer { db.run(c"ROLLBACK") ?? () }
     for job in fresh { db.save(job)? }
     db.run(c"COMMIT")?
+    q.next_id = id
     for job in fresh { q.jobs.push(job.clone()) }
     count
 }
@@ -113,8 +114,13 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
 
 fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
     for i in 0..q.jobs.len() {
+        if q.jobs[i].removing {
+            q.jobs[i].stage.discard()
+            db.write(q.jobs[i].id, "")?
+            continue
+        }
+        if q.jobs[i].phase == .Done { continue }
         let job = q.jobs[i].clone()
-        if job.phase == .Done { continue }
         if job.phase == .Publishing && job.stage.done(job.target, job.size) {
             job.finish(db)?
         } else if job.phase == .Busy || job.phase == .Publishing {
@@ -130,6 +136,7 @@ fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
         } else { continue }
         q.jobs[i] = move job
     }
+    q.jobs.retain({ j => !j.removing })
 }
 
 fn Job.problem(mut job: Job, problem: Fault, now: u64) {

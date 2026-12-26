@@ -99,15 +99,15 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
     if action == PRIMARY {
         if s.unpacking == job.id { bus.interrupt(job.id); return }
         match job.phase {
-            .Busy | .Queued | .Publishing => s.pause(bus, db, i)?
+            .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
                 if !job.issue.is_empty() { let _ = s.unpack(bus, i, "") }
                 else { reveal(job.target) }
             }
-            .Failed | .Paused | .Waiting => s.resume(db, i, false)?
+            .Failed | .Paused | .Waiting => s.control(bus, db, [i], .Resume)?
         }
     } else if action == PRIORITY {
-        s.resume(db, i, true)?
+        s.control(bus, db, [i], .Promote)?
     } else if action == REVEAL {
         reveal(job.target)
     } else if action == OPEN_OUTPUT {
@@ -123,12 +123,11 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
             else { "The unfinished download will be discarded. Completed files will stay on disk." }
         if alert("Remove “${job.name}” from Moro?", info, "Remove") { s.forget(bus, db, i)? }
     } else if action == PAUSE_PARTS || action == START_PARTS {
+        let indices: Vec<u64> = Vec.new()
         for j in 0..s.q.jobs.len() {
-            if family(job, s.q.jobs[j]) {
-                if action == PAUSE_PARTS { s.pause(bus, db, j)? }
-                else { s.resume(db, j, false)? }
-            }
+            if family(job, s.q.jobs[j]) { indices.push(j) }
         }
+        s.control(bus, db, indices, if action == PAUSE_PARTS { .Pause } else { .Resume })?
     }
 }
 
@@ -178,22 +177,14 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         set(ui.id, c"makeFirstResponder:", ui.search)
         set(ui.search, c"selectText:", 0)
     } else if action == HOLD_ALL || action == PLAY_ALL {
-        for i in 0..s.q.jobs.len() {
-            if action == HOLD_ALL { s.pause(bus, db, i)? }
-            else if s.q.jobs[i].phase == .Paused { s.resume(db, i, false)? }
-        }
+        s.all(bus, db, action == HOLD_ALL)?
     } else if action == ORDER {
         sort_menu(ui)
     } else if action == CANCEL_LOOKUP {
         bus.interrupt(0)
     } else if action == CLEAR {
         if alert("Clear completed downloads?", "Only the items shown will leave your history. All saved files will stay on disk.", "Clear History") {
-            let indices = ui.list.indices.clone()
-            indices.sort()
-            indices.reverse()
-            for i in indices {
-                if s.q.jobs[i].phase == .Done { s.forget(bus, db, i)? }
-            }
+            s.control(bus, db, ui.list.indices, .Clear)?
         }
     } else if action == HELP {
         let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Review pasted links\n⌘F   Search downloads\n↑ ↓   Select a file\nSpace   Pause or resume\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
