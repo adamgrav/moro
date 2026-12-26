@@ -1,6 +1,6 @@
 # Validation
 
-This record covers the local 0.2.0 Apple Silicon preview on 26 December 2026. Runtime measurements below are from `8bfb312` on one machine. The Outline runs used isolated synthetic inputs. Prior live protocol checks are identified separately.
+This record covers the local Apple Silicon previews on 26 December 2026. The original measurements from `8bfb312` are retained below for context. The Outline runs used isolated synthetic inputs. Prior live protocol checks are identified separately.
 
 ## Reproduce
 
@@ -39,7 +39,21 @@ RAR test inputs are from [rarfile v4.2](https://github.com/markokr/rarfile/tree/
 
 A separate local run started the [MEGA restart and quota cases](../tests/mega.py) with the 0.1 test executable built from `8d4ad14`. The 0.2 executable built from `8bfb312` reopened those disposable databases. It resumed the interrupted transfer at the expected offset, verified the output bytes and honored the saved provider delay. The [archive checkpoints](../tests/archive_restart.py) also passed across the two builds before and after the output move and after a folder replacement. This exercise used temporary keys. It does not check the macOS prompt for an existing Keychain item after a signature change.
 
-## Measurements
+## 0.3 transfer comparison
+
+Run `python3 -B tests/mega_time.py .work/probe PATH_TO_PREVIOUS_PROBE` after building the release worker. The second binary is optional. This comparison used the 0.2 worker and the 0.3 range implementation. Each row uses the same encrypted fixture for both workers and excludes a warmup. The harness verifies continuous range coverage and the saved file hash.
+
+| Local fixture | Previous median | Range median | Previous / range peak RSS |
+| --- | ---: | ---: | ---: |
+| 32 MiB at 16 MiB/s per connection, 3 runs | 15.6 MiB/s | 56.4 MiB/s | 11.6 / 24.2 MiB |
+| 128 MiB unpaced, 5 runs | 833.4 MiB/s | 824.5 MiB/s | 12.3 / 28.2 MiB |
+| 8 MiB unpaced, 5 runs | 212.1 MiB/s | 230.6 MiB/s | 12.4 / 12.2 MiB |
+
+The 3.6× gain requires an independent bottleneck per connection. A shared bandwidth limit, latency, throttling or a slow range can change the result. The public SDK sample comparison timed out before the listing returned. No live speedup or speed difference with another client has been established. For a useful live comparison, use the same authorized file on the same connection, one file active in each client, one client at a time. Compare elapsed time through verification as well as sustained aggregate rates.
+
+[Range tests](../tests/mega.py) require overlapping requests and exercise uneven tails, corrupted data, early EOF on the first and later ranges, resumed coverage, and a quota response behind a stalled head. [Native checks](../packages/desk/src/outline_checks.blood) cover redirect, focus without disclosure, partial and failed imports, dismissal, expiry, and expanding and collapsing the graph.
+
+## 0.2 measurements
 
 | Workload | Observed |
 | --- | ---: |

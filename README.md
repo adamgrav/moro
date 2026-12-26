@@ -9,17 +9,19 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.2 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
+Moro 0.3 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
 
 ### Save now or review immediately
 
-- **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. In Downloads you can keep watching the queue or choose **Show in Stash**. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
+- **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. Moro opens Stash as soon as the save succeeds. New imports appear first with their folders collapsed. A four-second summary reports the result, number of links, new files and known sizes. You can switch back to Downloads while the check finishes. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
 - **⇧⌘V** saves the links and opens [Review Pasted Links](docs/review.png) after inspection. Check the files you want, then choose **Download**. **Save for Later** or Escape leaves the whole import parked. Review has its own checkboxes.
 - **⌘N** opens the editor for a batch you want to change first. If you paste a whole post, Moro stores just the recognized links. It can contact MEGA and Snahp for metadata or challenges. Saving a link never starts a file transfer.
 
 Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. A replacement has to resolve before the original goes away. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
 
 ### Pick a folder or just a few files
+
+Folder labels include the parent path when MEGA supplies it. Use **Refresh Share** to update older bookmarks. The parent path above a selected subfolder is for context only. Moro saves from the folder you selected. Within each folder, names sort naturally, so Episode 2 comes before Episode 10.
 
 Expand a share in **Stash** and check a folder to select its available descendants. Search for a folder to see its contents with their ancestors. Filtered folder actions include only matches. The footer counts earlier selections hidden by the filter. Click the destination in the footer to change it for this download, then click **Download**. Unchecked files stay in Stash across relaunches.
 
@@ -31,6 +33,8 @@ For multipart archives, include the remaining parts or start with your selection
 </picture>
 
 ### Follow downloads and recover from errors
+
+The footer shows the combined download rate across active files and a rolling average over the last 60 seconds. Click the graph to [expand the history](docs/speed-dark.png). A file row shows only that file’s rate. Actions for selections, link checks and recovery take priority in the footer.
 
 **Downloads** shows the destination, enclosing folders and actual saved filenames, including collision suffixes. Use the status menu or click the review count to see problems. Click a destination heading to open it. A completed file’s folder button reveals its extracted output when available. **⌘R** reveals the original.
 
@@ -44,7 +48,7 @@ Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-seco
 - **Snahp** links on `lnk.snahp.eu` and `links.snahp.it`. The user answers each challenge. The parser can read links in text, common forum markup and base64 blocks. A page requiring browser JavaScript may need manual handling.
 - **HTTP and HTTPS** downloads. Safe resumption requires a matching strong ETag, final address and valid range. Otherwise a retry can restart at byte zero. Direct links are shown without a preliminary request, so a server can supply a different filename or size at download time.
 - **RAR, ZIP and 7z** extraction, including `.part01.rar`, `.rar` with `.r00`, and numbered `.7z.001` or `.zip.001` sets. Existing names get a suffix. Original volumes are kept. Send independent direct-link parts together. Parts from a shared MEGA folder can arrive in separate imports into the same destination.
-- Up to four simultaneous transfers, with a separate per-host limit. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
+- Up to four simultaneous file transfers, with a separate per-host file limit. MEGA downloads with at least 16 MiB remaining can use four connections per file. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
 
 There is no browser extension, clipboard watcher, debrid service or background daemon. There is no migration from another download manager.
 

@@ -127,12 +127,14 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         p.search_closed.clear()
         for i in 0..batch.items.len() {
             let item = batch.items[i]
-            if query.is_empty() || std.text.lower(item.name).contains(query) || std.text.lower(item.path).contains(query) ||
-                item.host.contains(query) {
+            if query.is_empty() || std.text.lower(item.name).contains(query) || item.host.contains(query) ||
+                std.text.lower(listing_path(item.ancestor, item.path)).contains(query) {
                 p.matches.push(i)
-                p.tree.add(i, if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }, item.path, false)
+                let scope = if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }
+                p.tree.add(i, stash_scope(scope, item.ancestor), item.path, false)
             }
         }
+        p.tree.order_folders({ i => batch.items[i].name.clone() })
         if p.label.is_empty() { p.tree.flatten(p.closed) } else { p.tree.flatten(p.search_closed) }
         let h = std.f64.max(rect(p.scroll, c"frame").h, p.tree.visible.len().to_f64() * ROW_H)
         place(p.doc, 0.0, 0.0, 602.0, h)
@@ -158,7 +160,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         let branch = p.tree.rows[id]
         let folder = branch.folder()
         let item = batch.items[branch.index]
-        let name = if folder { branch.name.clone() } else { item.name.clone() }
+        let name = if folder { folder_title(branch, item.ancestor, item.path) } else { item.name.clone() }
         let bytes: u64 = 0
         let unknown = false
         let count: u64 = 0
@@ -182,9 +184,8 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         tickbox(v, left + 22.0, ROW_H, CHOOSE + slot, name, count, picked)
         let (icon, tint) = if folder { ("folder.fill", t.ocean) } else { file_shape(name, t) }
         symbol(v, frame(left + 50.0, 0.0, 19.0, ROW_H), icon, 14.0, 0.1, tint)
-        let title = label(v, frame(left + 75.0, 8.0, 335.0 - left, 19.0), name, 12.5,
-            if folder { 0.32 } else { 0.04 }, if count == 0 { t.dim } else { t.ink })
-        set(title, c"setLineBreakMode:", 5)
+        outline_title(v, frame(left + 75.0, 8.0, 335.0 - left, 19.0), name, folder, 12.5,
+            if count == 0 { t.dim } else { t.ink }, t.dim)
         let contents = if folder { files_text(indices.len()) } else { host_name(item.host) }
         caption(v, frame(417.0, 9.0, 78.0, 18.0), contents, 11.5, 0.02, t.dim)
         let amount = if count == 0 { "Already listed" } else { size_label(bytes, unknown) }

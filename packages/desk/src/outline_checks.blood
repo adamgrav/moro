@@ -68,14 +68,17 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
             s.tick(bus, db, mut vault)?
             ui.show(mut s)
             ui.questions(mut s)
-            assert ui.sheet.mode == .Closed && !ui.list.stash && s.q.jobs.is_empty()
+            assert ui.sheet.mode == .Closed && ui.list.stash && s.q.jobs.is_empty()
             std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
         }
         assert s.result.is_none() && s.q.stash.len() == 4 && ui.list.issues == 1
         assert s.q.stash[3].state == .Blocked
-        ui.click(mut s, bus, db, mut vault, STASH)?
-        assert ui.list.selected == s.q.stash[0].id
-        ui.click(mut s, bus, db, mut vault, ROW + 51)?
+        assert ui.list.tree.visible.len() == 3 && !ui.list.selected_folder.is_empty()
+        assert s.toast.tone == .Partial && s.toast.detail.contains("3 links") && s.toast.detail.contains("3 files")
+        assert get(ui.toast_view, c"isHidden") == 0
+        ui.click(mut s, bus, db, mut vault, HIDE_TOAST)?
+        assert get(ui.toast_view, c"isHidden") != 0
+        ui.click(mut s, bus, db, mut vault, ROW + 21)?
         assert ui.sheet.mode == .Paste && ui.sheet.retry == s.q.stash[3].id && !ui.sheet.review_after
         set(ui.sheet.input, c"setString:", ns("https://mega.nz/folder/invalid"))
         ui.click(mut s, bus, db, mut vault, ACCEPT)?
@@ -86,6 +89,11 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         }
         assert s.q.stash.len() == 4 && s.result.is_none()
         assert vault.open(s.q.stash[3].id, s.q.stash[3].sealed)?.url == "https://mega.nz/folder/missing-key"
+        assert s.toast.tone == .Failed
+        s.toast.until = std.sys.Clock.now()
+        s.tick(bus, db, mut vault)?
+        ui.show(mut s)
+        assert s.toast.title.is_empty() && get(ui.toast_view, c"isHidden") != 0
         return
     }
     if mode == "outline-done" {
@@ -105,6 +113,8 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
     s.tick(bus, db, mut vault)?
     assert !s.result.is_some() && s.checking.is_empty() && s.q.jobs.is_empty()
     ui.click(mut s, bus, db, mut vault, STASH)?
+    assert ui.list.tree.visible.len() == 3
+    ui.click(mut s, bus, db, mut vault, ROW + 3)?
     let tree = ui.list.tree.visible.clone()
     assert tree.len() == 6 && ui.list.tree.rows[tree[0]].name == "Vault"
     assert ui.list.tree.rows[tree[1]].name == "_Shell"
@@ -139,4 +149,9 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
     assert s.q.jobs[0].title() == "Frames-1.bin"
+    assert s.speeds.edge != 0
+    ui.click(mut s, bus, db, mut vault, SPEED_GRAPH)?
+    assert ui.graph_open && get(ui.graph_view, c"isHidden") == 0
+    ui.click(mut s, bus, db, mut vault, SPEED_GRAPH)?
+    assert !ui.graph_open && get(ui.graph_view, c"isHidden") != 0
 }

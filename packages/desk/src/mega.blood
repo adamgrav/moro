@@ -17,6 +17,9 @@ struct Item {
     name: str
     host: str
     path: str = ""
+    // Accessible MEGA parents above the selected subtree are presentation
+    // context only. Keep the on-disk path relative to the user’s selection.
+    ancestor: str = ""
     size: u64 = 0
     known_parts: u64 = 0
     listed: bool = false
@@ -155,11 +158,15 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
         }
         let stream = key.stream(start)?
         defer { let _ = Crypto.release(stream) }
-        w.start(Request { url: "${info.storage}/$start-${size - 1}" })?
+        let split = size - start >= RANGE_COUNT * RANGE_BYTES
+        let streams = Vec.new_linear<Wire>()
+        defer close_streams(move streams)
+        for _ in 0..(if split { RANGE_COUNT } else { 1 }) {
+            streams.push_linear(w.peer(if split { RANGE_BYTES } else { WINDOW })?)
+        }
+        let storage = Storage.open(streams.view_of(), info, start)?
         let buf = std.bytes.Bytes.zeroed(WINDOW)
-        let n = w.read(mut buf, stopped)?
-        let status = w.status()
-        if status != 200 && status != 206 { fail mega_error(w, status) }
+        let n = storage.read(streams.view_of(), mut buf, stopped)?
         if n == 0 { fail temporary() }
         // The first progress event also confirms storage has accepted this transfer.
         progress(start, size)
@@ -189,7 +196,7 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
                 progress(pos + fill, size)
                 reported = now
             }
-            n = w.read(mut buf, stopped)?
+            n = storage.read(streams.view_of(), mut buf, stopped)?
         }
         if pos != size { fail temporary() }
     }

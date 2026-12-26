@@ -58,6 +58,49 @@ fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
     assert s.result.is_none() && bus.jobs.len() == 0
 }
 
+fn check_import_feedback(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/imports.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let a = "https://example.net/A"
+    let b = "https://example.net/B"
+    let broken = "https://mega.nz/folder/no_key"
+    s.inspect(bus, db, mut vault, a, false, 0)?
+    s.inspect(bus, db, mut vault, "$b\n$broken", false, 0)?
+    let newest = s.locate
+    // Completing a slow earlier paste must not override this one.
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.toast.title.is_empty() && s.locate == newest
+    s.tick(bus, db, mut vault)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.toast.tone == .Partial && s.toast.title == "Saved with 1 issue"
+    assert s.toast.detail == "2 links · 1 file · Size unknown"
+    assert s.q.stash.len() == 3 && s.locate_now && s.locate_stash
+    assert s.q.stash[1].batch == newest && s.q.stash[2].batch == newest
+    s.inspect(bus, db, mut vault, broken, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.toast.tone == .Failed && s.toast.title == "Couldn’t save 1 link"
+    assert s.toast.detail == "Check the MEGA link and its key · 0 files" && s.q.stash.len() == 3
+    s.inspect(bus, db, mut vault, broken, true, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.result.is_none() && s.toast.tone == .Failed && !s.banner.is_empty() && s.locate_stash
+    s.inspect(bus, db, mut vault, a, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.toast.tone == .Info && s.toast.title == "Already in Stash"
+    assert s.toast.detail == "1 link · 1 file already listed"
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(s.locate)
+    s.start_saved(db, mut vault, ids, path)?
+    s.inspect(bus, db, mut vault, a, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.toast.title == "Already in Downloads" && !s.locate_stash && s.locate == s.q.jobs[0].id
+    assert bus.jobs.len() == 0
+}
+
 fn fixture_listing(mut s: Session, bus: Bus, db: Store, mut vault: Vault, url: str, move items: Vec<Item>) needs { Library } fails { Fault } {
     s.inspect(bus, db, mut vault, url, false, 0)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected listing") }
@@ -83,18 +126,23 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     second.source.id = "File0002"
     second.name = "Frame 2.png"
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
+    assert s.toast.tone == .Saved && s.toast.title == "Saved to Stash"
+    assert s.toast.detail == "1 link · 2 files · 20 B" && s.toast.until > std.sys.Clock.now()
     let one = s.q.stash[0].id
     let two = s.q.stash[1].id
     fixture_listing(mut s, bus, db, mut vault, "$link/file/File0001", [first.clone()])?
     assert s.q.stash[1].state == .Ready
     first.name = "Cover.png"
     first.path = "Prints/Edited"
+    first.ancestor = "Archive/Photos"
     first.source.key = "NewKeyOnlyForTests"
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone()])?
     let q = db.load(path)?
     assert q.stash.len() == 2 && q.stash[0].id == one && q.stash[1].id == two
     assert q.stash[0].name == "Cover.png" && q.stash[0].group == first.path
-    assert q.stash[0].item(mut vault)?.source.key == first.source.key
+    let saved = q.stash[0].item(mut vault)?
+    assert saved.source.key == first.source.key && saved.path == "Prints/Edited"
+    assert listing_path(saved.ancestor, saved.path) == "Archive/Photos/Prints/Edited"
     assert q.stash[1].state == .Blocked && (try q.stash[1].item(mut vault)).is_err()
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     let recovered = db.load(path)?
@@ -120,6 +168,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_inspection_edits(path)?
     check_share_refresh(path)?
+    check_import_feedback(path)?
     let file = "$path/stash.db"
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
@@ -149,6 +198,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
         assert batch.items.len() == 2 && batch.failed.len() == 1
         s.scan_done(bus, db, mut vault, move batch)
         s.tick(bus, db, mut vault)?
+        assert s.toast.title.is_empty() && !s.locate_now
         assert s.q.stash.len() == 3 && s.result.is_none() && bus.jobs.len() == 0
         assert s.q.stash[2].needs_link()
         assert vault.open(s.q.stash[2].id, s.q.stash[2].sealed)?.url == broken

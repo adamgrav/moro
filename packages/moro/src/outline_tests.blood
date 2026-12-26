@@ -36,9 +36,10 @@ test "equal titles in separate imports stay independent across filtering and reo
     filtered.add(0, "one", "Root/Clips", false)
     filtered.flatten(Set.new())
     assert filtered.visible.len() == 3
+    let _ = closed.insert("other tab")
     b.toggle_all(mut closed)
     b.flatten(closed)
-    assert b.visible.len() == 6
+    assert b.visible.len() == 6 && closed.contains("other tab")
     b.toggle_all(mut closed)
     b.flatten(closed)
     assert b.visible.len() == 2
@@ -56,4 +57,34 @@ test "twenty thousand rows retain sibling order after collapsing a deep branch" 
     assert tree.visible.len() == 20102
     assert tree.rows[tree.visible[4]].index == 100
     assert tree.rows[tree.visible[20101]].index == 19999
+}
+
+test "natural ordering handles padding, unicode, repeated numbers and oversized integers" {
+    let a: Vec<str> = ["ä", "s10e1", "s2e20", "s2e010", "s2e10", "s2e2", "s2e0", "s2e00", "s2",
+        "s1000000000000000000000", "s999999999999999999999", "ä10", "ä2"]
+    a.sort_by({ x, y => natural_order(x, y) })
+    assert std.text.join(a, "/") == "s2/s2e0/s2e00/s2e2/s2e10/s2e010/s2e20/s10e1/s999999999999999999999/s1000000000000000000000/ä/ä2/ä10"
+}
+
+test "folder order keeps import order, member identity and independent disclosure" {
+    let names = ["Shot 10", "Scene 2", "shot 2", "Shot 2", "Shot 3", "File"]
+    let tree = Outline {}
+    tree.add(0, "S", "Z", false)
+    tree.add(1, "S", "Z", false)
+    tree.add(2, "S", "Z", false)
+    tree.add(3, "S", "Z", false)
+    tree.add(4, "S", "Z/Scene 10", false)
+    tree.add(5, "T", "A", false)
+    tree.order_folders({ i => names[i].clone() })
+    let closed: Set<str> = Set.new()
+    tree.flatten(closed)
+    assert tree.rows[tree.visible[0]].name == "Z"
+    assert tree.rows[tree.visible[1]].index == 1
+    assert tree.rows[tree.visible[2]].name == "Scene 10"
+    assert tree.rows[tree.visible[4]].index == 2 && tree.rows[tree.visible[5]].index == 3
+    assert tree.rows[tree.visible[6]].index == 0 && tree.rows[tree.visible[7]].name == "A"
+    for i in 0..5 { assert tree.rows[0].members[i] == i }
+    tree.toggle(mut closed, 0)
+    tree.flatten(closed)
+    assert tree.visible.len() == 3
 }

@@ -33,6 +33,8 @@ const SHOW_MATCHES: u64 = 74
 const START_ROW: u64 = 75
 const HIDE_BANNER: u64 = 76
 const REDRAW: u64 = 77
+const SPEED_GRAPH: u64 = 78
+const HIDE_TOAST: u64 = 79
 const FILTER: u64 = 100
 const ROW: u64 = 1000
 
@@ -55,6 +57,7 @@ struct List {
     tree: moro.Outline = moro.Outline {}
     summaries: Map<u64, Summary> = Map.new()
     folded: Set<str> = Set.new()
+    stash_roots: Set<str> = Set.new()
     search_folded: Set<str> = Set.new()
     save_to: str = ""
     titles: Vec<Title> = Vec.new()
@@ -132,7 +135,7 @@ fn List.names(mut list: List, q: Queue) {
     if list.sort == 1 && list.alphabetic.is_empty() {
         for i in 0..q.jobs.len() { list.alphabetic.push(i) }
         let titles = list.titles
-        list.alphabetic.sort_by_key({ i => titles[i].folded.clone() })
+        list.alphabetic.sort_by({ a, b => moro.natural_order(titles[a].folded, titles[b].folded) })
     }
 }
 
@@ -206,6 +209,10 @@ fn List.closed(list: List, key: str) -> bool {
     if list.filtered() { list.search_folded.contains(key) } else { list.folded.contains(key) }
 }
 
+fn stash_scope(collection: str, ancestor: str) -> str {
+    if ancestor.is_empty() { collection.clone() } else { "$collection/$ancestor" }
+}
+
 fn List.saved(mut list: List, q: Queue) {
     list.indices.clear()
     let roots: Set<str> = Set.new()
@@ -220,7 +227,7 @@ fn List.saved(mut list: List, q: Queue) {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
         let _ = roots.insert(if entry.group.is_empty() { "file/${entry.id}" }
-            else { "${entry.collection}/${std.text.split(entry.group, "/")[0]}" })
+            else { "${stash_scope(entry.collection, entry.ancestor)}/${std.text.split(entry.group, "/")[0]}" })
         if !list.stash { continue }
         let picked = entry.state == .Ready && list.checked.contains(entry.id)
         if picked {
@@ -235,7 +242,8 @@ fn List.saved(mut list: List, q: Queue) {
         if list.page == 6 && entry.host != "mega.nz" { continue }
         if list.page == 7 && entry.host == "mega.nz" { continue }
         if !query.is_empty() && !std.text.lower(entry.name).contains(query) && !entry.host.contains(query) &&
-            !std.text.lower(entry.group).contains(query) && !std.text.lower(entry.issue).contains(query) { continue }
+            !std.text.lower(listing_path(entry.ancestor, entry.group)).contains(query) &&
+            !std.text.lower(entry.issue).contains(query) { continue }
         list.indices.push(i)
         if picked { shown += 1 }
     }
@@ -252,15 +260,29 @@ fn List.refresh(mut list: List, q: Queue) {
     list.downloads(q)
     list.tree = moro.Outline {}
     if list.stash {
+        list.indices.sort_by_key({ i => std.u64.MAX - q.stash[i].batch })
         for i in list.indices {
             let e = q.stash[i]
-            list.tree.add(i, e.collection, e.group, false)
+            list.tree.add(i, stash_scope(e.collection, e.ancestor), e.group, false)
+        }
+        list.tree.order_folders({ i => q.stash[i].name.clone() })
+        // Seed the closed state once per new root. Never reset a user's
+        // open folders on progress updates, searches or tab changes.
+        if !list.filtered() {
+            let roots: Set<str> = Set.new()
+            for row in list.tree.rows {
+                if row.depth != 0 || !row.folder() { continue }
+                if !list.stash_roots.contains(row.key) { let _ = list.folded.insert_str_view(row.key) }
+                let _ = roots.insert_str_view(row.key)
+            }
+            list.stash_roots = move roots
         }
     } else {
         for i in list.indices {
             let j = q.jobs[i]
             list.tree.add(i, j.folder, j.group, true)
         }
+        if list.sort <= 1 { list.tree.order_folders({ i => q.jobs[i].title() }) }
     }
     if list.filtered() { list.tree.flatten(list.search_folded) }
     else { list.tree.flatten(list.folded) }
@@ -289,6 +311,22 @@ fn List.focus(mut list: List, q: Queue, index: u64) {
     list.selected_folder = row.key.clone()
     list.selected = if row.folder() || row.section { 0 }
         else if list.stash { q.stash[row.index].id } else { q.jobs[row.index].id }
+}
+
+// A paste highlights the visible containing folder without unfolding it.
+fn List.reveal_import(mut list: List, q: Queue, id: u64) {
+    if id == 0 || list.filtered() { return }
+    for pos in 0..list.tree.visible.len() {
+        let n = list.tree.visible[pos]
+        let row = list.tree.rows[n]
+        if row.folder() {
+            if !list.closed(row.key) { continue }
+            if !(for i in row.members { if q.stash[i].id == id { break true } } else { false }) { continue }
+        } else if row.section || q.stash[row.index].id != id { continue }
+        list.focus(q, n)
+        list.scroll_row = pos + 1
+        return
+    }
 }
 
 // Resolve the durable ID only after rebuilding the outline. Opening one
@@ -355,7 +393,7 @@ fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
     }
 }
 
-fn state_text(s: Session, j: Job, now: u64) -> str {
+fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if s.extracting(j) { return "Extracting…" }
     let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
     if after > now && (j.phase == .Waiting || j.phase == .Queued) {

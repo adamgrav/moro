@@ -204,7 +204,8 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
                 assert !ui.sheet.keep[selected] && ui.sheet.chosen(filtered).len() == selected - 1
             }
             if selected > 1 && (!split || second) {
-                ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
+                // In name order, part 1 is already listed on a second pass.
+                ui.click(mut s, bus, db, mut vault, CHOOSE + 2)?
                 assert ui.sheet.extra.len() == 1
                 ui.click(mut s, bus, db, mut vault, SELECT_PARTS)?
                 assert ui.sheet.extra.is_empty()

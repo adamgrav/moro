@@ -1,0 +1,55 @@
+namespace moro
+
+// Aggregate bytes newly written across all transfers. The time base starts
+// with the first storage response, never the offset of a resumed file.
+pub struct SpeedHistory {
+    pub samples: Vec<u64> = Vec.new()
+    pub edge: u64 = 0
+    pending: u64 = 0
+}
+
+pub fn SpeedHistory.record(mut h: SpeedHistory, now: u64, bytes: u64) {
+    if h.edge == 0 { h.edge = now }
+    h.pending += std.num.min(bytes, std.u64.MAX - h.pending)
+}
+
+pub fn SpeedHistory.advance(mut h: SpeedHistory, now: u64) {
+    if h.edge == 0 || now <= h.edge { return }
+    let elapsed = (now - h.edge) / 1000000000
+    if elapsed == 0 { return }
+    // A long gap (sleep, modal panel) must not create one enormous spike.
+    let rate = h.pending / elapsed
+    h.pending = 0
+    h.edge += elapsed * 1000000000
+    let count = std.num.min(60, elapsed)
+    if h.samples.len() + count > 60 { h.samples = h.samples.slice(h.samples.len() + count - 60, h.samples.len()) }
+    for _ in 0..count { h.samples.push(rate) }
+}
+
+pub fn SpeedHistory.average(h: SpeedHistory) -> u64 {
+    let n = h.samples.len()
+    if n == 0 { return 0 }
+    let sum: u64 = 0
+    let rest: u64 = 0
+    for v in h.samples { sum += v / n; rest += v % n }
+    sum + rest / n
+}
+
+test "throughput adds concurrent deltas, includes stalls and ages out the oldest second" {
+    let h = SpeedHistory {}
+    h.record(1, 0)
+    h.record(130000001, 3000000)
+    h.record(300000001, 15000000)
+    h.advance(500000001)
+    assert h.samples.is_empty()
+    h.advance(1000000001)
+    assert h.average() == 18000000
+    h.advance(3000000001)
+    assert h.average() == 6000000 && h.samples[2] == 0
+    h.record(3100000001, 9000000)
+    h.advance(4000000001)
+    h.advance(61000000001)
+    assert h.samples.len() == 60 && h.average() == 150000
+    h.advance(950000000001)
+    assert h.samples.len() == 60 && h.average() == 0
+}

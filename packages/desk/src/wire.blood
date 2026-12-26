@@ -4,6 +4,7 @@ pub shareable extern service Curl {
     fn init() -> i32 = "moro_net_init";
     fn exit() = "moro_net_exit";
     fn open() -> u64 = "moro_net_new";
+    fn peer(parent: u64, capacity: u64) -> u64 = "moro_net_peer";
     fn close(raw: u64) = "moro_net_free";
     fn start(raw: u64, url: std.ffi.CStr, range: std.ffi.CStr, header: std.ffi.CStr, post: std.ffi.CStr, follow: i32, cookies: i32, secure: i32) -> i32 = "moro_net_begin";
     fn next(raw: u64, mut out: [u8]) -> i32 = "moro_net_next";
@@ -30,6 +31,12 @@ linear struct Wire { raw: u64 }
 fn Wire.open() -> Wire needs { Curl } fails { Fault } {
     let raw = Curl.open()
     if raw == 0 { fail fault("Couldn't open a network connection") }
+    Wire { raw }
+}
+
+fn Wire.peer(w: Wire, capacity: u64) -> Wire needs { Curl } fails { Fault } {
+    let raw = Curl.peer(w.raw, capacity)
+    if raw == 0 { fail fault("Couldn't open another network stream") }
     Wire { raw }
 }
 

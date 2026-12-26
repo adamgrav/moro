@@ -7,6 +7,12 @@ struct Window {
     search: u64
     pasteboard: u64 = 0
     footer: u64
+    toast_view: u64
+    toast_key: str = ""
+    graph_open: bool = false
+    graph_laid_out: bool = false
+    graph_view: u64
+    graph_key: str = ""
     empty: u64
     list: List
     dark: bool = false
@@ -49,22 +55,29 @@ fn Window.open(prefs: Prefs) -> Window needs { Mac } {
     add(root, search)
     let (scroll, doc) = scroller(root)
     let empty = view(root)
+    let graph_view = view(root)
+    let toast_view = view(root)
     let list = List { scroll, doc, cells: Vec.new(), indices: Vec.new(), counts: Vec.new() }
-    Window { id, root, top, search, footer, empty, list }
+    Window { id, root, top, search, footer, empty, list, graph_view, toast_view }
 }
 
 fn Window.resize(mut ui: Window, t: Theme, w: f64, h: f64) needs { Mac } {
     ui.header_key = ""
     ui.footer_key = ""
+    ui.toast_key = ""
+    ui.graph_key = ""
     ui.width = w
     ui.height = h
+    ui.graph_laid_out = ui.graph_open
     ui.dark = t.dark
     set(ui.id, c"setBackgroundColor:", colour(t.base))
     paint(ui.root, t.base, 0.0)
     place(ui.top, 0.0, 0.0, w, TOP)
     place(ui.footer, 0.0, h - FOOT, w, FOOT)
-    place(ui.list.scroll, 0.0, TOP, w, h - TOP - FOOT)
-    place(ui.empty, 0.0, TOP, w, h - TOP - FOOT)
+    let body = h - TOP - ui.foot_height()
+    place(ui.list.scroll, 0.0, TOP, w, body)
+    place(ui.empty, 0.0, TOP, w, body)
+    place(ui.graph_view, 0.0, TOP + body, w, GRAPH_HEIGHT)
     let field_width = std.f64.min(235.0, w - 720.0)
     place(ui.search, w - field_width - 308.0, 74.0, field_width, 29.0)
     for item in mut ui.list.cells { item.signature = "" }
@@ -148,12 +161,14 @@ fn Window.header(ui: Window, t: Theme) needs { Mac, Graphics } {
     let _ = box(pane, frame(19.0, TOP - 1.0, w - 38.0, 1.0), t.rule, 0.0)
 }
 
-fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, std.sys.Clock } {
+fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.sys.Clock } {
     let pane = ui.footer
     let w = ui.width
     let list = ui.list
     let speed: u64 = 0
-    for meter in s.rates.values_view() { speed += meter.rate }
+    if s.speeds.samples.is_empty() {
+        for id in s.rates.keys_view() { speed += s.rate(id) }
+    } else if !s.rates.is_empty() { speed = s.speeds.samples[s.speeds.samples.len() - 1] }
     let busy = list.counts[1]
     let now = seconds()
     let active = busy + list.counts[2] > 0
@@ -168,7 +183,9 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, std.sys.Clock 
         else if list.counts[2] > 0 { "Waiting to download" }
         else if list.counts[3] > 0 { "Downloads paused" }
         else { "Ready" }
-    let key = "$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[3]}/${list.counts[4]}/$undo"
+    let meter = !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
+        (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
+    let key = "$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[3]}/${list.counts[4]}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)
@@ -201,7 +218,8 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, std.sys.Clock 
         let _ = box(pane, frame(w - 182.0, 10.0, 160.0, 34.0), t.well, 8.0)
         align(pane, frame(w - 182.0, 19.0, 160.0, 19.0), "Download Selected", 12.5, 0.26, t.soft, 2)
     }
-    caption(pane, frame(left, 19.0, w - left - 362.0, 20.0), status, 12.5, 0.11, t.dim)
+    if meter { speed_strip(pane, t, s.speeds, left, speed, busy, ui.graph_open) }
+    else { caption(pane, frame(left, 19.0, w - left - 362.0, 20.0), status, 12.5, 0.11, t.dim) }
     if checking { pill(pane, frame(w - 325.0, 11.0, 122.0, 32.0), CANCEL_LOOKUP, "Cancel Check", t, false) }
     else if undo { pill(pane, frame(w - 299.0, 11.0, 95.0, 32.0), UNDO_DROP, "Undo  ⌘Z", t, false) }
     else if !s.banner.is_empty() {
@@ -218,7 +236,7 @@ fn Window.blank(ui: Window, t: Theme) needs { Mac, Graphics } {
     set(pane, c"setHidden:", if show { 0 } else { 1 })
     if !show { return }
     let w = ui.width
-    let y = (ui.height - TOP - FOOT) / 2.0 - 107.0
+    let y = (ui.height - TOP - ui.foot_height()) / 2.0 - 107.0
     let filtered = ui.list.filtered()
     let stash = ui.list.stash
     let _ = picture(pane, frame(w / 2.0 - 35.0, y, 70.0, 70.0), brand(70.0))

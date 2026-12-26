@@ -62,7 +62,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
         s.inspect(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry)?
-        if ui.list.stash { ui.filter(0) }
+        if !ui.sheet.review_after { ui.page(true) }
+        else if ui.list.stash { ui.filter(0) }
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
@@ -151,6 +152,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     s.changed = true
     if action == DOWNLOADS || action == STASH {
         ui.page(action == STASH)
+        s.paste_batch = 0
+        s.toast = ImportToast {}
         s.locate_now = !s.banner.is_empty() && s.locate_stash == ui.list.stash
         s.banner = ""
     } else if action == PASTE_MENU {
@@ -162,6 +165,10 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         ui.list.scroll_to(0.0)
     } else if action == SHOW_MATCHES {
         ui.filter(0)
+    } else if action == SPEED_GRAPH {
+        ui.graph_open = !ui.graph_open
+    } else if action == HIDE_TOAST {
+        s.toast = ImportToast {}
     } else if action == HIDE_BANNER {
         s.banner = ""
     } else if action == UNDO_DROP {
@@ -203,7 +210,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
                 ui.present(move draft)
                 return
             } }
-            if ui.list.stash { ui.filter(0) }
+            if !review { ui.page(true) }
+            else if ui.list.stash { ui.filter(0) }
         }
     } else if action == SETTINGS {
         ui.present(settings_sheet(theme(ui.dark), s.q.prefs))

@@ -186,8 +186,8 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             let entry = s.q.stash[i]
             let message = if row.folder() { files_text(row.members.len()) }
                 else if !entry.issue.is_empty() { entry.issue.clone() }
-                else { "${entry.group}\n${size_label(entry.size, entry.size == 0)}" }
-            let _ = alert(if row.folder() { row.name.clone() } else { entry.name.clone() }, "${host_name(entry.host)}\n$message", "")
+                else { "${listing_path(entry.ancestor, entry.group)}\n${size_label(entry.size, entry.size == 0)}" }
+            let _ = alert(if row.folder() { folder_title(row, entry.ancestor, entry.group) } else { entry.name.clone() }, "${host_name(entry.host)}\n$message", "")
         }
         return
     }
@@ -199,7 +199,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
         } else if action == FORGET {
             s.confirm_remove(bus, db, group, row.key)?
         } else if action == INFO {
-            let _ = alert(row.name, "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
+            let _ = alert(folder_title(row, "", s.q.jobs[i].group), "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
         } else if action == PRIORITY { s.control(bus, db, group, .Promote)? }
     } else { ui.file_action(mut s, bus, db, i, action)? }
 }

@@ -1,0 +1,145 @@
+namespace desk
+
+const GRAPH_HEIGHT: f64 = 133.0
+
+fn Window.foot_height(ui: Window) -> f64 {
+    if ui.graph_open { FOOT + GRAPH_HEIGHT } else { FOOT }
+}
+
+fn Window.show_toast(mut ui: Window, toast: ImportToast, t: Theme) needs { Mac } {
+    let pane = ui.toast_view
+    if toast.title.is_empty() {
+        set(pane, c"setHidden:", 1)
+        ui.toast_key = ""
+        return
+    }
+    let key = "${toast.until}/${toast.title}/${toast.detail}"
+    if key == ui.toast_key { return }
+    ui.toast_key = move key
+    erase(pane)
+    let w = if toast.detail.len() > 38 { 380.0 } else { 295.0 }
+    place(pane, ui.width - w - 19.0, ui.height - ui.foot_height() - 78.0, w, 62.0)
+    paint(pane, t.track, 14.0)
+    let card = box(pane, frame(1.0, 1.0, w - 2.0, 60.0), if t.dark { t.well } else { t.base }, 13.0)
+    let (icon, tint) = match toast.tone {
+        .Saved => ("checkmark.circle.fill", t.mint)
+        .Partial => ("exclamationmark.triangle.fill", if t.dark { 0xf1ba71u64 } else { 0x976100 })
+        .Failed => ("xmark.circle.fill", t.red)
+        .Info => ("info.circle.fill", t.ocean)
+    }
+    symbol(card, frame(12.0, 16.0, 26.0, 28.0), icon, 20.0, 0.1, tint)
+    caption(card, frame(47.0, 10.0, w - 88.0, 19.0), toast.title, 13.0, 0.33, t.ink)
+    caption(card, frame(47.0, 31.0, w - 88.0, 18.0), toast.detail, 12.0, 0.06, t.dim)
+    set(card, c"setToolTip:", ns("${toast.title} · ${toast.detail}"))
+    tool(card, frame(w - 37.0, 14.0, 30.0, 32.0), HIDE_TOAST, "xmark", "Dismiss import summary", t.dim)
+    set(pane, c"setHidden:", 0)
+}
+
+fn stroke_path(p: u64, tint: u64, width: f64) needs { Mac } {
+    real(p, c"setLineWidth:", width)
+    act(colour(tint), c"setStroke")
+    act(p, c"stroke")
+}
+
+fn speed_scale(history: moro.SpeedHistory) -> u64 {
+    let peak: u64 = 1000000
+    for v in history.samples { peak = std.num.max(peak, v) }
+    let step: u64 = 100000
+    while peak / step > 20 { step *= 10 }
+    (peak / step + 1) * step
+}
+
+// One bitmap, not sixty AppKit views. Quartz coordinates increase upwards.
+fn spark(history: moro.SpeedHistory, t: Theme, w: f64, h: f64, large: bool) -> u64 needs { Mac, Graphics } {
+    let space = Graphics.rgb()
+    defer Graphics.release_space(space)
+    let width = w.to_u64() * 2
+    let ctx = Graphics.bitmap(0, width, h.to_u64() * 2, 8, width * 4, space, 1)
+    if ctx == 0 { return 0 }
+    defer Graphics.release(ctx)
+    let driver = Mac.cls(c"NSGraphicsContext")
+    act(driver, c"saveGraphicsState")
+    defer act(driver, c"restoreGraphicsState")
+    set(driver, c"setCurrentContext:", Mac.two(driver, Mac.sel(c"graphicsContextWithCGContext:flipped:"), ctx, 0))
+    Graphics.scale(ctx, 2.0, 2.0)
+    let scale = (h - 4.0) / speed_scale(history).to_f64()
+    let trace = shape()
+    let n = history.samples.len()
+    let dx = (w - 2.0) / 60.0
+    let origin = 1.0 + (60 - n).to_f64() * dx
+    if n > 0 {
+        start(trace, origin, 2.0 + history.samples[0].to_f64() * scale)
+        for i in 0..n {
+            line(trace, origin + (i + 1).to_f64() * dx, 2.0 + history.samples[i].to_f64() * scale)
+        }
+        let area = auto(get(trace, c"copy"))
+        line(area, w - 1.0, 0.0)
+        line(area, origin, 0.0)
+        act(area, c"closePath")
+        shade(area, t.side, t.active, 90.0)
+    }
+    if large {
+        let grid = shape()
+        for y in [2.0f64, h / 2.0, h - 2.0] { start(grid, 0.0, y); line(grid, w, y) }
+        stroke_path(grid, t.rule, 0.8)
+        let mean = shape()
+        let y = 2.0 + history.average().to_f64() * scale
+        for i in 0..(w.to_u64() / 8) {
+            let x = i.to_f64() * 8.0
+            start(mean, x, y)
+            line(mean, x + 4.0, y)
+        }
+        stroke_path(mean, t.soft, 1.0)
+    }
+    if n > 0 { stroke_path(trace, t.ocean, if large { 2.0 } else { 1.5 }) }
+    let raw = Graphics.image(ctx)
+    defer Graphics.release_image(raw)
+    let rep = auto(one(alloc(c"NSBitmapImageRep"), c"initWithCGImage:", raw))
+    let image = auto(Mac.pair(alloc(c"NSImage"), Mac.sel(c"initWithSize:"), w, h))
+    set(image, c"addRepresentation:", rep)
+    image
+}
+
+fn Window.speed_panel(mut ui: Window, history: moro.SpeedHistory, t: Theme) needs { Mac, Graphics } {
+    let pane = ui.graph_view
+    set(pane, c"setHidden:", if ui.graph_open { 0 } else { 1 })
+    if !ui.graph_open { return }
+    let key = "${history.edge}"
+    if ui.graph_key == key { return }
+    ui.graph_key = move key
+    erase(pane)
+    paint(pane, t.side, 0.0)
+    let w = ui.width
+    let _ = box(pane, frame(0.0, 0.0, w, 1.0), t.rule, 0.0)
+    caption(pane, frame(23.0, 9.0, 230.0, 19.0), "Download speed", 13.0, 0.29, t.ink)
+    let seconds = history.samples.len()
+    let mean_label = if seconds == 0 { "Waiting for a sample" }
+        else { "– –   ${seconds}s average   ${moro.size_text(history.average())}/s" }
+    align(pane, frame(w - 294.0, 10.0, 237.0, 17.0), mean_label, 11.5, 0.12, t.dim, 1)
+    tool(pane, frame(w - 49.0, 3.0, 29.0, 29.0), SPEED_GRAPH, "chevron.down", "Collapse speed history", t.dim)
+    let peak = speed_scale(history)
+    for i in 0..3 {
+        align(pane, frame(4.0, 27.0 + i.to_f64() * 37.0, 71.0, 16.0), "${moro.size_text(peak / 2 * (2 - i))}/s", 10.5, 0.0, t.soft, 1)
+    }
+    let _ = picture(pane, frame(86.0, 33.0, w - 112.0, 78.0), spark(history, t, w - 112.0, 78.0, true))
+    caption(pane, frame(86.0, 113.0, 90.0, 16.0), "60s ago", 11.0, 0.0, t.soft)
+    for i in 1..4 {
+        align(pane, frame(60.0 + (w - 112.0) * i.to_f64() / 4.0, 113.0, 52.0, 16.0), "${60 - 15 * i}s", 11.0, 0.0, t.soft, 2)
+    }
+    align(pane, frame(w - 86.0, 113.0, 60.0, 16.0), "Now", 11.0, 0.0, t.soft, 1)
+}
+
+fn speed_strip(pane: u64, t: Theme, history: moro.SpeedHistory, x: f64, speed: u64, busy: u64, open: bool) needs { Mac, Graphics } {
+    let value = "${moro.size_text(speed)}/s"
+    let mean = if history.samples.is_empty() { "—" } else { "${moro.size_text(history.average())}/s" }
+    symbol(pane, frame(x, 12.0, 16.0, 30.0), "arrow.down", 13.0, 0.25, t.ocean)
+    caption(pane, frame(x + 21.0, 19.0, 106.0, 19.0), "$value now", 12.5, 0.23, t.ink)
+    if !open {
+        let _ = picture(pane, frame(x + 133.0, 13.0, 110.0, 27.0), spark(history, t, 110.0, 27.0, false))
+    }
+    let right = x + (if open { 136.0 } else { 257.0 })
+    caption(pane, frame(right, 19.0, 111.0, 19.0), "$mean avg", 12.5, 0.18, t.dim)
+    symbol(pane, frame(right + 108.0, 11.0, 16.0, 32.0), if open { "chevron.down" } else { "chevron.up" }, 11.0, 0.2, t.dim)
+    hit(pane, frame(x, 8.0, right - x + 128.0, 38.0), SPEED_GRAPH, "Speed history, $value now, $mean average")
+    if busy > 0 { caption(pane, frame(right + 147.0, 19.0, 75.0, 19.0), "$busy active", 12.0, 0.12, t.dim) }
+}

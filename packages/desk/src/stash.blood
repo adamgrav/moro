@@ -14,6 +14,7 @@ struct Saved {
     sealed: str
     fingerprint: str
     group: str = ""
+    ancestor: str = ""
     size: u64 = 0
     collection: str = ""
     known_parts: u64 = 0
@@ -28,7 +29,7 @@ struct Saved {
 const STASH_BYTES: u64 = 134217728
 
 fn Saved.cost(e: Saved) -> u64 {
-    e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.collection.len() +
+    e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
         e.issue.len() + e.fingerprint.len() + e.listing.len()
 }
 
@@ -83,7 +84,7 @@ fn Saved.item(entry: Saved, mut vault: Vault) -> Item needs { Keys } fails { Fau
     let refresh = if !source.folder.is_empty() { std.mem.replace(mut source.url, "") } else { "" }
     Item { source, refresh, saved_id: entry.id, collection: entry.collection.clone(),
         name: entry.name.clone(), host: entry.host.clone(), size: entry.size,
-        path: entry.group.clone(), known_parts: entry.known_parts }
+        path: entry.group.clone(), ancestor: entry.ancestor.clone(), known_parts: entry.known_parts }
 }
 
 fn volume_key(collection: str, path: str, name: str) -> str {
@@ -109,7 +110,65 @@ fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
     }
 }
 
+@derive(Copy, Eq)
+enum ToastTone { Saved, Partial, Failed, Info }
+
+struct ImportToast {
+    title: str = ""
+    detail: str = ""
+    tone: ToastTone = .Info
+    until: u64 = 0
+}
+
+// Count submitted sources separately from resolved files. One folder or
+// protected post can yield many files, duplicates and even multiple errors.
+@derive(Copy)
+struct ImportSummary {
+    links: u64
+    saved: u64 = 0
+    bytes: u64 = 0
+    unknown: bool = false
+    duplicates: u64 = 0
+    issues: u64 = 0
+}
+
+fn ImportSummary.record(mut result: ImportSummary, size: u64) {
+    result.saved += 1
+    if size == 0 || size > std.u64.MAX - result.bytes { result.unknown = true }
+    result.bytes += std.num.min(size, std.u64.MAX - result.bytes)
+}
+
+priv fn ImportSummary.toast(result: ImportSummary, downloads: bool, refreshed: bool, failures: [Miss]) -> ImportToast needs { std.sys.Clock } {
+    let links = if result.links == 1 { "1 link" } else { "${result.links} links" }
+    let files = files_text(result.saved)
+    let title = "Saved to Stash"
+    let tone = ToastTone.Saved
+    let detail = "$links · $files"
+    if result.saved > 0 {
+        let size = if result.bytes == 0 && result.unknown { "Size unknown" } else { size_label(result.bytes, result.unknown) }
+        detail.push(" · $size")
+    }
+    if result.issues > 0 {
+        let issues = if result.issues == 1 { "1 issue" } else { "${result.issues} issues" }
+        if result.saved + result.duplicates == 0 {
+            title = "Couldn’t save $links"
+            detail = if failures.len() == 1 { "${failures[0].reason} · 0 files" } else { "0 files · $issues in Stash" }
+            tone = .Failed
+        } else {
+            title = if result.saved > 0 { "Saved with $issues" } else { "Checked with $issues" }
+            tone = .Partial
+        }
+    } else if result.saved == 0 {
+        title = if downloads { "Already in Downloads" } else if refreshed { "Share updated" } else { "Already in Stash" }
+        detail = "$links · ${files_text(result.duplicates)} already listed"
+        tone = .Info
+    }
+    if result.duplicates > 0 && tone != .Info { detail.push(" · ${result.duplicates} listed") }
+    ImportToast { title, detail, tone, until: std.sys.Clock.now() + 4000000000 }
+}
+
 fn Session.feedback(mut s: Session, message: str, id: u64, stash: bool) needs { std.sys.Clock } {
+    s.toast = ImportToast {}
     s.banner = message.clone()
     s.banner_until = seconds() + 10
     s.locate = id
@@ -148,14 +207,16 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     if fresh.is_empty() {
         let e = s.q.stash[duplicate]
         if review { let _ = s.reviews.insert(e.batch) }
+        s.paste_batch = e.batch
         let existing = e.id
         s.feedback("Already checking these links", existing, true)
         return
     }
     s.q.edit_stash(db, Set.new(), move fresh)?
+    s.paste_batch = batch
     s.check_pending = true
     if review { let _ = s.reviews.insert(batch) }
-    s.feedback("Saved to Stash", batch, true)
+    s.feedback("", batch, true)
     s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
         s.inspection_blocked = true
         s.notice = message.clone()
@@ -210,7 +271,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if drop.is_empty() { return }
     if canceled {
         s.q.edit_stash(db, drop, move fresh)?
-        s.feedback("Inspection stopped · Retry in Stash", 0, true)
+        if s.paste_batch == s.scanning { s.feedback("Inspection stopped · Retry in Stash", 0, true) }
         return
     }
     if replacement != 0 && batch.items.is_empty() && !batch.failed.is_empty() {
@@ -226,16 +287,19 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             break
         }
         s.q.edit_stash(db, drop, move fresh)?
-        s.feedback("Link kept · $reason", replacement, true)
+        if s.paste_batch == s.scanning {
+            s.feedback("", replacement, true)
+            s.toast = ImportToast { title: "Couldn’t replace link", detail: "Original kept · $reason",
+                tone: .Failed, until: std.sys.Clock.now() + 4000000000 }
+        }
         return
     }
+    let summary = ImportSummary { links: drop.len() }
     for link in batch.resolved_posts {
         if blocked.lookup_str(digest(link)) is .Some(old) { let _ = drop.insert(old) }
     }
     batch.identify(s.scanning)
     let id = s.q.next()
-    let duplicates: u64 = 0
-    let added: u64 = 0
     let missing: u64 = 0
     let existing_job: u64 = 0
     let existing_bookmark: u64 = 0
@@ -254,7 +318,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if listed.lookup_str(tag) is .Some(already) {
             if existing_job == 0 { existing_job = already }
             item.listed = true
-            duplicates += 1
+            summary.duplicates += 1
             continue
         }
         let target = id
@@ -262,7 +326,8 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if known.lookup_str(tag) is .Some(i) {
             let previous = s.q.stash[i]
             if existing_bookmark == 0 { existing_bookmark = previous.id }
-            duplicates += 1
+            if previous.state == .Ready { summary.duplicates += 1 }
+            else { summary.record(item.size) }
             if previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
                 item = previous.item(mut vault)?
                 continue
@@ -279,12 +344,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         } else {
             if first_new == 0 { first_new = id }
             id += 1
-            added += 1
+            summary.record(item.size)
         }
         let source = item.source.clone()
         if !source.folder.is_empty() { source.url = item.refresh.clone() }
         fresh.push(Saved { id: target, state: .Ready, sealed: vault.seal(target, source)?, fingerprint: tag,
-            name: moro.save_name(item.name, 0), group: item.path.clone(), host: item.host.clone(),
+            name: moro.save_name(item.name, 0), group: item.path.clone(), ancestor: item.ancestor.clone(), host: item.host.clone(),
             size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original, listing })
         item.saved_id = target
     }
@@ -330,24 +395,22 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
         let target = blocked.lookup_str(tag) ?? id
         if first_new == 0 { first_new = target }
-        fresh.push(saved_link(mut vault, target, url, miss.reason)?)
+        let failed = saved_link(mut vault, target, url, miss.reason)?
+        failed.batch = s.scanning
+        fresh.push(move failed)
         if target == id { id += 1 }
     }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
     s.q.edit_stash(db, drop, move fresh)?
-    let issues = seen.len() + missing
+    // Older, restored or background inspections may update the list, but
+    // only the foreground paste may change focus and announce its outcome.
+    if s.paste_batch != s.scanning { return }
+    summary.issues = seen.len() + missing
     let target = if first_new != 0 { first_new } else { existing_bookmark }
-    let message = if issues > 0 {
-        let count = if issues == 1 { "1 needs attention" } else { "$issues need attention" }
-        if duplicates == 0 { "$added saved · $count" } else { "$added saved · $duplicates listed · $count" }
-    } else if added == 0 && duplicates > 0 {
-        if target == 0 { "Already in Downloads" }
-        else if !listings.is_empty() { "Share updated · $duplicates already listed" }
-        else { "Already in Stash" }
-    } else if duplicates > 0 { "$added saved · $duplicates already listed" }
-    else { "$added saved to Stash" }
-    if target == 0 && existing_job != 0 { s.feedback(message, existing_job, false) }
-    else { s.feedback(message, target, true) }
+    let downloads = target == 0 && existing_job != 0
+    if downloads { s.feedback("Already in Downloads", existing_job, false) }
+    else { s.feedback("", target, true) }
+    s.toast = summary.toast(downloads, !listings.is_empty(), batch.failed)
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
@@ -357,12 +420,19 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     s.changed = true
     if s.scanning == 0 { return }
     let review = s.reviews.remove(s.scanning)
+    if s.paste_batch == s.scanning && review && !batch.items.is_empty() { s.paste_batch = 0 }
     s.complete_scan(db, mut vault, mut batch, canceled) catch { Fault { message, .. } => {
         s.scanning = 0
         s.inspection_blocked = true
         s.notice = message.clone()
         return
     } }
+    if s.paste_batch == s.scanning {
+        // A review without any usable files has no sheet to open. Keep
+        // “Show in Stash” available when the user pasted from Downloads.
+        if review && !canceled && s.toast.tone == .Failed { s.banner = "Check failed links in Stash" }
+        s.paste_batch = 0
+    }
     s.scanning = 0
     if review && !canceled && !batch.items.is_empty() { s.result = .Some(move batch) }
 }
@@ -447,6 +517,7 @@ fn Session.stop_listing(mut s: Session, bus: Bus) {
         s.prompt = .None
         let _ = bus.answers.send(.None)
     }
+    if s.paste_batch == s.scanning { s.paste_batch = 0 }
     s.scanning = 0
     s.check_pending = true
     s.checking = "Stopping inspection…"

@@ -1,0 +1,74 @@
+namespace desk
+
+const RANGE_BYTES: u64 = 4194304
+const RANGE_COUNT: u64 = 4
+
+// curl advances every attached response on the same worker. Consume them
+// strictly in order so decryption, verification and the on-disk prefix
+// see the same byte stream as a single GET, even after an interruption.
+struct Storage {
+    url: str
+    next: u64
+    end: u64
+    current: u64 = 0
+    received: u64
+    span: u64
+    primed: bool = false
+}
+
+fn Storage.open(streams: [Wire], info: Ticket, offset: u64) -> Storage needs { Curl } fails { Fault } {
+    let remaining = info.size - offset
+    let split = streams.len() > 1
+    let span = if split { RANGE_BYTES } else { remaining }
+    streams[0].range(info.storage, offset, offset + span)?
+    Storage { url: info.storage.clone(), next: offset + span, end: info.size, received: offset, span }
+}
+
+fn Wire.range(w: Wire, url: str, offset: u64, end: u64) needs { Curl } fails { Fault } {
+    w.start(Request { url: "$url/$offset-${end - 1}" })?
+}
+
+fn Storage.enqueue(mut r: Storage, streams: [Wire], slot: u64) needs { Curl } fails { Fault } {
+    if r.next >= r.end { return }
+    let end = std.num.min(r.next + RANGE_BYTES, r.end)
+    streams[slot].range(r.url, r.next, end)?
+    r.next = end
+}
+
+fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
+    loop {
+        if stopped() { fail fault("Stopped") }
+        let result = streams[r.current].next(mut buf)
+        // Every poll drives all peers. A quota response on a later range
+        // takes precedence, even if the head is silent or disconnects.
+        for w in streams {
+            if w.status() == 509 { fail mega_error(w, 509) }
+        }
+        if result == 0 { continue }
+        let count = read_result(result)?
+        let status = streams[r.current].status()
+        if status != 200 && status != 206 { fail mega_error(streams[r.current], status) }
+        if count > r.span { fail invalid_reply() }
+        if count == 0 {
+            if r.span != 0 { fail temporary() }
+            if r.received == r.end { return 0 }
+            let slot = r.current
+            r.enqueue(streams, slot)?
+            r.current = (slot + 1) % streams.len()
+            r.span = std.num.min(RANGE_BYTES, r.end - r.received)
+            continue
+        }
+        // One probe first. Never fan out a denied or empty storage response.
+        if !r.primed {
+            for i in 1..streams.len() { r.enqueue(streams, i)? }
+            r.primed = true
+        }
+        r.span -= count
+        r.received += count
+        return count
+    }
+}
+
+fn close_streams(move streams: Vec<Wire>) needs { Curl } {
+    Vec.drain_with(move streams) { move wire => Wire.close(move wire) }
+}

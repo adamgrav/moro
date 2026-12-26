@@ -138,6 +138,33 @@ fn progress_cell(parent: u64, t: Theme, x: f64, st: Summary) needs { Mac } {
     align(parent, frame(x + 92.0, 11.0, 43.0, 18.0), "${(ratio * 100.0).to_u64()}%", 12.0, 0.0, t.dim, 1)
 }
 
+// Only include ancestors of this branch. Its first matching leaf may be
+// several folders deeper, especially while filtering.
+fn folder_title(branch: moro.Branch, ancestor: str, path: str) -> str {
+    let title = if ancestor.is_empty() { "" } else { "$ancestor/" }
+    if branch.depth > 0 {
+        let parts = std.text.split(path, "/")
+        for i in 0..branch.depth { title.push("${parts[i]}/") }
+    }
+    title.push(branch.name)
+    title
+}
+
+fn outline_title(parent: u64, r: Rect, name: str, folder: bool, size: f64, ink: u64, dim: u64) needs { Mac } {
+    let title = label(parent, r, name, size, if folder { 0.32 } else { 0.02 }, ink)
+    set(title, c"setLineBreakMode:", 5)
+    if !folder || !name.contains("/") { return }
+    let leaf = std.path.file_name(name) ?? return
+    let prefix = ns(name[..name.len() - leaf.len()])
+    // NSRange uses UTF-16 offsets. Let NSString count any non-ASCII text.
+    let length = get(prefix, c"length")
+    let text = auto(get(get(title, c"attributedStringValue"), c"mutableCopy"))
+    let attr = Mac.sel(c"addAttribute:value:range:")
+    let _ = Mac.four(text, attr, ns("NSColor"), colour(dim), 0, length)
+    let _ = Mac.four(text, attr, ns("NSFont"), font(size, 0.0), 0, length)
+    set(title, c"setAttributedStringValue:", text)
+}
+
 fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str) needs { Mac } {
     let tag = ROW + slot * 10
     let i = row.index
@@ -171,8 +198,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
         else { file_shape(name, t) }
     symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
-    let title = label(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, 13.0, if folder { 0.32 } else { 0.02 }, t.ink)
-    set(title, c"setLineBreakMode:", 5)
+    outline_title(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, folder, 13.0, t.ink, t.dim)
     let amount = size_label(st.size, st.unknown)
     if stash {
         let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0, if blocked { ink } else { t.dim })
@@ -202,8 +228,12 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     let info = if folder { "$name, ${files_text(st.files)}, $amount, $status" }
         else if stash { "$name, $status" } else { "$name, $status, $amount" }
     hit(parent, frame(x, 0.0, right - x, HEIGHT), tag, info)
-    let tip = if stash { "${s.q.stash[i].group}/$name · $status" }
-        else if folder { info.clone() } else {
+    let tip = if folder { info.clone() }
+        else if stash {
+            let entry = s.q.stash[i]
+            let path = listing_path(entry.ancestor, entry.group)
+            if path.is_empty() { "$name · $status" } else { "$path/$name · $status" }
+        } else {
             let j = s.q.jobs[i]
             "${j.host} · ${moro.size_text(j.bytes)} / $amount · ${j.issue}"
         }
@@ -249,7 +279,9 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let branch = list.tree.rows[index]
         let i = branch.index
         let selected = list.current(s.q, branch)
-        let name = if !branch.key.is_empty() { branch.name.clone() }
+        let name = if branch.section { branch.name.clone() }
+            else if branch.folder() && list.stash { folder_title(branch, s.q.stash[i].ancestor, s.q.stash[i].group) }
+            else if branch.folder() { folder_title(branch, "", s.q.jobs[i].group) }
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
         let status = if branch.section { "" } else if branch.folder() {
             if !list.stash { st.status(list.closed(branch.key)) }
@@ -284,7 +316,7 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
     let query = label_value(ui.search).trim()
     let dark = dark_mode(ui.id)
     let t = theme(dark)
-    let resize = r.w != ui.width || r.h != ui.height || dark != ui.dark
+    let resize = r.w != ui.width || r.h != ui.height || dark != ui.dark || ui.graph_open != ui.graph_laid_out
     if resize { ui.resize(t, r.w, r.h) }
     if query != ui.list.query {
         ui.list.query = query.clone()
@@ -294,7 +326,10 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
     }
     if s.changed || resize {
         ui.list.refresh(s.q)
-        if s.locate_now && s.locate_stash == ui.list.stash && query.is_empty() { ui.list.locate_id(s.q, s.locate) }
+        if s.locate_now && s.locate_stash == ui.list.stash && query.is_empty() {
+            if ui.list.stash && !s.toast.title.is_empty() { ui.list.reveal_import(s.q, s.locate) }
+            else { ui.list.locate_id(s.q, s.locate) }
+        }
         s.locate_now = false
         let list = ui.list
         let signature = "${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
@@ -305,6 +340,10 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
         }
         s.changed = false
     }
+    s.speeds.advance(std.sys.Clock.now())
+    if ui.list.counts[1] == 0 && s.speeds.samples.len() == 60 && s.speeds.average() == 0 { s.speeds = moro.SpeedHistory {} }
     ui.foot(s, t)
-    ui.list.rows(s, t, r.w, r.h - TOP - FOOT)
+    ui.speed_panel(s.speeds, t)
+    ui.show_toast(s.toast, t)
+    ui.list.rows(s, t, r.w, r.h - TOP - ui.foot_height())
 }

@@ -16,6 +16,9 @@ from urllib.parse import urlsplit, parse_qs
 from origin import _Handler, ThreadingHTTPServer
 
 
+RANGE_BYTES = 4 * 1024**2
+
+
 def b64(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -63,11 +66,17 @@ class File:
 
 
 @contextlib.contextmanager
-def serve(file, mode="", gate=None):
+def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
     offsets = []
     calls = []
+    overlap = threading.Event()
 
     class Handler(_Handler):
+        def handle(self):
+            # A failed range cancels peers, including idle keep-alive sockets.
+            with contextlib.suppress(ConnectionResetError, BrokenPipeError):
+                super().handle()
+
         def do_POST(self):
             path = urlsplit(self.path)
             assert path.path == "/cs"
@@ -86,7 +95,7 @@ def serve(file, mode="", gate=None):
             reply = {"s": len(file.data), "at": file.attr}
             if "g" in item:
                 assert item["ssl"] == 2
-                reply["g"] = base + "/blob"
+                reply["g"] = f"{base}/blob/{len(calls)}"
             if mode == "oversize":
                 reply["s"] = 2**60
             if mode == "quota":
@@ -99,13 +108,48 @@ def serve(file, mode="", gate=None):
 
         def do_GET(self):
             assert self.path.startswith("/blob/")
-            start, end = map(int, self.path.split("/")[-1].split("-"))
-            assert end == len(file.data) - 1
+            _, _, ticket, span = self.path.split("/")
+            start, end = map(int, span.split("-"))
+            assert 0 <= start <= end < len(file.data)
             offsets.append(start)
-            if mode == "time":
+            if ranges is not None:
+                ranges.setdefault(int(ticket), []).append((start, end))
+            if mode == "stalled-quota" and start == 0:
+                self._send(200, {}, file.content[:16384], length=end + 1)
+                # The quota reply on another connection must stop this one
+                # even while the first range has no more data available.
+                self.connection.settimeout(4)
+                with contextlib.suppress(ConnectionResetError):
+                    self.connection.recv(1)
+                self.close_connection = True
+                return
+            if mode == "time" or (mode in ("late-quota", "stalled-quota") and start > 0):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
-            data = file.content[start:]
+            data = memoryview(file.content)[start:end + 1]
             size = len(data)
+            if bytes_per_sec:
+                # A per-connection bottleneck with a separate clock per
+                # request. Pace against absolute deadlines to avoid drift.
+                self._send(200, {}, length=size)
+                began = time.monotonic()
+                for at in range(0, size, 65536):
+                    block = data[at:at + 65536]
+                    due = began + (at + len(block)) / bytes_per_sec
+                    time.sleep(max(0, due - time.monotonic()))
+                    self.wfile.write(block)
+                return
+            if mode == "ranges" and start > 0:
+                # Hold one response until another connection requests a
+                # later interval. A serial client cannot pass this gate.
+                if start == RANGE_BYTES:
+                    if not overlap.wait(4):
+                        return self._send(503, {})
+                else:
+                    overlap.set()
+            if mode == "late-cut" and ticket == "1" and start == RANGE_BYTES:
+                # A peer advertises a shorter body and closes cleanly.
+                # No later bytes may bridge this gap on disk or at retry.
+                return self._send(200, {}, data[:777777])
             if mode == "crash" and len(offsets) == 1:
                 self._send(200, {}, data[:777777], length=size)
                 self.wfile.flush()
@@ -113,15 +157,15 @@ def serve(file, mode="", gate=None):
                 self.close_connection = True
                 return
             if mode in ("cut", "bad-prefix") and len(offsets) == 1:
-                data = data[:777777]
+                data = bytes(data[:777777])
                 if mode == "bad-prefix":
                     data = data[:700000] + bytes([data[700000] ^ 1]) + data[700001:]
                 self.close_connection = True
             if mode == "flaky" and len(data) > 40009:
                 data = data[:40009]
                 self.close_connection = True
-            if mode == "corrupt":
-                data = data[:-1] + bytes([data[-1] ^ 1])
+            if mode == "corrupt" and end == len(file.data) - 1:
+                data = bytes(data[:-1]) + bytes([data[-1] ^ 1])
             self._send(200, {}, data, length=size)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
@@ -136,7 +180,8 @@ def serve(file, mode="", gate=None):
 
 
 def check(binary, file, mode="", expected=None):
-    with serve(file, mode) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
+    ranges = {}
+    with serve(file, mode, ranges=ranges) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "key").write_text("/file/xxxxxxxx#" + file.key)
         result = subprocess.run([binary, base, tmp, "flaky" if mode == "flaky" else "mega"], capture_output=True, timeout=15)
@@ -147,12 +192,41 @@ def check(binary, file, mode="", expected=None):
         else:
             assert result.returncode == 0, (len(file.data), mode, result)
             assert (folder / file.name).read_bytes() == file.data
-        if mode == "cut":
-            assert offsets == [0, 777776], offsets
+        if mode in ("cut", "late-cut"):
+            resume = 777776 + (RANGE_BYTES if mode == "late-cut" else 0)
+            assert len(calls) == 2 and ranges[2][0][0] == resume, ranges
+            assert_coverage(ranges[2], resume, len(file.data))
         if mode == "flaky":
             assert offsets == [0, 40000, 80000, 120000, 160000], offsets
         if mode in ("bad", "oversize"):
             assert not offsets
+        return ranges
+
+
+def assert_coverage(spans, start, size):
+    """Exclusive cursor with inclusive range ends, regardless of arrival order."""
+    for left, right in sorted(spans):
+        assert left == start and left <= right < size, spans
+        start = right + 1
+    assert start == size, spans
+
+
+def parallel(binary):
+    # Multiple windows plus an uneven tail. One storage ticket per attempt.
+    file = File(24 * 1024**2 + 37)
+    spans = check(binary, file, "ranges")
+    assert list(spans) == [1] and spans[1][0][0] == 0, spans
+    assert len(spans[1]) > 4 and max(b - a + 1 for a, b in spans[1]) <= RANGE_BYTES, spans
+    assert_coverage(spans[1], 0, len(file.data))
+    denied = check(binary, file, "time", b"Quota 56")
+    assert denied == {1: [(0, RANGE_BYTES - 1)]}, denied
+    delayed = check(binary, file, "late-quota", b"Quota 56")
+    assert list(delayed) == [1] and len(delayed[1]) > 1, delayed
+    check(binary, file, "stalled-quota", b"Quota 56")
+    check(binary, file, "corrupt", b"integrity")
+    check(binary, file, "cut")
+    check(binary, file, "late-cut")
+    print("MEGA concurrent ranges, resume, integrity and storage quota checks passed")
 
 
 SHARE = bytes(range(20, 36))
@@ -179,7 +253,7 @@ def tree(file, mode):
 def folders(binary, file):
     for suffix, expected in (("", ["Vault/_Shell", "Vault"]),
                              ("/file/yyyyyyyy", ["Vault"]),
-                             ("/folder/subtree1", ["_Shell"]),
+                             ("/folder/subtree1", ["Vault/_Shell"]),
                              ("clash", ["Vault/Blood orange 🍊-1.bin", "Vault"]),
                              ("/file/abcdefgh", []), ("cycle", [])):
         with serve(file, suffix) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
@@ -344,6 +418,7 @@ def quota_restart(binary):
 
 def verify(binary):
     quota_restart(binary)
+    parallel(binary)
     check(binary, File(50), "oversize", b"disk space")
     process_restart(binary)
     inspect(binary)

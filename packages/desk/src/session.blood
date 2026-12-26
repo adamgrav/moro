@@ -10,6 +10,7 @@ struct Meter {
 struct Session {
     q: Queue
     decoder: Decoder
+    speeds: moro.SpeedHistory = moro.SpeedHistory {}
     rates: Map<u64, Meter>
     pending: Vec<u64>
     passwords: Map<u64, str> = Map.new()
@@ -21,6 +22,8 @@ struct Session {
     check_pending: bool = true
     undo: Vec<Saved> = Vec.new()
     undo_until: u64 = 0
+    toast: ImportToast = ImportToast {}
+    paste_batch: u64 = 0
     banner: str = ""
     banner_until: u64 = 0
     locate: u64 = 0
@@ -44,14 +47,16 @@ fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
     Session { q, decoder, rates: Map.new(), pending, notice }
 }
 
-fn Session.rate(s: Session, id: u64) -> u64 {
-    if s.rates.lookup(id) is .Some(m) { return m.rate }
+fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
+    if s.rates.lookup(id) is .Some(m) && std.sys.Clock.now() - m.since < 2000000000 { return m.rate }
     0
 }
 
 fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let id = s.q.jobs[i].id
+    let previous = s.q.jobs[i].bytes
+    s.speeds.record(now, if s.rates.contains(id) && bytes >= previous { bytes - previous } else { 0 })
     let m = s.rates.lookup(id) ?? Meter { since: now, last: bytes }
     if now > m.since + 100000000 && bytes >= m.last {
         let span = (now - m.since) / 1000
@@ -226,6 +231,10 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             }
         }
         .Ready { id, receipt } => {
+            if s.q.find(id) is .Some(i) && s.rates.contains(id) {
+                let previous = s.q.jobs[i].bytes
+                if receipt.size > previous { s.speeds.record(std.sys.Clock.now(), receipt.size - previous) }
+            }
             let .Some(i) = s.acknowledge(bus, db, id)? else { return }
             s.q.jobs[i].pending = s.q.prefs.automatic
             s.q.jobs[i].publish(db, receipt) catch { Fault { message, .. } => {
@@ -267,6 +276,8 @@ fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { L
             .Err(_) => break
         }
     }
+    let now = std.sys.Clock.now()
+    if !s.toast.title.is_empty() && now >= s.toast.until { s.toast = ImportToast {} }
     if !s.undo.is_empty() && seconds() >= s.undo_until {
         s.undo.clear()
         s.changed = true

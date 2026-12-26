@@ -36,6 +36,10 @@ fn read_node(json: std.json.Cursor, root: [u8]) -> Node needs { Crypto } fails {
     fail bad_key()
 }
 
+fn listing_path(ancestor: str, path: str) -> str {
+    if ancestor.is_empty() { path.clone() } else { "$ancestor/$path" }
+}
+
 fn directory(file: Node, folders: Map<str, Node>, subtree: str) -> Option<str> fails { Fault } {
     let path: Vec<str> = Vec.new()
     let parent = file.parent.clone()
@@ -96,10 +100,13 @@ fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs
     }
     let out: Vec<Item> = Vec.new()
     let subtree = if share.subtree { share.child.clone() } else { "" }
+    let ancestor = if !subtree.is_empty() && dirs.get_view_str(subtree) is .Some(selected) {
+        directory(selected, dirs, "")? ?? ""
+    } else { "" }
     for file in files {
         if directory(file, dirs, subtree)? is .Some(path) {
             let source = Source { id: file.id.clone(), folder: share.handle.clone(), key: file.key.clone() }
-            out.push(Item { source, host: "mega.nz", name: file.name.clone(), size: file.size, path })
+            out.push(Item { source, host: "mega.nz", name: file.name.clone(), size: file.size, path, ancestor: ancestor.clone() })
         }
     }
     if out.is_empty() { fail fault("No files found in this MEGA selection") }

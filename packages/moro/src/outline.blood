@@ -75,13 +75,75 @@ pub fn Outline.flatten(mut tree: Outline, closed: Set<str>) {
 }
 
 pub fn Outline.toggle_all(tree: Outline, mut closed: Set<str>) {
+    let expand = for row in tree.rows {
+        if row.folder() && closed.contains(row.key) { break true }
+    } else { false }
     for row in tree.rows {
-        if row.folder() && closed.contains(row.key) { closed.clear(); return }
+        if !row.folder() { continue }
+        if expand { let _ = closed.remove(row.key) }
+        else { let _ = closed.insert_str_view(row.key) }
     }
-    for row in tree.rows { if row.folder() { let _ = closed.insert_str_view(row.key) } }
 }
 
 pub fn Outline.toggle(tree: Outline, mut closed: Set<str>, i: u64) {
     let row = tree.rows[i]
     if row.folder() && !closed.remove(row.key) { let _ = closed.insert_str_view(row.key) }
+}
+
+// Compare case-folded titles. Numeric runs can be longer than a u64, so
+// compare by significant length and then by digits, without parsing.
+fn number_span(s: str, i: u64) -> (u64, u64) {
+    let first = i
+    while first < s.len() && s.byte(first) == 48 { first += 1 }
+    let end = first
+    while end < s.len() && std.text.is_ascii_digit(s.byte(end)) { end += 1 }
+    (first, end)
+}
+
+pub fn natural_order(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if std.text.is_ascii_digit(x) && std.text.is_ascii_digit(y) {
+            let (left, next_i) = number_span(a, i)
+            let (right, next_j) = number_span(b, j)
+            if next_i - left < next_j - right { return .Less }
+            if next_i - left > next_j - right { return .Greater }
+            match std.text.cmp(a[left..next_i], b[right..next_j]) {
+                .Equal => ()
+                other => return other
+            }
+            if left - i < right - j { return .Less }
+            if left - i > right - j { return .Greater }
+            i = next_i
+            j = next_j
+        } else {
+            if x < y { return .Less }
+            if x > y { return .Greater }
+            i += 1
+            j += 1
+        }
+    }
+    if i < a.len() { .Greater } else if j < b.len() { .Less } else { .Equal }
+}
+
+struct Sibling { index: u64, title: str }
+
+// Only reorder children in the presentation tree. Destination sections,
+// import order, queue admission and the selection's member IDs stay intact.
+pub fn Outline.order_folders(mut tree: Outline, title: u64 -> str) {
+    let siblings: Vec<Sibling> = Vec.new()
+    for i in 0..tree.rows.len() {
+        if !tree.rows[i].folder() || tree.rows[i].children.len() < 2 { continue }
+        siblings.clear()
+        for index in tree.rows[i].children {
+            let child = tree.rows[index]
+            let name = if child.folder() { std.text.lower(child.name) } else { std.text.lower(title(child.index)) }
+            siblings.push(Sibling { index, title: name })
+        }
+        siblings.sort_by({ a, b => natural_order(a.title, b.title) })
+        for j in 0..siblings.len() { tree.rows[i].children[j] = siblings[j].index }
+    }
 }

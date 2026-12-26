@@ -4,7 +4,7 @@ fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) ->
     Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "/Example/Downloads" }
 }
 
-fn samples() -> Session {
+fn samples() -> Session needs { std.sys.Clock } {
     let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
     q.jobs.push(sample(1, "Studio masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
     q.jobs.push(sample(2, "Sicily, spring 2026.mov", .Busy, 975000000, 263000000, "media.example.org"))
@@ -24,15 +24,15 @@ fn samples() -> Session {
             else { "Field notes/Featurettes/Promos" }
         let name = match i { 0 => "Field notes.mkv", 1 => "Interviews.mkv", 2 => "The making of Field notes.mkv",
             3 => "Gallery.mkv", 4 => "TV spot 01.mkv", _ => "TV spot 02.mkv" }
-        q.stash.push(Saved { id: 100 + i, state: .Ready, name, group: path, collection: "field", size: if i == 0 { 3500000000 } else { i * 39105000 },
+        q.stash.push(Saved { id: 100 + i, state: .Ready, name, group: path, ancestor: "Collection 2026", collection: "field", size: if i == 0 { 3500000000 } else { i * 39105000 },
             host: "mega.nz", fingerprint: "", sealed: "" })
     }
     q.stash.push(Saved { id: 106, state: .Blocked, name: "MEGA folder", host: "mega.nz", issue: "MEGA link no longer available", fingerprint: "", sealed: "" })
     q.stash.push(Saved { id: 107, state: .Blocked, name: "Protected post", host: "lnk.snahp.eu", issue: "Skipped Snahp link", fingerprint: "", sealed: "" })
     q.stash.push(Saved { id: 108, state: .Blocked, name: "Recording session", host: "web.example", issue: "Connection interrupted", fingerprint: "", sealed: "" })
     let s = Session.new(move q, Decoder { bin: "", profile: "" })
-    s.rates.insert(1, Meter { since: 0, last: 0, rate: 14320000 })
-    s.rates.insert(2, Meter { since: 0, last: 0, rate: 7300000 })
+    s.rates.insert(1, Meter { since: std.sys.Clock.now(), last: 0, rate: 14320000 })
+    s.rates.insert(2, Meter { since: std.sys.Clock.now(), last: 0, rate: 7300000 })
     s
 }
 
@@ -47,6 +47,13 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     act(app, c"finishLaunching")
     let s = samples()
     let ui = Window.open(s.q.prefs)
+    s.speeds.edge = std.sys.Clock.now()
+    for i in 0..60 {
+        let v = 12800000 + (i * 1614321 % 3171000) + (i / 9 * 1798100 % 7532000)
+        s.speeds.samples.push(v)
+    }
+    s.speeds.samples[59] = 21620000
+
     for mode in 1..=4 {
         let scene = Mac.pool()
         defer Mac.pop(scene)
@@ -54,21 +61,32 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
             let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), 890.0, 568.0)
             s.q.jobs[0].name = "A stratospherically long filename to confirm how the window truncates a title.part34.rar"
         }
-        if mode == 4 { s.q.stash.clear(); s.q.jobs.clear(); s.rates.clear(); s.changed = true }
+        if mode == 4 { s.q.stash.clear(); s.q.jobs.clear(); s.rates.clear(); s.speeds = moro.SpeedHistory {}; s.changed = true }
         appearance(ui.id, if mode == 2 { 2 } else { 1 })
         ui.show(mut s)
         act(ui.root, c"display")
         let name = match mode { 1 => "light", 2 => "dark", 3 => "small", _ => "empty" }
         if !capture(ui.root, "$out/$name.png") { return 1 }
         if mode <= 2 {
+            ui.graph_open = true
+            ui.show(mut s)
+            if !capture(ui.root, "$out/speed-$name.png") { return 1 }
+            ui.graph_open = false
             ui.page(true)
             s.changed = true
+            s.toast = ImportToast { title: "Saved to Stash", detail: "1 link · 6 files · 4.1 GB", tone: .Saved, until: std.sys.Clock.now() + 4000000000 }
+            s.locate_now = true
+            s.locate = 100
             ui.show(mut s)
+            if !capture(ui.root, "$out/import-$name.png") { return 1 }
+            s.toast = ImportToast {}
+            ui.list.collapse(ui.list.tree.visible[0])
             ui.list.pick(s.q, [4, 5], false)
             s.changed = true
             ui.show(mut s)
             act(ui.root, c"display")
             if !capture(ui.root, "$out/stash-$name.png") { return 1 }
+            ui.list.collapse(ui.list.tree.visible[0])
             ui.list.checked.clear()
             ui.page(false)
             s.changed = true
@@ -93,11 +111,13 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     }
     let review = review_sheet(t, batch, s.q.prefs.destination)
     review.choose(batch, SELECT_NONE, t)
-    review.choose(batch, CHOOSE + 3, t)
-    review.choose(batch, CHOOSE + 2, t)
+    assert review.tree.rows[review.tree.visible[1]].name == "Grades"
+    assert review.tree.rows[review.tree.visible[7]].name == "RAW"
+    review.choose(batch, CHOOSE + 9, t)
+    review.choose(batch, CHOOSE + 8, t)
     if !capture(review.pane, "$out/review.png") { return 1 }
     assert review.chosen(batch).len() == 2
-    review.choose(batch, EXPAND_REVIEW + 1, t)
+    review.choose(batch, EXPAND_REVIEW + 7, t)
     assert review.tree.visible.len() == 8
     set(review.input, c"setStringValue:", ns("Grades"))
     review.render(batch, t)
