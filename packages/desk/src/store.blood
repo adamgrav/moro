@@ -23,6 +23,7 @@ struct Job {
     host: str
     group: str = ""
     collection: str = ""
+    known_parts: u64 = 0
     folder: str
     fingerprint: str
     sealed: str

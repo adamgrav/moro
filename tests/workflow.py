@@ -40,7 +40,7 @@ def archives(corpus):
     return parts, EXPECTED
 
 
-def verify(binary, extractor, corpus):
+def verify(binary, extractor, corpus, mode=""):
     parts, expected = archives(corpus)
     directory_key = bytes(range(36, 52))
     nodes = [{"h": "root0000", "p": "", "t": 1, "a": attr("Set", directory_key),
@@ -111,10 +111,10 @@ def verify(binary, extractor, corpus):
                 collision = parent / "Film"
                 collision.mkdir()
                 (collision / "keep").write_text("belongs to someone else")
-                result = subprocess.run([binary, str(root), base, extractor],
+                result = subprocess.run([binary, str(root), base, extractor, mode],
                                         capture_output=True, timeout=25)
                 assert result.returncode == 0, (result.returncode, result.stderr[-900:], steps, downloads)
-                assert steps == {"page": 1, "image": 1, "answers": 1, "folder": 1}, steps
+                assert steps == dict.fromkeys(("page", "image", "answers", "folder"), 2 if mode else 1), steps
                 assert downloads == {h: 2 if h == "node0001" else 1 for h in list(payloads)[1:]}
                 assert not (parent / "Omit.bin").exists()
                 for name, data in parts.items():
@@ -131,8 +131,10 @@ def verify(binary, extractor, corpus):
             server.shutdown()
             thread.join()
     print("AppKit protected post → folder selection → quota retry → verified",
-          "encrypted multipart RAR5" if corpus else "ZIP", "extraction passed")
+          "encrypted multipart RAR5" if corpus else "ZIP", "extraction passed", mode)
 
 
 if __name__ == "__main__":
-    verify(sys.argv[1], sys.argv[2], Path(sys.argv[3]) if len(sys.argv) > 3 else None)
+    inputs = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+    for case in (("", "split", "conflict") if inputs else ("",)):
+        verify(sys.argv[1], sys.argv[2], inputs, case)

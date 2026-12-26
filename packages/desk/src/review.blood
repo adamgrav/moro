@@ -173,8 +173,16 @@ fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac }
 
 fn Sheet.chosen(p: Sheet, batch: Batch) -> Vec<Item> {
     let out: Vec<Item> = Vec.new()
+    let counts = Vec.filled<u64>(p.keep.len() + 1, 0)
+    for group in p.families { counts[group] += 1 }
     for i in 0..batch.items.len() {
-        if p.keep[i] { out.push(batch.items[i].clone()) }
+        if !p.keep[i] { continue }
+        let item = batch.items[i].clone()
+        // Only a shared folder has a stable identity across separate pastes.
+        if p.families[i] != 0 && !item.source.folder.is_empty() {
+            item.known_parts = counts[p.families[i]]
+        }
+        out.push(move item)
     }
     out
 }

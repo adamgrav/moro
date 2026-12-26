@@ -104,8 +104,9 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
         match job.phase {
             .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
-                if !job.issue.is_empty() { let _ = s.unpack(bus, db, i, "")? }
-                else { reveal(job.target) }
+                if !job.issue.is_empty() {
+                    if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
+                } else { reveal(job.target) }
             }
             .Failed | .Paused | .Waiting => s.control(bus, db, [i], .Resume)?
         }
@@ -169,7 +170,10 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             let drop = string(Mac.lookup(desktop(), Mac.sel(c"moroDropText")))
             Mac.associate(desktop(), Mac.sel(c"moroDropText"), 0, 1)
             drop
-        } else if action == PASTE { paste_text(get(Mac.cls(c"NSPasteboard"), c"generalPasteboard")) }
+        } else if action == PASTE {
+            let board = if ui.pasteboard == 0 { get(Mac.cls(c"NSPasteboard"), c"generalPasteboard") } else { ui.pasteboard }
+            paste_text(board)
+        }
         else { "" }
         if text.is_empty() { ui.present(paste_sheet(theme(ui.dark))) } else { s.inspect(bus, text) }
     } else if action == SETTINGS {

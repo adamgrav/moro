@@ -37,7 +37,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         // of direct links with identical names must not share archive parts.
         let collection = if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
-        fresh.push(Job { id, sealed, collection, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
+        fresh.push(Job { id, sealed, collection, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
             size: item.size, group: item.path.clone(), folder: destination.clone() })
         id += 1
     }

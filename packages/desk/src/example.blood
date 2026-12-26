@@ -146,6 +146,29 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     }
     frames.sort()
     std.sys.Stdio.eprintln("10k by name with search, progress updates median ${frames[50]}µs, p95 ${frames[94]}µs")
+    frames.clear()
+    // Structural updates also pass through the search and name sort paths.
+    // Time only the UI work, after the queue receives a completion.
+    for i in 0..60 {
+        let local = Mac.pool()
+        s.q.jobs[9999 - i].phase = .Done
+        s.q.jobs[9999 - i].bytes = 120000000
+        s.q.jobs[9999 - i].finished = i + 1
+        s.changed = true
+        let started = std.sys.Clock.now()
+        ui.show(mut s)
+        act(ui.root, c"displayIfNeeded")
+        frames.push((std.sys.Clock.now() - started) / 1000)
+        Mac.pop(local)
+    }
+    frames.sort()
+    assert ui.list.indices.len() == 10000 && ui.list.counts[4] == 60
+    assert label_value(ui.badges[4].title) == "60"
+    s.q.jobs[45].name = "Library 0000 camera.dng"
+    s.changed = true
+    ui.show(mut s)
+    assert ui.list.indices[0] == 45
+    std.sys.Stdio.eprintln("10k by name with search, completions median ${frames[30]}µs, p95 ${frames[56]}µs, max ${frames[59]}µs")
     set(ui.search, c"setStringValue:", ns("Library 120."))
     ui.show(mut s)
     assert ui.list.indices.len() == 1

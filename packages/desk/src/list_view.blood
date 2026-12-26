@@ -21,7 +21,11 @@ const ROW: u64 = 1000
 
 struct Cell { view: u64, signature: str = "", index: u64 = 0 }
 
+struct Title { name: str, folded: str }
+
 struct List {
+    titles: Vec<Title> = Vec.new()
+    alphabetic: Vec<u64> = Vec.new()
     scroll: u64
     doc: u64
     cells: Vec<Cell>
@@ -73,7 +77,34 @@ fn category(job: Job) -> u64 {
 
 fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.issue.is_empty() && job.issue != WAIT_PARTS) }
 
+// Completion changes status and counts, rarely the filename. Cache only
+// the case-folded titles and index permutation, never queue or file data.
+fn List.names(mut list: List, q: Queue) {
+    if list.sort != 1 && list.query.is_empty() {
+        list.titles.clear()
+        list.alphabetic.clear()
+        return
+    }
+    if list.titles.len() != q.jobs.len() {
+        list.titles.clear()
+        list.alphabetic.clear()
+    }
+    for i in 0..q.jobs.len() {
+        let name = q.jobs[i].name
+        if i < list.titles.len() && list.titles[i].name == name { continue }
+        let title = Title { name: name.clone(), folded: std.text.lower(name) }
+        if i >= list.titles.len() { list.titles.push(move title) }
+        else { list.titles[i] = move title; list.alphabetic.clear() }
+    }
+    if list.sort == 1 && list.alphabetic.is_empty() {
+        for i in 0..q.jobs.len() { list.alphabetic.push(i) }
+        let titles = list.titles
+        list.alphabetic.sort_by_key({ i => titles[i].folded.clone() })
+    }
+}
+
 fn List.refresh(mut list: List, q: Queue) {
+    list.names(q)
     list.indices.clear()
     list.counts = Vec.filled<u64>(8, 0)
     let query = std.text.lower(list.query.trim())
@@ -82,7 +113,8 @@ fn List.refresh(mut list: List, q: Queue) {
     let done: Vec<u64> = Vec.new()
     list.mega_waiting = false
     let found = false
-    for i in 0..q.jobs.len() {
+    for at in 0..q.jobs.len() {
+        let i = if list.sort == 1 { list.alphabetic[at] } else { at }
         let j = q.jobs[i]
         let group = category(j)
         let provider: u64 = if j.host == "mega.nz" { 6 } else { 7 }
@@ -94,10 +126,10 @@ fn List.refresh(mut list: List, q: Queue) {
         if needs_help && group != 5 { list.counts[5] += 1 }
         let page = list.page
         if page != 0 && page != provider && page != group && !(page == 5 && needs_help) { continue }
-        if !query.is_empty() && !std.text.lower(j.name).contains(query) && !j.host.contains(query) &&
+        if !query.is_empty() && !list.titles[i].folded.contains(query) && !j.host.contains(query) &&
             !std.text.lower(j.group).contains(query) { continue }
         if list.selected == j.id { found = true }
-        if group == 1 { list.indices.push(i) }
+        if list.sort == 1 || group == 1 { list.indices.push(i) }
         else if group == 2 && j.priority > 0 { promoted.push(i) }
         else if group == 4 { done.push(i) }
         else { rest.push(i) }
@@ -108,7 +140,6 @@ fn List.refresh(mut list: List, q: Queue) {
     done.reverse()
     if list.sort == 0 { done.sort_by_key({ i => std.u64.MAX - q.jobs[i].finished }) }
     for i in done { list.indices.push(i) }
-    if list.sort == 1 { list.indices.sort_by_key({ i => std.text.lower(q.jobs[i].name) }) }
     if list.sort == 2 { list.indices.sort_by_key({ i => std.u64.MAX - q.jobs[i].size }) }
     if list.sort == 3 { list.indices.sort_by_key({ i => category(q.jobs[i]) }) }
 }

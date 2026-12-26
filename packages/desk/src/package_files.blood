@@ -13,11 +13,14 @@ fn family(job: Job, other: Job) -> bool {
 fn Queue.archive(q: Queue, i: u64) -> Archive fails { Fault } {
     let entry = q.jobs[i]
     let parts: Vec<Part> = Vec.new()
+    let needed: u64 = 0
     for job in q.jobs {
         if !family(entry, job) { continue }
         if job.phase != .Done { fail fault(WAIT_PARTS) }
+        needed = std.num.max(needed, job.known_parts)
         parts.push(Part { id: job.id, original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
     }
+    if parts.len() < needed { fail fault(WAIT_PARTS) }
     let dir = std.path.parent(entry.target) ?? fail fault("Missing archive location")
     let archive = Archive { dir, parts }
     let _ = part_order(archive)?
@@ -67,10 +70,15 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) ->
     } }
     let members: Set<u64> = Set.new()
     let secret = ""
+    let conflict = false
     for part in archive.parts {
         let _ = members.insert(part.id)
-        if s.passwords.remove(part.id) is .Some(saved) { secret = saved.clone() }
+        if s.passwords.remove(part.id) is .Some(saved) {
+            if !secret.is_empty() && saved != secret { conflict = true }
+            secret = saved.clone()
+        }
     }
+    if conflict { secret = "" }
     if !password.is_empty() { secret = password.clone() }
     s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id

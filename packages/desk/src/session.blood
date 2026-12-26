@@ -33,7 +33,7 @@ fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
 }
 
 fn Session.inspect(mut s: Session, bus: Bus, text: str) {
-    if !s.checking.is_empty() { return }
+    if !s.checking.is_empty() || s.result.is_some() { return }
     if text.len() > 4194304 { s.notice = "Paste up to 4 MB of text at once"; return }
     s.checking = "Checking links…"
     s.changed = true

@@ -18,6 +18,7 @@ struct Item {
     host: str
     path: str = ""
     size: u64 = 0
+    known_parts: u64 = 0
 }
 
 struct Ticket {

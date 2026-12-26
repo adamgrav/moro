@@ -1,11 +1,17 @@
 namespace desk
 
+@derive(Copy)
+struct Badge { title: u64, button: u64, count: u64 = std.u64.MAX }
+
 struct Window {
+    badges: Vec<Badge> = Vec.new()
+    nav_page: u64 = std.u64.MAX
     id: u64
     root: u64
     sidebar: u64
     top: u64
     search: u64
+    pasteboard: u64 = 0
     footer: u64
     empty: u64
     list: List
@@ -74,7 +80,7 @@ fn Window.resize(mut ui: Window, t: Theme, w: f64, h: f64) needs { Mac } {
     for item in mut ui.list.cells { item.signature = "" }
 }
 
-fn Window.nav(ui: Window, t: Theme, i: u64, y: f64) needs { Mac } {
+fn Window.nav(mut ui: Window, t: Theme, i: u64, y: f64) needs { Mac } {
     let pane = ui.sidebar
     let chosen = ui.list.page == i
     let ink = if chosen { t.accent } else { t.ink }
@@ -83,14 +89,26 @@ fn Window.nav(ui: Window, t: Theme, i: u64, y: f64) needs { Mac } {
     if chosen { let _ = box(pane, r, t.active, 9.0) }
     symbol(pane, frame(22.0, y + 3.0, 21.0, 28.0), filter_symbol(i), 15.0, 0.15, glyph_tint)
     caption(pane, frame(50.0, y + 8.0, 115.0, 19.0), filter_name(i), 13.0, if chosen { 0.27 } else { 0.0 }, ink)
-    let n = ui.list.counts[i]
-    if n > 0 {
-        align(pane, frame(SIDE - 62.0, y + 9.0, 38.0, 18.0), "$n", 12.0, 0.27, if chosen { ink } else { t.soft }, 1)
-    }
-    hit(pane, r, FILTER + i, "${filter_name(i)}, $n")
+    let title = label(pane, frame(SIDE - 62.0, y + 9.0, 41.0, 18.0), "", 12.0, 0.27, if chosen { ink } else { t.soft })
+    set(title, c"setAlignment:", 2)
+    let btn = button(pane, r, FILTER + i, filter_name(i))
+    set(btn, c"setTransparent:", 1)
+    ui.badges.push(Badge { title, button: btn })
 }
 
-fn Window.navigation(ui: Window, t: Theme) needs { Mac, Graphics } {
+fn Window.counts(mut ui: Window) needs { Mac } {
+    for i in 0..ui.badges.len() {
+        let n = ui.list.counts[i]
+        if ui.badges[i].count == n { continue }
+        ui.badges[i].count = n
+        set(ui.badges[i].title, c"setStringValue:", ns(if n == 0 { "" } else { "$n" }))
+        set(ui.badges[i].button, c"setAccessibilityLabel:", ns("${filter_name(i)}, $n"))
+    }
+}
+
+fn Window.navigation(mut ui: Window, t: Theme) needs { Mac, Graphics } {
+    ui.nav_page = ui.list.page
+    ui.badges.clear()
     let pane = ui.sidebar
     erase(pane)
     let _ = box(pane, frame(SIDE - 1.0, 0.0, 1.0, ui.height), t.rule, 0.0)

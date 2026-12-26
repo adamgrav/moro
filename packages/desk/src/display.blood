@@ -29,7 +29,8 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let j = s.q.jobs[i]
         let selected = j.id == list.selected
         let status = state_text(s, j, now)
-        let token = "$pos/${j.id}/${j.bytes}/${j.size}/$selected/${s.rate(j.id)}/$status/${j.name}/${j.issue}"
+        let (action, _) = row_button(j, s.extracting(j))
+        let token = "$action/$pos/${j.id}/${j.bytes}/${j.size}/$selected/${s.rate(j.id)}/$status/${j.name}/${j.issue}"
         list.cells[slot].index = i
         if list.cells[slot].signature == token { continue }
         list.cells[slot].signature = move token
@@ -54,11 +55,14 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
     }
     if s.changed || resize {
         ui.list.refresh(s.q)
-        let signature = "${ui.list.page}:${ui.list.sort}:${ui.list.indices.len()}:$query"
-        for n in ui.list.counts { signature.push("/$n") }
+        if resize || ui.nav_page != ui.list.page { ui.navigation(t) }
+        ui.counts()
+        let active = ui.list.counts[1] + ui.list.counts[2] > 0
+        let paused = ui.list.counts[3] > 0
+        let fresh = ui.list.counts[0] == 0
+        let signature = "${ui.list.page}:${ui.list.sort}:${ui.list.indices.len()}:$active:$paused:$fresh:${query.is_empty()}"
         if ui.header_key != signature {
             ui.header_key = move signature
-            ui.navigation(t)
             ui.header(t)
             ui.blank(t)
         }
