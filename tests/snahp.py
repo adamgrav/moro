@@ -23,6 +23,11 @@ def verify(binary):
                                   b'<img src="/done/CaptchaSecurityImages.php?q=1&amp;b=3"></div>')
             if self.path == "/jump":
                 return self._send(302, {"Location": "https://example.com/refuse"})
+            if self.path == "/spaced":
+                return self._send(200, {}, b'<div id=content>'
+                                  b'<a href="  https://example.net/a?x=3&amp;y=4   ">One</a>'
+                                  b'<a href="&#9;//example.org/b&#10;">Two</a>'
+                                  b'<a href="  notes.txt   ">Skip</a></div>')
             if self.path == "/image":
                 return self._send(200, {}, b'<img src="//example.com/x"><input name=security_code>')
             if self.path == "/start":
@@ -77,9 +82,14 @@ def verify(binary):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                for path in ("/start", "/jump", "/image", "/both"):
+                for path in ("/start", "/jump", "/image", "/both", "/spaced"):
                     url = f"http://127.0.0.1:{server.server_port}" + path
                     result = subprocess.run([binary, url, tmp, "snahp"], capture_output=True, timeout=5)
+                    if path == "/spaced":
+                        assert result.returncode == 0, result
+                        assert result.stdout.splitlines() == [
+                            b"https://example.net/a?x=3&y=4", b"https://example.org/b"], result
+                        continue
                     if path == "/both":
                         assert result.returncode == 0 and result.stdout == b"https://example.net/archive.zip", result
                         assert visits.count("/done/CaptchaSecurityImages.php?q=1&b=3") == 3

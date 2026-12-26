@@ -75,7 +75,7 @@ fn read_page(bytes: [u8]) -> Page needs { HTML } fails { Fault } {
                     page.image = move src
                 }
             } else if tag == "a" {
-                let href = attribute(r, c"href")
+                let href = attribute(r, c"href").trim()
                 if href.starts_with("//") { page.text.push("\nhttps:$href") }
                 else if moro.address(href).is_some() { page.text.push("\n$href") }
             }
