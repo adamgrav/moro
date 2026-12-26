@@ -1,13 +1,20 @@
 namespace moro
 
+@derive(Copy, Eq)
+pub enum Series { Single, Rar, Part, Split }
+
 @derive(Eq)
-pub struct Volume { pub stem: str, pub group: str, pub number: u64 }
+pub struct Volume { pub stem: str, pub group: str, pub number: u64, pub series: Series = .Single }
+
+fn all_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    true
+}
 
 fn decimal(s: str) -> Option<u64> {
-    if s.is_empty() { return .None }
-    for i in 0..s.len() {
-        if !std.text.is_ascii_digit(s.byte(i)) { return .None }
-    }
+    if s.is_empty() || !all_digits(s) { return .None }
     let n = std.num.parse_u64(s) catch {
         std.Malformed { .. } => return .None,
         std.Overflow {} => return .None,
@@ -21,11 +28,11 @@ fn positive(s: str) -> Option<u64> {
     .Some(n)
 }
 
-fn make(name: str, end: u64, ext: str, number: u64) -> Option<Volume> {
+fn make(name: str, end: u64, ext: str, number: u64, series: Series) -> Option<Volume> {
     if end == 0 { return .None }
     let stem = name[..end].clone()
     let group = "${stem}${ext}"
-    .Some(Volume { stem: stem, group: group, number: number })
+    .Some(Volume { stem: stem, group: group, number: number, series: series })
 }
 
 pub fn volume(name: str) -> Option<Volume> {
@@ -34,22 +41,24 @@ pub fn volume(name: str) -> Option<Volume> {
     if n > 4 && lower.ends_with(".rar") {
         let base = n - 4
         let part = std.text.rfind(lower[..base], ".part") catch {
-            std.NotFound {} => return make(name, base, ".rar", 1),
+            std.NotFound {} => return make(name, base, ".rar", 1, .Rar),
         }
-        let .Some(num) = positive(lower[part + 5..base]) else { return .None }
-        return make(name, part, ".rar", num)
+        let tail = lower[part + 5..base]
+        if !all_digits(tail) { return make(name, base, ".rar", 1, .Rar) }
+        let .Some(num) = positive(tail) else { return .None }
+        return make(name, part, ".rar", num, .Part)
     }
     if n > 4 && lower.ends_with(".zip") {
-        return make(name, n - 4, ".zip", 1)
+        return make(name, n - 4, ".zip", 1, .Single)
     }
     if n > 3 && lower.ends_with(".7z") {
-        return make(name, n - 3, ".7z", 1)
+        return make(name, n - 3, ".7z", 1, .Single)
     }
     if n > 4 && lower.byte(n - 4) == '.' && lower.byte(n - 3) == 'r' &&
         std.text.is_ascii_digit(lower.byte(n - 2)) &&
         std.text.is_ascii_digit(lower.byte(n - 1)) {
         let .Some(v) = decimal(lower[n - 2..]) else { return .None }
-        return make(name, n - 4, ".rar", v + 2)
+        return make(name, n - 4, ".rar", v + 2, .Rar)
     }
     if n > 4 {
         let dot = std.text.rfind(lower, ".") catch {
@@ -57,11 +66,11 @@ pub fn volume(name: str) -> Option<Volume> {
         }
         if dot >= 4 && lower[..dot].ends_with(".zip") {
             let .Some(num) = positive(lower[dot + 1..]) else { return .None }
-            return make(name, dot - 4, ".zip", num)
+            return make(name, dot - 4, ".zip", num, .Split)
         }
         if dot >= 3 && lower[..dot].ends_with(".7z") {
             let .Some(num) = positive(lower[dot + 1..]) else { return .None }
-            return make(name, dot - 3, ".7z", num)
+            return make(name, dot - 3, ".7z", num, .Split)
         }
     }
     .None

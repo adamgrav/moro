@@ -9,14 +9,30 @@ test "plain archives" {
     assert(rar.stem == "Foo")
     assert(rar.group == "Foo.rar")
     assert(rar.number == 1)
+    assert(rar.series == .Rar)
     let zip = found("My.Movie.ZIP")
     assert(zip.stem == "My.Movie")
     assert(zip.group == "My.Movie.zip")
     assert(zip.number == 1)
+    assert(zip.series == .Single)
     let seven = found("Anime.7z")
     assert(seven.stem == "Anime")
     assert(seven.group == "Anime.7z")
     assert(seven.number == 1)
+    assert(seven.series == .Single)
+}
+
+test "plain rar names containing part text" {
+    let party = found("Film.party.rar")
+    assert(party.stem == "Film.party")
+    assert(party.group == "Film.party.rar")
+    assert(party.number == 1)
+    assert(party.series == .Rar)
+    let release = found("Movie.part-A.release.rar")
+    assert(release.stem == "Movie.part-A.release")
+    assert(release.group == "Movie.part-A.release.rar")
+    assert(release.number == 1)
+    assert(release.series == .Rar)
 }
 
 test "numbered rar volumes" {
@@ -24,11 +40,14 @@ test "numbered rar volumes" {
     assert(part.stem == "Foo")
     assert(part.group == "Foo.rar")
     assert(part.number == 3)
+    assert(part.series == .Part)
     let old = found("Foo.R00")
     assert(old.stem == "Foo")
     assert(old.group == "Foo.rar")
     assert(old.number == 2)
+    assert(old.series == .Rar)
     assert(found("Foo.r99").number == 101)
+    assert(found("Foo.r99").series == .Rar)
 }
 
 test "split zip and 7z volumes" {
@@ -36,10 +55,21 @@ test "split zip and 7z volumes" {
     assert(seven.stem == "Show")
     assert(seven.group == "Show.7z")
     assert(seven.number == 1)
+    assert(seven.series == .Split)
     let zip = found("Pack.ZIP.002")
     assert(zip.stem == "Pack")
     assert(zip.group == "Pack.zip")
     assert(zip.number == 2)
+    assert(zip.series == .Split)
+}
+
+test "series defaults and copies" {
+    let plain = moro.Volume { stem: "x", group: "x.zip", number: 1 }
+    assert(plain.series == .Single)
+    let s: moro.Series = found("Foo.rar").series
+    let t = s
+    assert(s == moro.Series.Rar)
+    assert(t == .Rar)
 }
 
 test "rejects malformed or unsupported names" {
@@ -60,7 +90,9 @@ test "preserves unicode stems and large numbers" {
     assert(unicode.stem == "电影🎬")
     assert(unicode.group == "电影🎬.rar")
     assert(unicode.number == 4)
+    assert(unicode.series == .Part)
     let max = found("Big.zip.18446744073709551615")
     assert(max.stem == "Big")
     assert(max.number == 18446744073709551615)
+    assert(max.series == .Split)
 }
