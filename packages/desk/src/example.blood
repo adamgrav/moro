@@ -79,6 +79,30 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     let package = review_sheet(t, volumes, s.q.prefs.destination)
     assert package.secret != 0 && review.secret == 0
     if !capture(package.pane, "$out/archives.png") { return 1 }
+    package.choose(volumes, CHOOSE + 1, t)
+    package.choose(volumes, CHOOSE + 3, t)
+    assert package.extra.len() == 2
+    if !capture(package.pane, "$out/parts.png") { return 1 }
+    set(package.input, c"setStringValue:", ns("part1"))
+    package.render(volumes, t)
+    assert package.matches.len() == 1
+    package.choose(volumes, SELECT_PARTS, t)
+    assert package.extra.is_empty() && package.chosen(volumes).len() == 4
+    let adjacent = volumes.items[1].clone()
+    adjacent.path = "Another folder"
+    volumes.items.push(move adjacent)
+    let other = volumes.items[1].clone()
+    other.source.folder = "separate"
+    volumes.items.push(move other)
+    let plain = volumes.items[0].clone()
+    plain.name = "Tangerine — graded masters.rar"
+    volumes.items.push(move plain)
+    let separate = review_sheet(t, volumes, s.q.prefs.destination)
+    separate.choose(volumes, SELECT_NONE, t)
+    separate.choose(volumes, CHOOSE, t)
+    assert separate.extra.len() == 3
+    separate.choose(volumes, SELECT_PARTS, t)
+    assert separate.chosen(volumes).len() == 4 && !separate.keep[4] && !separate.keep[5] && !separate.keep[6]
     Mac.pop(panels)
     let before = std.sys.Clock.now()
     for i in 0..10000 {

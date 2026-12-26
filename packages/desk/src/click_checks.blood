@@ -134,6 +134,12 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             set(ui.sheet.input, c"setStringValue:", ns("Film."))
             ui.questions(mut s)
             ui.click(mut s, bus, db, mut vault, SELECT_ALL)?
+            if selected > 1 {
+                ui.click(mut s, bus, db, mut vault, CHOOSE)?
+                assert ui.sheet.extra.len() == 1
+                ui.click(mut s, bus, db, mut vault, SELECT_PARTS)?
+                assert ui.sheet.extra.is_empty()
+            }
             set(ui.sheet.secret, c"setStringValue:", ns("test_password_1"))
             ui.click(mut s, bus, db, mut vault, ACCEPT)?
             assert s.q.jobs.len() == selected && s.passwords.len() == selected

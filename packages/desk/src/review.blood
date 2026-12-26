@@ -2,6 +2,26 @@ namespace desk
 
 const ROW_H: f64 = 47.0
 
+// Use the same boundaries as Queue.add_to and family. Choosing more
+// parts is always explicit, including when a filter hides the other rows.
+fn Sheet.group_parts(mut p: Sheet, batch: Batch) -> bool {
+    let ids: Map<str, u64> = Map.new()
+    let found = false
+    for i in 0..batch.items.len() {
+        let item = batch.items[i]
+        p.families.push(0)
+        let .Some(v) = moro.volume(item.name) else { continue }
+        found = true
+        if v.series == .Single { continue }
+        let kind = if v.series == .Rar { "rar" } else if v.series == .Part { "part" } else { "split" }
+        let key = "$kind/${item.source.folder}/${item.path}/${v.group}"
+        let id = ids.lookup_str(key) ?? (i + 1)
+        if id == i + 1 { ids.insert(key, id) }
+        p.families[i] = id
+    }
+    found
+}
+
 fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     let count = batch.items.len()
     let message = if batch.errors.is_empty() {
@@ -12,18 +32,16 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     let p = sheet(t, .Review, Point { x: 652.0, y: 545.0 }, "Review Downloads", message, "Download")
     let search = make(c"NSSearchField")
     set(search, c"setPlaceholderString:", ns("Filter by file or folder"))
-    place(search, 25.0, 90.0, 344.0, 28.0)
+    place(search, 25.0, 90.0, 336.0, 28.0)
     add(p.pane, search)
     p.input = search
-    let _ = native_button(p.pane, frame(402.0, 86.0, 110.0, 33.0), SELECT_ALL, "Select All")
-    let _ = native_button(p.pane, frame(518.0, 86.0, 114.0, 33.0), SELECT_NONE, "Deselect All")
+    p.matching = native_button(p.pane, frame(370.0, 86.0, 126.0, 33.0), SELECT_ALL, "Select All")
+    p.uncheck = native_button(p.pane, frame(503.0, 86.0, 129.0, 33.0), SELECT_NONE, "Deselect All")
     p.keep = Vec.filled<bool>(count, true)
     let (scroll, doc) = scroller(p.pane)
     p.scroll = scroll
     p.doc = doc
-    let archives = for item in batch.items {
-        if moro.volume(item.name).is_some() { break true }
-    } else { false }
+    let archives = p.group_parts(batch)
     let h = if archives { 235.0 } else { 282.0 }
     place(scroll, 25.0, 132.0, 602.0, h)
     let _ = box(p.pane, frame(26.0, 131.0, 600.0, 1.0), t.rule, 0.0)
@@ -34,6 +52,7 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     }
     p.folder(t, path, 652.0, 146.0 + h)
     if archives {
+        p.parts = native_button(p.pane, frame(424.0, 20.0, 208.0, 33.0), SELECT_PARTS, "")
         let field = make(c"NSSecureTextField")
         set(field, c"setPlaceholderString:", ns("Archive password (optional)"))
         set(field, c"setAccessibilityLabel:", ns("Archive password"))
@@ -52,17 +71,30 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     p
 }
 
-fn Sheet.totals(p: Sheet, batch: Batch) needs { Mac } {
+fn Sheet.totals(mut p: Sheet, batch: Batch) needs { Mac } {
     let n: u64 = 0
     let bytes: u64 = 0
     let unknown = false
+    let included = Vec.filled<bool>(p.keep.len() + 1, false)
     for i in 0..p.keep.len() {
         if p.keep[i] {
             n += 1
+            included[p.families[i]] = true
             let size = batch.items[i].size
             bytes += std.num.min(size, std.u64.MAX - bytes)
             if size == 0 { unknown = true }
         }
+    }
+    if p.parts != 0 {
+        p.extra.clear()
+        for i in 0..p.keep.len() {
+            if !p.keep[i] && p.families[i] != 0 && included[p.families[i]] { p.extra.push(i) }
+        }
+        let count = p.extra.len()
+        set(p.parts, c"setHidden:", if count == 0 { 1 } else { 0 })
+        let title = if count == 1 { "Include 1 More Part" } else { "Include $count More Parts" }
+        set(p.parts, c"setTitle:", ns(title))
+        set(p.parts, c"setToolTip:", ns("Select all available parts of the chosen archives, including hidden rows"))
     }
     let amount = if bytes == 0 { "" } else if unknown { "   ·   ≥ ${moro.size_text(bytes)}" } else { "   ·   ${moro.size_text(bytes)}" }
     set(p.summary, c"setStringValue:", ns("$n of ${p.keep.len()} selected$amount"))
@@ -70,9 +102,11 @@ fn Sheet.totals(p: Sheet, batch: Batch) needs { Mac } {
 }
 
 fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
-    let query = std.text.lower(label_value(p.input))
+    let query = std.text.lower(label_value(p.input).trim())
     if query != p.label {
         p.label = query.clone()
+        set(p.matching, c"setTitle:", ns(if query.is_empty() { "Select All" } else { "Select Matches" }))
+        set(p.uncheck, c"setTitle:", ns(if query.is_empty() { "Deselect All" } else { "Clear Matches" }))
         p.matches.clear()
         for i in 0..batch.items.len() {
             let item = batch.items[i]
@@ -127,6 +161,8 @@ fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac }
     if action >= CHOOSE && action < CHOOSE + p.row.len() {
         let i = p.row[action - CHOOSE]
         p.keep[i] = !p.keep[i]
+    } else if action == SELECT_PARTS {
+        for i in p.extra { p.keep[i] = true }
     } else if action == SELECT_ALL || action == SELECT_NONE {
         for i in p.matches { p.keep[i] = action == SELECT_ALL }
     } else { return }

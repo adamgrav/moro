@@ -5,7 +5,7 @@ const DISMISS: u64 = 21
 const PICK_DIR: u64 = 22
 const SELECT_ALL: u64 = 23
 const SELECT_NONE: u64 = 24
-const SKIP: u64 = 25
+const SELECT_PARTS: u64 = 25
 const CHOOSE: u64 = 10000
 
 @derive(Copy, Eq)
@@ -17,6 +17,11 @@ struct Sheet {
     pane: u64 = 0
     input: u64 = 0
     secret: u64 = 0
+    parts: u64 = 0
+    matching: u64 = 0
+    uncheck: u64 = 0
+    families: Vec<u64> = Vec.new()
+    extra: Vec<u64> = Vec.new()
     submit: u64 = 0
     dir: u64 = 0
     destination: str = ""
