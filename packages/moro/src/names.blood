@@ -5,16 +5,16 @@ const MAX_NAME_BYTES: u64 = 240
 const MAX_EXT_BYTES: u64 = 16
 
 fn clean(raw: str) -> str {
-    let out = std.bytes.Bytes.new()
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
-        if b < 32 || b == 127 || b == 47 || b == 92 || b == 58 {
-            out.push_byte(95)
-        } else {
-            out.push_byte(b)
-        }
+    let out = ""
+    for c in raw.chars() {
+        // Direction overrides can disguise the extension in Finder.
+        if c < 32 || (c >= 127 && c <= 159) || c == '/' || c == '\\' || c == ':' ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ||
+            c == 0x200e || c == 0x200f || c == 0x061c {
+            out.push("_")
+        } else { std.text.push_char(mut out, c) }
     }
-    out.to_str() ?? "download"
+    out
 }
 
 fn trim_name(s: str) -> str {

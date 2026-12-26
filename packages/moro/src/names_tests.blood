@@ -30,6 +30,11 @@ test "adds suffix before short extension" {
     assert(moro.save_name(long_ext, 4) == "${long_ext}-4")
 }
 
+test "direction overrides and line separators cannot disguise a filename" {
+    assert moro.save_name("photo\u{202e}gnp.app", 0) == "photo_gnp.app"
+    assert moro.save_name("סרט\u{2028}טוב.mov", 0) == "סרט_טוב.mov"
+}
+
 test "truncates to 240 bytes preserving suffix and short extension" {
     let stem = repeated("x", 300)
     let with_ext = moro.save_name("${stem}.mp4", 12)

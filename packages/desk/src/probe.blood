@@ -1,7 +1,7 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, std.tasks.Tasks } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, Hash, std.tasks.Tasks } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()
@@ -61,7 +61,8 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             let fd = stage.open()?
             defer std.sys.Fs.close_quiet(move fd)
             io(try std.sys.Fs.write_all(fd, std.bytes.of_str("old")) )?
-            io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(args[2])))?
+            let record = Validator { tag: args[2].clone(), endpoint: digest(args[0]) }
+            io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(std.json.encode(record))))?
         }
         if args[2] == "swap" {
             io(try std.sys.Fs.rename("${stage.dir}/partial", "$folder/old"))?

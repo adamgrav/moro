@@ -114,6 +114,12 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
     return s->done;
 }
 
+const char *moro_net_endpoint(Stream *s) {
+    char *url = NULL;
+    if (curl_easy_getinfo(s->easy, CURLINFO_EFFECTIVE_URL, &url)) return NULL;
+    return url;
+}
+
 long moro_net_status(Stream *s) {
     long status = 0;
     curl_easy_getinfo(s->easy, CURLINFO_RESPONSE_CODE, &status);

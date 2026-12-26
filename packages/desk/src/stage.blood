@@ -55,9 +55,11 @@ struct Stage {
 fn Stage.make(destination: str) -> Stage needs { std.sys.Fs, std.sys.Random } fails { Fault } {
     let dir = "$destination/.moro-${unique()?}"
     io(try std.sys.Fs.create_dir_mode(dir, 448))?
+    errdefer { std.sys.Fs.remove(dir) ?? () }
     let info = io(try std.sys.Fs.lstat(dir))?
     let fd = io(try std.sys.Fs.open("$dir/partial", .ReadWriteCreateNew))?
     defer std.sys.Fs.close_quiet(move fd)
+    errdefer { std.sys.Fs.remove("$dir/partial") ?? () }
     let part = io(try std.sys.Fs.stat_fd(fd))?
     Stage { dir, folder: info.inode, file: part.inode, dev: info.dev }
 }

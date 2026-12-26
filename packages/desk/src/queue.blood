@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Library = { SQL, Keys, Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+bundle Library = { SQL, Keys, Hash, Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
 
 fn seconds() -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.wall().ns
@@ -87,8 +87,8 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     job.finished = seconds()
     job.issue = ""
     job.failures = 0
-    db.save(job)?
     job.stage.discard()
+    db.save(job)?
 }
 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {
@@ -114,10 +114,7 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
 fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
     for i in 0..q.jobs.len() {
         let job = q.jobs[i].clone()
-        if job.phase == .Done {
-            if job.stage.owned() { job.stage.discard() }
-            continue
-        }
+        if job.phase == .Done { continue }
         if job.phase == .Publishing && job.stage.done(job.target, job.size) {
             job.finish(db)?
         } else if job.phase == .Busy || job.phase == .Publishing {

@@ -19,6 +19,7 @@ def verify(binary):
         for path, tag in [
             ("/file", ""), ("/file", '"v1"'), ("/ignore", origin.ETAG),
             ("/wrong", origin.ETAG), ("/drop", ""), ("/redirect", ""),
+            ("/redirect", origin.ETAG),  # Different effective URL, same strong tag.
         ]:
             with tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)

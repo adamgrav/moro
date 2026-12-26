@@ -97,8 +97,6 @@ class _Server(ThreadingHTTPServer):
 
 
 @contextmanager
-
-
 def serve():
     server = _Server(("127.0.0.1", 0), _Handler)
     host, port = server.server_address[:2]

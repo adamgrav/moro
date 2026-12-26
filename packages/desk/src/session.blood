@@ -114,6 +114,8 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
     if !bus.stopped(id) { return .Some(i) }
     bus.clear(id)
     s.q.jobs[i].phase = .Paused
+    let path = "${s.q.jobs[i].stage.dir}/partial"
+    if present(path) is .Some(stat) && s.q.jobs[i].stage.same(stat) { s.q.jobs[i].bytes = stat.len }
     if s.remove.remove(id) {
         s.forget(bus, db, i)?
     } else {

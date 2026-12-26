@@ -1,6 +1,20 @@
 namespace desk
 
-bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl }
+bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl, Hash }
+
+@derive(std.Json)
+struct Validator { tag: str = "", endpoint: str = "", size: u64 = 0 }
+
+// A tag is meaningful only for the same resource. Keep a digest of the final
+// URL so signed redirect destinations never land in the partial directory.
+fn validator_at(path: str) -> Validator needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return Validator {}
+    defer std.sys.Fs.close_quiet(move fd)
+    let s = std.sys.Fs.stat_fd(fd) ?? return Validator {}
+    if s.kind != .File || s.nlink != 1 || s.len > 16384 { return Validator {} }
+    let bytes = std.sys.Fs.read_exact_at(fd, 0, s.len) ?? return Validator {}
+    std.json.decode_bytes<Validator>(bytes) ?? Validator {}
+}
 
 struct Receipt {
     name: str
@@ -64,9 +78,8 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
     defer std.sys.Fs.close_quiet(move fd)
     let checkpoint = "${stage.dir}/validator"
     let bytes = io(try std.sys.Fs.stat_fd(fd))?.len
-    let validator = if bytes > 0 {
-        moro.strong_tag(std.sys.Fs.read_text(checkpoint) ?? "")
-    } else { "" }
+    let previous = if bytes > 0 { validator_at(checkpoint) } else { Validator {} }
+    let validator = moro.strong_tag(previous.tag)
     let wire = Wire.open()?
     defer Wire.close(move wire)
     let buf = std.bytes.Bytes.zeroed(WINDOW)
@@ -77,6 +90,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         wire.start(Request { url: url.clone(), range, header, follow: true })?
         let n = wire.read(mut buf, stopped)?
         let status = wire.status()
+        let endpoint = digest(Curl.endpoint(wire.raw) ?? fail fault("Missing response address"))
         let tag = moro.strong_tag(wire.header(c"ETag"))
         let length: Option<u64> = try std.num.parse_u64(wire.header(c"Content-Length"))
         let suggested = moro.disposition(wire.header(c"Content-Disposition"))
@@ -85,7 +99,8 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         if status == 206 {
             if !resume { fail fault("Unexpected partial response") }
             let good = moro.resume_range(wire.header(c"Content-Range"), bytes, length)
-            if good.is_none() || tag != validator {
+            if good.is_none() || tag != validator || previous.endpoint != endpoint ||
+                (previous.size != 0 && good != .Some(previous.size)) {
                 resume = false
                 continue
             }
@@ -95,7 +110,8 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
             // Invalidate the old prefix before installing a validator for a new object.
             io(try std.sys.Fs.truncate(fd, 0))?
             if bytes > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
-            io(try std.sys.Fs.write_atomic(checkpoint, std.bytes.of_str(tag)))?
+            let record = Validator { endpoint, tag, size: length ?? 0 }
+            io(try std.sys.Fs.write_atomic(checkpoint, std.bytes.of_str(std.json.encode(record))))?
         } else if status == 416 && resume {
             resume = false
             continue

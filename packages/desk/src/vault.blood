@@ -4,6 +4,9 @@ pub shareable extern service Keys {
     fn key(ephemeral: i32, create: i32) -> u64 = "moro_link_key";
     fn release(key: u64) = "moro_key_release";
     fn box(key: u64, seal: i32, input: [u8], mut out: [u8]) -> u64 = "moro_key_box";
+}
+
+pub shareable extern service Hash {
     fn digest(input: [u8], mut out: [u8]) = "moro_fingerprint";
 }
 
@@ -49,10 +52,14 @@ fn Vault.open(mut v: Vault, id: u64, sealed: str) -> Source needs { Keys } fails
     item.source
 }
 
-fn fingerprint(src: Source) -> str needs { Keys } {
+fn fingerprint(src: Source) -> str needs { Hash } {
     // A folder child and its individual public link identify the same file.
     let key = if !src.id.is_empty() { "mega/${src.id}" } else { src.url.clone() }
+    digest(key)
+}
+
+fn digest(key: str) -> str needs { Hash } {
     let hash = std.bytes.Bytes.zeroed(32)
-    Keys.digest(std.bytes.of_str(key), mut hash.slice_mut(0, 32))
+    Hash.digest(std.bytes.of_str(key), mut hash.slice_mut(0, 32))
     std.enc.base64_str(hash.view_of(), .UrlNoPad)
 }
