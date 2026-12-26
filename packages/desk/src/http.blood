@@ -34,7 +34,7 @@ fn temporary() -> Fault {
 }
 
 fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
-    let delay = std.num.parse_u64(w.header(c"Retry-After").trim()) ?? 0
+    let delay = w.retry_after()
     let retry = status == 408 || status == 429 || status >= 500
     Fault { message: match status {
         401 => "Sign-in required"

@@ -10,6 +10,7 @@ pub shareable extern service Curl {
     fn next(raw: u64, mut out: [u8]) -> i32 = "moro_net_next";
     fn endpoint(raw: u64) -> Option<str> = "moro_net_endpoint";
     fn status(raw: u64) -> i64 = "moro_net_status";
+    fn retry(raw: u64) -> u64 = "moro_net_retry";
     fn header(raw: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "moro_net_header";
 }
 
@@ -39,6 +40,13 @@ struct Request {
 }
 
 linear struct Wire { raw: u64 }
+
+// libcurl normalizes both HTTP dates and delay seconds. Only the
+// final response may set a deadline after following a redirect.
+fn Wire.retry_after(w: Wire) -> u64 needs { Curl } {
+    if w.header(c"Retry-After").is_empty() { return 0 }
+    Curl.retry(w.raw)
+}
 
 fn Wire.open() -> Wire needs { Curl } fails { Fault } {
     let raw = Curl.open()

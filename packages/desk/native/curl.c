@@ -182,6 +182,12 @@ long moro_net_status(Stream *s) {
     return status;
 }
 
+uint64_t moro_net_retry(Stream *s) {
+    curl_off_t delay = 0;
+    if (curl_easy_getinfo(s->easy, CURLINFO_RETRY_AFTER, &delay) != CURLE_OK || delay <= 0) return 0;
+    return (uint64_t)delay;
+}
+
 size_t moro_net_header(Stream *s, const char *name, uint8_t *out, size_t cap) {
     struct curl_header *h = NULL;
     if (curl_easy_header(s->easy, name, 0, CURLH_HEADER, -1, &h) != CURLHE_OK ||

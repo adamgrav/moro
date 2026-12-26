@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
+import time
 from urllib.parse import urlsplit
 
 
@@ -74,6 +75,14 @@ class _Handler(BaseHTTPRequestHandler):
                               b"d", send_body=send_body)
         if path == "/redirect":
             return self._send(302, {"Location": "/file"}, send_body=send_body)
+        if path == "/later":
+            return self._send(503, {"Retry-After": self.date_time_string(time.time() + 3600)}, send_body=send_body)
+        if path == "/earlier":
+            return self._send(429, {"Retry-After": self.date_time_string(time.time() - 60)}, send_body=send_body)
+        if path == "/busy-redirect":
+            return self._send(302, {"Retry-After": "42", "Location": "/no-delay"}, send_body=send_body)
+        if path == "/no-delay":
+            return self._send(503, {}, send_body=send_body)
         if path == "/busy":
             return self._send(429, {"Retry-After": "2"}, send_body=send_body)
         if path not in ("/file", "/ignore", "/wrong", "/drop", "/named"):

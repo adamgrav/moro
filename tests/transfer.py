@@ -42,6 +42,11 @@ def verify(binary):
             assert (folder / "Original.part1.rar").read_bytes() == origin.DATA
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
+            assert b"Retry 2" in run(binary, base, folder, "/busy", ok=False)
+            reply = run(binary, base, folder, "/later", ok=False)
+            assert reply.startswith(b"Retry ") and 3580 <= int(reply.split()[1]) <= 3601, reply
+            assert b"Too many requests" in run(binary, base, folder, "/earlier", ok=False)
+            assert b"HTTP 503" in run(binary, base, folder, "/busy-redirect", ok=False)
             assert b"disk space" in run(binary, base, folder, "/too-big", ok=False)
             assert b"not found" in run(binary, base, folder, "/missing", ok=False)
             assert not list(folder.iterdir())

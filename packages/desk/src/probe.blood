@@ -103,6 +103,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             io(try std.sys.write_text("${stage.dir}/partial", "unrelated"))?
         }
         let result = direct(args[0], stage, { => false }, { _, _ => () }) catch {
+            Fault { retry: true, wait, reason: .Other, .. } if wait > 0 => fail fault("Retry $wait")
             Fault { retry: true, .. } => direct(args[0], stage, { => false }, { _, _ => () })?
             _ => ?
         }

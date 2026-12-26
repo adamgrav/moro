@@ -55,7 +55,8 @@ fn quota(seconds: u64) -> Fault {
 
 fn mega_error(w: Wire, code: i64) -> Fault needs { Curl } {
     if code == 509 {
-        return quota(std.num.parse_u64(w.header(c"X-MEGA-Time-Left")) ?? (std.num.parse_u64(w.header(c"Retry-After")) ?? 0))
+        let remaining = std.num.parse_u64(w.header(c"X-MEGA-Time-Left").trim()) ?? 0
+        return quota(std.num.max(remaining, w.retry_after()))
     }
     server_error(w, code)
 }
