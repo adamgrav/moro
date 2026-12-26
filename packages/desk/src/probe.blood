@@ -2,7 +2,9 @@
 namespace desk
 
 fn test_decoder(path: str) -> Decoder needs { std.sys.Fs } fails { Fault } {
-    Decoder { bin: io(try std.sys.Fs.resolve(path))?, profile: io(try std.sys.Fs.resolve("resources/extract.sb"))? }
+    let bundle = ".app/Contents/Resources/bin/7zz"
+    let profile = if path.ends_with(bundle) { "${path[..path.len() - "bin/7zz".len()]}extract.sb" } else { "resources/extract.sb" }
+    Decoder { bin: io(try std.sys.Fs.resolve(path))?, profile: io(try std.sys.Fs.resolve(profile))? }
 }
 
 pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, std.tasks.Tasks } {

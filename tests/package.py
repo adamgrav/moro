@@ -1,0 +1,40 @@
+"""Check a freshly unpacked app without opening a desktop or a real queue."""
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+
+
+def check(app):
+    contents = app / "Contents"
+    resources = contents / "Resources"
+    main = contents / "MacOS/Moro"
+    decoder = resources / "bin/7zz"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == main.name
+    assert (resources / info["CFBundleIconFile"]).is_file()
+    assert (resources / "extract.sb").read_bytes() == Path("resources/extract.sb").read_bytes()
+    for path in ["NOTICE.txt", "7-Zip/License.txt", "7-Zip/copying.txt", "7-Zip/unRarLicense.txt",
+                 "Blood/LICENSE", "Blood/THIRD-PARTY-NOTICES.md", "Blood/UNICODE-LICENSE.txt"]:
+        assert (resources / "Notices" / path).stat().st_size > 0
+    assert not any(p.is_symlink() or p.name.startswith(".") for p in app.rglob("*"))
+    for binary in (main, decoder):
+        output = subprocess.check_output(["/usr/bin/otool", "-L", binary], text=True)
+        for link in output.splitlines()[1:]:
+            assert link.strip().startswith(("/System/Library/", "/usr/lib/")), link
+        arch = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
+        assert "arm64" in arch
+        version = subprocess.check_output(["/usr/bin/vtool", "-show-build", binary], text=True)
+        minimum = re.search(r"\bminos +([\d.]+)", version)[1]
+        assert tuple(map(int, minimum.split(".")[:2])) <= tuple(map(int, info["LSMinimumSystemVersion"].split(".")))
+    for marker in (b"/Users/", b"/nix/store/", b"test_password_1", b"lnk.snahp.eu/fixture"):
+        assert marker not in main.read_bytes(), marker
+    bad = b"https://example.org/rejected-private-placeholder"
+    p = subprocess.run([main, "--check-mega"], input=bad, capture_output=True, timeout=5)
+    assert p.returncode == 1 and b"Expected one public MEGA" in p.stderr and bad not in p.stderr + p.stdout
+    print("Bundle contents, OS dependencies, minimum versions and local diagnostic passed")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))

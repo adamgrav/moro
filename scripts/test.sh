@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .work
 blood check
+/usr/bin/clang -std=c17 -mmacosx-version-min=15 -fsyntax-only -Wall -Wextra -Werror packages/desk/native/*.c
 blood lint packages/moro
 blood lint packages/desk
 blood build desk.rig.main --release -o .work/probe

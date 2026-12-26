@@ -5,6 +5,10 @@ default:
 build:
     bash scripts/bundle.sh --release
 
+# Round-trip a signed local build through a ZIP and test the unpacked resources.
+package: build
+    bash scripts/package.sh
+
 dev:
     bash scripts/bundle.sh --dev
 
