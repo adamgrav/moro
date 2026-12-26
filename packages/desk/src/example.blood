@@ -291,6 +291,47 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     }
     frames.sort()
     std.sys.Stdio.eprintln("20k nested, layout ${(built-start)/1000000}ms, live progress median ${frames[50]}µs, p95 ${frames[94]}µs, ${ui.list.cells.len()} cells")
+    // Time completions near the end of a queue, including the actual
+    // output names, the next active item and the visible folder summaries.
+    for total in [20000u64, 10000, 5000] {
+        s.q.jobs.truncate(total)
+        for i in 0..total {
+            s.q.jobs[i].target = "/Example/Downloads/Library/Collection/Folder ${i / 100}/${s.q.jobs[i].name}"
+            s.q.jobs[i].phase = if i < total - 101 { .Done } else { .Queued }
+            s.q.jobs[i].bytes = if i < total - 101 { 120000000 } else { 0 }
+            s.q.jobs[i].finished = if i < total - 101 { i / 3 + 1 } else { 0 }
+        }
+        let count = total - 101
+        for sort in 0..2 {
+            ui.list.sort = sort
+            ui.list.folded.clear()
+            set(ui.search, c"setStringValue:", ns(if sort == 0 { "" } else { "Library" }))
+            s.changed = true
+            ui.show(mut s)
+            frames.clear()
+            for step in 0..40 {
+                let local = Mac.pool()
+                s.q.jobs[count].phase = .Done
+                s.q.jobs[count].bytes = 120000000
+                s.q.jobs[count].finished = count / 3 + 1
+                count += 1
+                s.q.jobs[count].phase = .Busy
+                s.changed = true
+                let began = std.sys.Clock.now()
+                ui.show(mut s)
+                act(ui.root, c"displayIfNeeded")
+                frames.push((std.sys.Clock.now() - began) / 1000)
+                assert ui.list.indices.len() == total && ui.list.counts[4] == count
+                assert ui.list.counts[1] == 1
+                let totals = ui.list.row_summary(s.q, ui.list.tree.visible[1])
+                assert totals.done == count && totals.active == 1
+                assert totals.size == total * 120000000 && totals.bytes == count * 120000000
+                Mac.pop(local)
+            }
+            frames.sort()
+            std.sys.Stdio.eprintln("$total nested, sort $sort, completions median ${frames[20]}µs, p95 ${frames[37]}µs, max ${frames[39]}µs")
+        }
+    }
     act(ui.id, c"close")
     0
 }

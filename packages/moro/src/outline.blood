@@ -21,6 +21,10 @@ pub struct Outline {
     pub visible: Vec<u64> = Vec.new()
     roots: Vec<u64> = Vec.new()
     paths: Map<str, u64> = Map.new()
+    last_scope: str = ""
+    last_path: str = ""
+    last_destination: bool = false
+    trail: Vec<u64> = Vec.new()
 }
 
 fn Outline.append(mut tree: Outline, parent: u64, move row: Branch) -> u64 {
@@ -42,6 +46,15 @@ fn Outline.branch(mut tree: Outline, parent: u64, key: str, name: str, depth: u6
 // zero. For Stash a scope identifies the public share, even if two shares
 // have identical display names. Prefix the scope by length to avoid aliases.
 pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destination: bool) {
+    // Large shares usually contain runs of files in the same folder.
+    // Reuse only its ancestors. Each leaf and membership is still new.
+    if !tree.trail.is_empty() && destination == tree.last_destination &&
+        path == tree.last_path && scope == tree.last_scope {
+        for row in tree.trail { tree.rows[row].members.push(index) }
+        let length = tree.trail.len()
+        let _ = tree.append(tree.trail[length - 1], Branch { index, depth: length })
+        return
+    }
     let parent = std.u64.MAX
     let depth: u64 = 0
     let prefix = ""
@@ -50,10 +63,15 @@ pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destina
         parent = tree.branch(parent, prefix, scope, 0, index, true)
     }
     if !path.is_empty() {
+        tree.trail.clear()
+        tree.last_scope = scope.clone()
+        tree.last_path = path.clone()
+        tree.last_destination = destination
         for name in std.text.split(path, "/") {
             if name.is_empty() { continue }
             prefix.push("/$name")
             parent = tree.branch(parent, prefix, name, depth, index, false)
+            tree.trail.push(parent)
             tree.rows[parent].members.push(index)
             depth += 1
         }
