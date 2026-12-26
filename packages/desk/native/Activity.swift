@@ -85,6 +85,14 @@ private final class Activity {
         network.start(queue: .main)
     }
 
+    private var readyPending = false
+
+    func ready() {
+        guard !readyPending else { return }
+        readyPending = true
+        signal(0)
+    }
+
     private func signal(_ value: UInt32) {
         edges |= value
         // Wake a long nextEvent wait even when no work is in flight.
@@ -96,6 +104,7 @@ private final class Activity {
     }
 
     func take() -> UInt32 {
+        readyPending = false
         defer { edges = 0 }
         return edges | (offline ? 1 : 0) | (sleeping ? 2 : 0) | (lastPath == nil ? 128 : 0)
     }
@@ -194,4 +203,13 @@ private final class Activity {
 @_cdecl("moro_activity_notify")
 @MainActor public func moroActivityNotify(_ title: UnsafePointer<CChar>, _ body: UnsafePointer<CChar>) {
     Activity.current?.post(title: String(cString: title), body: String(cString: body))
+}
+
+// Called off the main thread. A terminal worker result can unblock
+// another file, even if the run loop is waiting for its next redraw.
+@_cdecl("moro_activity_ready")
+public func moroActivityReady() {
+    DispatchQueue.main.async {
+        Activity.current?.ready()
+    }
 }

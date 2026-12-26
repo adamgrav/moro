@@ -61,6 +61,13 @@ bench-workers peer="": native
     blood build desk.rig.main --release -o .work/worker-test
     python3 -Bu tests/worker_bench.py .work/worker-test .work/usage {{if peer == "" { "" } else { "--jdownloader " + quote(peer) }}}
 
+# Measure file handoffs and sustained transfers through the native event loop.
+bench-window: native
+    mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
+    blood build desk.smoke.main --release -o .work/window-test
+    python3 -Bu tests/window_bench.py .work/window-test .work/usage
+
 # Observe power assertions for the test process only. Does not sleep the Mac.
 test-power: native
     mkdir -p .work

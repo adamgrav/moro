@@ -211,16 +211,36 @@ fn exercise_replacement(mut s: Session, bus: Bus, db: Store, mut vault: Vault, b
     }
 }
 
-fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+fn Session.control_jobs(mut s: Session, db: Store, mut vault: Vault, base: str, count: u64) needs { Library } fails { Fault } {
     s.q.prefs.parallel = 1
     s.q.prefs.per_host = 1
     let items: Vec<Item> = Vec.new()
-    for i in 0..5 {
+    for i in 0..count {
         let name = "control-$i.bin"
         items.push(Item { name: name.clone(), source: Source { url: "$base/$name" }, host: "127.0.0.1" })
     }
-    assert s.q.add(db, mut vault, items)? == items.len()
-    wait_for_files(mut s, bus, db, mut vault)?
+    assert s.q.add(db, mut vault, items)? == count
+}
+
+fn Session.control_finished(s: Session) -> bool fails { Fault } {
+    if s.blocked() { fail fault("Transfer measurement lost queue storage") }
+    for j in s.q.jobs {
+        if j.phase == .Failed || j.phase == .Waiting || j.phase == .Paused { fail fault(j.issue) }
+        if j.phase != .Done { return false }
+    }
+    true
+}
+
+fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    s.control_jobs(db, mut vault, base, 5)?
+    // Wait for messages. A periodic test timer adds hundreds of
+    // artificial wakeups to the process measurements for each file.
+    loop {
+        s.tick(bus, db, mut vault)?
+        if s.control_finished()? { return }
+        let event = bus.updates.recv() ?? fail fault("Transfer measurement ended")
+        s.apply(bus, db, mut vault, move event)?
+    }
 }
 
 // Exercise the actual transfer lanes with serial short files. A path change

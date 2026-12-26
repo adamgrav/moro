@@ -79,9 +79,12 @@ def peer(installation, work, endpoint, idle):
 def worker(args, name, port, obs, idle=False):
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="moro-bench-") as tmp:
         work = Path(tmp)
-        if name == "Moro":
+        if name in ("Moro", "AppKit"):
             url = f"http://127.0.0.1:{port}"
-            params = [work, url, "", "idle-long"] if idle else [url, work, "warm"]
+            if idle or name == "AppKit":
+                params = [work, url, "", "idle-long" if idle else "active"]
+            else:
+                params = [url, work, "warm"]
             cmd = [args.probe.resolve(), *params]
             env, dest = None, work
         else:

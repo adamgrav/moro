@@ -7,7 +7,7 @@ fn test_decoder(path: str) -> Decoder needs { Disk, std.sys.Fs } fails { Fault }
     Decoder { bin: io(try std.sys.Fs.resolve(path))?, profile: io(try std.sys.Fs.resolve(profile))? }
 }
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, Timer, std.sys.Clock, Curl, Disk, Crypto, HTML, Extract, SQL, Keys, std.tasks.Tasks } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, Timer, Wake, std.sys.Clock, Curl, Disk, Crypto, HTML, Extract, SQL, Keys, std.tasks.Tasks } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()

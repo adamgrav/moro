@@ -1,6 +1,10 @@
 namespace desk
 
-bundle Work = { Transfer, Extraction, Timer, HTML }
+bundle Work = { Transfer, Extraction, Timer, HTML, Wake }
+
+pub shareable extern service Wake {
+    fn ready() = "moro_activity_ready";
+}
 
 const LANES: u64 = 4
 
@@ -28,7 +32,7 @@ fn Batch.miss(mut b: Batch, link: str, message: str) {
 
 // The desktop always supplies the built-in origins. A test host may bind
 // both adapters to a private fixture without changing global URL handling.
-struct Origins { mega: str = MEGA_API, snahp: str = "" }
+struct Origins { mega: str = MEGA_API, snahp: str = "", notify: bool = false }
 
 struct Fetch { id: u64, source: Source, stage: Stage, files: u64, route: u64 }
 
@@ -95,7 +99,7 @@ fn tell(updates: std.sync.Channel<Update>, move update: Update) {
     let _ = updates.send(move update)
 }
 
-fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer } {
+fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, Wake } {
     let cache = MegaConnections {}
     defer MegaConnections.close(move cache)
     loop {
@@ -111,6 +115,9 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
             .Ok(receipt) => tell(updates, .Ready { id, receipt })
             .Err(issue) => tell(updates, .Problem { id, issue })
         }
+        // Only final replies need an immediate turn. The regular progress
+        // samples can share the next redraw.
+        if origins.notify { Wake.ready() }
     }
 }
 
@@ -244,6 +251,7 @@ fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, an
                 question.position = i + 1
                 question.count = links.len()
                 tell(updates, .Ask { prompt: question })
+                if origins.notify { Wake.ready() }
                 answers.recv() ?? .None
             }) catch { Fault { message, .. } => {
                 batch.miss(link, message)
@@ -277,6 +285,7 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
                 }
             }
         }
+        if origins.notify { Wake.ready() }
     }
 }
 

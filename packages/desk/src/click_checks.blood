@@ -391,6 +391,20 @@ fn power_check(mut s: Session) needs { Interface } fails { Fault } {
     }
 }
 
+fn active_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, many: bool) needs { Interface } fails { Fault } {
+    Mac.observe()
+    defer Mac.unobserve()
+    let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
+    set(ui.id, c"orderFront:", 0)
+    s.control_jobs(db, mut vault, base, if many { 64 } else { 5 })?
+    let start = std.sys.Clock.now()
+    loop {
+        if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
+        if s.control_finished()? { return }
+        if std.sys.Clock.now() - start > 240000000000 { fail fault("Transfer measurement stalled") }
+    }
+}
+
 fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, length: u64) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
@@ -405,8 +419,11 @@ fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
 fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
-    supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
+    supervise(Origins { mega: origin.clone(), snahp: origin.clone(), notify: true }, jobs, tools, updates, answers, cancel) {
         if mode == "power" { try power_check(mut s) }
+        else if mode == "active" || mode == "small" {
+            try active_check(mut ui, mut s, bus, db, mut vault, origin, mode == "small")
+        }
         else if mode == "idle" || mode == "idle-long" {
             try idle_check(mut ui, mut s, bus, db, mut vault, if mode == "idle" { 36000000000 } else { 190000000000 })
         }
