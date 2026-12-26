@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 
 from soak_cases import check_outputs, phase, select_root
+import web_restart
 
 
 def image_tool(*args):
@@ -51,11 +52,10 @@ def archive_case(binary, decoder, private, mount, note, state):
         assert (folder / "Set.zip").read_bytes() == (root / "input.zip").read_bytes()
 
 
-def space_pressure(binary, decoder, private, mount):
-    # The queue and test process run outside the image. Never fill another
-    # filesystem, even if an image was detached while running this test.
-    phase(binary, private, "space-seed")
-    archive_case(binary, decoder, private, mount, "space", "seed")
+@contextmanager
+def fill_image(private, mount, leave_mib=0):
+    # Never fill a different filesystem, even if an image was detached
+    # while running the test. Check the descriptor before the first write.
     filler = mount / "filler"
     with filler.open("xb", buffering=0) as f:
         dev = os.fstat(f.fileno()).st_dev
@@ -65,6 +65,10 @@ def space_pressure(binary, decoder, private, mount):
             raise RuntimeError("Not a private bounded volume")
         block = bytes(1024 * 1024)
         for _ in range(513):
+            if leave_mib:
+                stats = os.fstatvfs(f.fileno())
+                if stats.f_bavail * stats.f_frsize <= leave_mib * len(block):
+                    break
             try:
                 f.write(block)
             except OSError as exc:
@@ -73,9 +77,26 @@ def space_pressure(binary, decoder, private, mount):
                 break
         else:
             raise AssertionError("Expected disk full inside the image")
-    phase(binary, private, "space-write")
-    archive_case(binary, decoder, private, mount, "space", "full")
-    filler.unlink()
+        if leave_mib:
+            os.fsync(f.fileno())
+            stats = os.fstatvfs(f.fileno())
+            free = stats.f_bavail * stats.f_frsize
+            assert 0 < free < 14 * len(block), free
+    try:
+        yield
+    finally:
+        filler.unlink()
+
+
+def space_pressure(binary, decoder, private, mount):
+    # Reclaiming a 21 MiB partial would cover a 20 MiB replacement but
+    # still leave less than the 16 MiB reserve for the rest of the app.
+    web_restart.verify(binary, mount, fill_image(private, mount, leave_mib=8))
+    phase(binary, private, "space-seed")
+    archive_case(binary, decoder, private, mount, "space", "seed")
+    with fill_image(private, mount):
+        phase(binary, private, "space-write")
+        archive_case(binary, decoder, private, mount, "space", "full")
     archive_case(binary, decoder, private, mount, "space", "restore")
     phase(binary, private, "space-free")
     print("Real ENOSPC, deferred admission, intact prefix and space recovery passed")

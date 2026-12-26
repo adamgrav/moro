@@ -130,6 +130,10 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
             // checkpoint. Discard them only after a valid response.
             if length_on_disk > bytes { io(try std.sys.Fs.truncate(fd, bytes))? }
         } else if status == 200 {
+            // A server can ignore If-Range and send a different file.
+            // If it cannot fit even after reclaiming the original bytes,
+            // keep both the old prefix and its validator for a later retry.
+            if length_on_disk > 0 { stage.check_write(length ?? 0, 0, length_on_disk)? }
             // Commit a zero offset before truncation. A crash on either
             // side must not pair a previous checksum with an empty file.
             let name = if suggested.is_empty() { "" } else { moro.save_name(suggested, 0) }

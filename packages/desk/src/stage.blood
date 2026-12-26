@@ -59,12 +59,19 @@ struct Stage {
 }
 
 fn Stage.check_space(s: Stage, total: u64, saved: u64) needs { Disk } fails { Fault } {
+    s.check_write(total, saved, 0)?
+}
+
+// Reclaimed bytes contribute to free space, not to the new file's prefix.
+// Keep the reserve even when the replacement is smaller than the partial.
+fn Stage.check_write(s: Stage, total: u64, saved: u64, reclaim: u64) needs { Disk } fails { Fault } {
     if total <= saved { return }
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(s.dir) ?? fail fault("Invalid destination")
         // Leave headroom for the journal and filesystem metadata, even on
         // small volumes. Concurrent writes can still fail after this check.
         let free = Disk.space(path)
+        free += std.num.min(reclaim, std.u64.MAX - free)
         let available = free - std.num.min(free, 16777216)
         let remaining = total - saved
         if remaining > available {

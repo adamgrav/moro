@@ -1,4 +1,5 @@
 """Interrupt the real web reader, including an edited partial of the same size."""
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -13,10 +14,12 @@ import zlib
 from origin import _Handler, ThreadingHTTPServer
 
 
-def verify(binary):
+def verify(binary, parent=None, pressure=None):
     chunk = 1024 * 1024
     data = b"".join(bytes([n]) * chunk for n in range(24))
     seen = []
+    replacement_size = 1 << 60 if pressure is None else 20 * chunk
+    replace = threading.Event()
     reject_reset = threading.Event()
     release = threading.Event()
 
@@ -28,6 +31,10 @@ def verify(binary):
             headers = {"ETag": '"v1"'}
             if offset:
                 assert self.headers["If-Range"] == '"v1"'
+                if replace.is_set():
+                    # The origin ignores the range and starts a full
+                    # replacement. Space must be checked before either reset.
+                    return self._send(200, {"ETag": '"v2"'}, b"replacement", length=replacement_size)
                 if reject_reset.is_set():
                     # The origin ignores If-Range. Fail the atomic checkpoint
                     # replacement after validation and before any data loss.
@@ -46,7 +53,7 @@ def verify(binary):
         thread.start()
         try:
             url = f"http://127.0.0.1:{server.server_port}/payload"
-            with tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory(dir=parent) as tmp:
                 root = Path(tmp).resolve()
                 (root / "test-key").write_bytes(secrets.token_bytes(32))
                 cmd = [binary, url, root, "web-restart"]
@@ -85,16 +92,23 @@ def verify(binary):
                     assert output.read(1) == b"X"
                     output.seek(chunk)
                     output.write(data[chunk:chunk+1])
+                replace.set()
+                with (pressure if pressure is not None else nullcontext()):
+                    full = subprocess.run(cmd, capture_output=True, timeout=8)
+                assert full.returncode and b"disk space" in full.stderr and seen == [0, saved], full
+                assert partial.read_bytes() == data[:21*chunk], "insufficient space for replacement lost saved bytes"
+                assert json.loads(partial.with_name("validator").read_bytes()) == checkpoint
+                replace.clear()
                 reject_reset.set()
                 failed = subprocess.run(cmd, capture_output=True, timeout=8)
-                assert failed.returncode and seen == [0, saved]
+                assert failed.returncode and seen == [0, saved, saved]
                 assert partial.read_bytes() == data[:21*chunk], "lost prefix before replacing its validator"
                 current = partial.with_name("validator")
                 current.rmdir()
                 partial.with_name("original-record").rename(current)
                 reject_reset.clear()
                 subprocess.run(cmd, check=True, timeout=8)
-                assert seen == [0, saved, saved], seen
+                assert seen == [0, saved, saved, saved], seen
                 result = root / "result.bin"
                 assert hashlib.sha256(result.read_bytes()).digest() == hashlib.sha256(data).digest()
                 assert not list(root.glob(".moro-*"))
@@ -102,7 +116,7 @@ def verify(binary):
             release.set()
             server.shutdown()
             thread.join()
-    print("Web checkpoint, edit detection, failed full-response reset and verified resume passed")
+    print("Web checkpoint, edit detection, replacement preflight, failed reset and verified resume passed")
 
 
 if __name__ == "__main__":
