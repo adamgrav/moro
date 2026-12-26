@@ -31,6 +31,15 @@ pub fn Alerts.add(mut a: Alerts, result: Outcome, now: u64) {
     a.due = std.num.min(now + 2000000000, a.limit)
 }
 
+// A password may be supplied or dismissed while a summary waits for
+// other work or for notification permission. Keep the unrelated results.
+pub fn Alerts.resolve_password(mut a: Alerts) -> bool {
+    if !a.password { return false }
+    a.password = false
+    if a.saved == 0 && a.failed == 0 && a.extracted == 0 { a = Alerts {} }
+    true
+}
+
 // Combine unsent count summaries without retaining message strings.
 // The earliest deadline still wins if the merged alert is scheduled.
 pub fn Alerts.merge(mut a: Alerts, more: Alerts) {

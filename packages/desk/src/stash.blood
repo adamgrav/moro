@@ -469,16 +469,19 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
 // Undo holds only sealed rows. A second edit replaces the undo slot.
 fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { SQL, Timer } fails { Fault } {
     let removed: Vec<Saved> = Vec.new()
+    let drop: Set<u64> = Set.new()
     let interrupt = false
     for entry in s.q.stash {
-        if !ids.contains(entry.id) { continue }
-        if entry.state == .Checking && s.scanning == entry.batch {
-            interrupt = true
-        }
-        removed.push(entry.clone())
+        // Retrying a failed link creates a temporary Checking row. Cancel
+        // it in the same commit, even if it is waiting behind a challenge.
+        let dependent = entry.state == .Checking && entry.replaces != 0 && ids.contains(entry.replaces)
+        if !dependent && !ids.contains(entry.id) { continue }
+        let _ = drop.insert(entry.id)
+        if entry.state == .Checking && s.scanning == entry.batch { interrupt = true }
+        if !dependent { removed.push(entry.clone()) }
     }
     if removed.is_empty() { return }
-    s.q.edit_stash(db, ids, Vec.new())?
+    s.q.edit_stash(db, drop, Vec.new())?
     if interrupt { s.stop_listing(bus) } else { s.prune_reviews() }
     s.undo = move removed
     s.undo_until = seconds() + 12
@@ -491,10 +494,19 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
     if s.undo.is_empty() || seconds() >= s.undo_until { return }
     let known: Set<str> = Set.new()
     for j in s.q.jobs { let _ = known.insert_str_view(j.fingerprint) }
-    for entry in s.q.stash { let _ = known.insert_str_view(entry.fingerprint) }
+    let provisional: Set<str> = Set.new()
+    for entry in s.q.stash {
+        if entry.state == .Checking && entry.replaces != 0 {
+            let _ = provisional.insert_str_view(entry.fingerprint)
+        } else { let _ = known.insert_str_view(entry.fingerprint) }
+    }
     let saved: Vec<Saved> = Vec.new()
     for entry in s.undo {
-        if !known.contains(entry.fingerprint) { saved.push(entry.clone()) }
+        if known.contains(entry.fingerprint) { continue }
+        // A proposed replacement may still fail without saving anything.
+        // Its URL can suppress a duplicate check, never a saved link.
+        if entry.state == .Checking && provisional.contains(entry.fingerprint) { continue }
+        saved.push(entry.clone())
     }
     let n = saved.len()
     s.q.edit_stash(db, Set.new(), move saved)?

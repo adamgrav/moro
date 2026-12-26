@@ -101,6 +101,10 @@ fn Session.next_password(mut s: Session) {
         let id = s.prompts.pop() ?? break
         if s.q.find(id) is .Some(i) && !s.q.jobs[i].issue.is_empty() { s.locked = id }
     }
+    if s.locked == 0 {
+        let _ = s.alerts.resolve_password()
+        if s.missed.resolve_password() { s.format_hint(!s.q.prefs.notifications) }
+    }
 }
 
 fn Session.answer_password(mut s: Session, bus: Bus, db: Store, i: u64, password: str) needs { Library } fails { Fault } {

@@ -36,11 +36,20 @@ fn Session.undelivered(mut s: Session, denied: bool) {
         s.missed.merge(s.alerts)
         s.alerts = moro.Alerts {}
     }
+    // A reply may arrive after the password was supplied or dismissed.
+    // Keep the in-flight delivery until its native callback arrives.
+    if s.locked == 0 && s.prompts.is_empty() { let _ = s.missed.resolve_password() }
+    s.format_hint(denied)
+}
+
+fn Session.format_hint(mut s: Session, denied: bool) {
     let counts = s.missed
     if counts.take(std.u64.MAX, false) is .Some(summary) {
         let prefix = if denied { "Notifications off" } else { "Couldn’t send notification" }
         s.alert_hint = "$prefix · ${summary.body}"
-    } else if denied { s.alert_hint = "Notifications off · Allow Moro in System Settings" }
+    } else {
+        s.alert_hint = if denied { "Notifications off · Allow Moro in System Settings" } else { "" }
+    }
 }
 
 // Keep the first summary until the asynchronous permission sheet resolves.

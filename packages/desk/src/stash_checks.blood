@@ -77,6 +77,64 @@ fn check_overlapping_pastes(path: str) needs { Library, Work } fails { Fault } {
     assert fresh.stash[2].state == .Ready && bus.tools.len() == 0 && bus.jobs.len() == 0
 }
 
+// A pending replacement is provisional. Removing the bookmark also
+// dismisses that work, and Undo only restores the original sealed row.
+fn check_retry_undo(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/retry-undo.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let broken = "https://mega.nz/folder/no_key"
+    s.inspect(bus, db, mut vault, broken, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert s.q.stash.len() == 1 && s.q.stash[0].state == .Blocked
+    let original = s.q.stash[0].id
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(original)
+    // Late failure on a retry of the same URL. Undo before the reply.
+    s.retry_saved(bus, db, mut vault, 0)?
+    let failed = mock_listing(bus)?
+    assert !failed.failed.is_empty() && s.q.stash[1].replaces == original
+    s.unstash(bus, db, ids)?
+    s.restore(db)?
+    s.scan_done(bus, db, mut vault, move failed)
+    s.tick(bus, db, mut vault)?
+    let saved = db.load(path)?
+    assert saved.stash.len() == 1 && saved.stash[0].id == original
+    assert saved.stash[0].state == .Blocked && vault.open(original, saved.stash[0].sealed)?.url == broken
+    // A replacement may have succeeded before it saw the cancellation.
+    // Its result must not undo the removal, even after a relaunch.
+    s.inspect(bus, db, mut vault, "https://example.net/replacement", false, original)?
+    let late = mock_listing(bus)?
+    assert late.items.len() == 1
+    s.unstash(bus, db, ids)?
+    assert bus.stopped(0) && db.load(path)?.stash.is_empty()
+    s.scan_done(bus, db, mut vault, move late)
+    s.tick(bus, db, mut vault)?
+    assert db.load(path)?.stash.is_empty() && s.undo.len() == 1
+    s.restore(db)?
+    assert s.q.stash.len() == 1 && s.q.stash[0].id == original
+    // A proposed replacement for a different bookmark can have the
+    // same URL. It must not suppress Undo if that attempt later fails.
+    s.inspect(bus, db, mut vault, "https://mega.nz/folder/other", false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let other = s.q.stash[1].id
+    assert s.q.stash[1].state == .Blocked
+    s.unstash(bus, db, ids)?
+    s.inspect(bus, db, mut vault, broken, false, other)?
+    let retry = mock_listing(bus)?
+    s.restore(db)?
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, move retry)
+    s.tick(bus, db, mut vault)?
+    let both = db.load(path)?
+    assert both.stash.len() == 2 && both.stash[0].id == original && both.stash[1].id == other
+    assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
     check_folder_churn()
     let db = Store.open("$path/inspections.db")?
@@ -240,6 +298,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_overlapping_pastes(path)?
+    check_retry_undo(path)?
     check_inspection_edits(path)?
     check_share_refresh(path)?
     check_import_feedback(path)?

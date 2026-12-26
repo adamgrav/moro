@@ -61,6 +61,12 @@ bench-workers peer="": native
     blood build desk.rig.main --release -o .work/worker-test
     python3 -Bu tests/worker_bench.py .work/worker-test .work/usage {{if peer == "" { "" } else { "--jdownloader " + quote(peer) }}}
 
+# Observe power assertions for the test process only. Does not sleep the Mac.
+test-power: native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/power
+    python3 -B tests/power.py .work/power
+
 # A private, hidden AppKit window and process-only idle statistics.
 bench-idle peer="": native
     mkdir -p .work

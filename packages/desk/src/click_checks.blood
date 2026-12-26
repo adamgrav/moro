@@ -81,12 +81,26 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     ui.show(mut s)
     ui.click(mut s, bus, db, mut vault, HIDE_BANNER)?
     assert s.alert_hint.is_empty()
+    // Stale reminders must not appear in a later notification failure.
+    s.locked = 17
+    s.alerts.add(.Password, 1)
+    assert s.next_notice(60000000003, true).is_some()
+    s.locked = 0
+    s.next_password()
     s.alerts.add(.Saved, 1)
+    assert s.next_notice(60000000003, false).is_none() && s.posting.due != 0
+    pump.environment(mut s, bus, db, 512)?
+    assert s.posting.due == 0 && s.alert_hint.is_empty()
+    s.locked = 18
+    s.alerts.add(.Password, 1)
     assert s.next_notice(60000000003, false).is_some()
     // Permission withdrawn while a second outcome is arriving.
     s.alerts.add(.Failed, 1)
     pump.environment(mut s, bus, db, 32)?
-    assert s.alert_hint.contains("1 file saved") && s.alert_hint.contains("1 item failed")
+    assert s.alert_hint.contains("Archive password needed")
+    s.locked = 0
+    s.next_password()
+    assert s.alert_hint == "Notifications off · 1 item failed · 1 file saved"
     assert s.posting.due == 0 && !db.load("")?.prefs.notifications && s.notice.is_empty()
     s.q.prefs.notifications = true
     db.settings(s.q.prefs)?
@@ -355,6 +369,28 @@ pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env,
     } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
 }
 
+// The parent samples only this process's power assertions between steps.
+// Never put the machine to sleep or change its energy settings.
+fn power_check(mut s: Session) needs { Interface } fails { Fault } {
+    Mac.observe()
+    let dir = s.q.prefs.destination.clone()
+    for step in ["disabled", "busy", "busy-again", "paused", "offline", "extracting", "sleeping", "awake", "shutdown"] {
+        s.q.prefs.stay_awake = step != "disabled"
+        s.sleeping = step == "sleeping"
+        s.disconnected = step == "offline" || step == "extracting"
+        s.unpacking = if step == "extracting" { 1 } else { 0 }
+        let busy: u64 = if step == "paused" || step == "extracting" { 0 } else { 1 }
+        if step == "shutdown" { Mac.unobserve() }
+        else { Mac.prevent_sleep(if s.prevent_sleep(busy) { 1 } else { 0 }) }
+        io(try std.sys.write_text("$dir/$step", "1"))?
+        let start = std.sys.Clock.now()
+        while present("$dir/$step.ok").is_none() {
+            if std.sys.Clock.now() - start > 10000000000 { fail fault("Power check timed out") }
+            std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+        }
+    }
+}
+
 fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, length: u64) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
@@ -370,7 +406,8 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
-        if mode == "idle" || mode == "idle-long" {
+        if mode == "power" { try power_check(mut s) }
+        else if mode == "idle" || mode == "idle-long" {
             try idle_check(mut ui, mut s, bus, db, mut vault, if mode == "idle" { 36000000000 } else { 190000000000 })
         }
         else if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }

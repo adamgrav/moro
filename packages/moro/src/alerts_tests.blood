@@ -22,6 +22,19 @@ test "a password and failures notify during a busy queue without a message per r
     assert a.due == 0
 }
 
+test "resolving the last prompt preserves download counts and suppresses empty alerts" {
+    let a = moro.Alerts {}
+    assert !a.resolve_password()
+    a.add(.Password, 1)
+    assert a.resolve_password() && a.due == 0 && a.take(std.u64.MAX, false).is_none()
+    a.add(.Password, 9000000000)
+    a.add(.Saved, 9500000000)
+    assert a.resolve_password() && !a.resolve_password()
+    assert a.due == 11500000000 && a.take(std.u64.MAX, true).is_none()
+    let msg = a.take(std.u64.MAX, false) ?? moro.Notice { title: "", body: "" }
+    assert msg.title == "Files ready" && msg.body == "1 file saved"
+}
+
 test "continuous failures cannot starve the first alert" {
     let a = moro.Alerts {}
     for i in 0..8 { a.add(.Failed, i * 1000000000) }

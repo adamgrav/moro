@@ -153,6 +153,7 @@ fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
         q.jobs[i].publish(db, Receipt { size: 0, name: "" })?
     }
     let s = Session.new(move q, test_decoder(bin)?)
+    s.q.prefs.notifications = true
     s.checking = "Waiting for a site answer"
     s.prompt = .Some(Challenge { password: true, retry: false })
     for k in 0..2 {
@@ -173,6 +174,9 @@ fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
     s.apply(bus, db, mut vault, .Locked { id, issue: fault("Synthetic stop") })?
     s.tick(bus, db, mut vault)?
     assert s.locked == s.q.jobs[1].id && s.prompt.is_some() && s.passwords.is_empty()
+    let pending = s.alerts
+    let .Some(prompt) = pending.take(std.u64.MAX, true) else { fail fault("Missing reminder") }
+    assert prompt.body == "Archive password needed · 1 item failed"
     let .Ok(retry) = bus.tools.try_recv() else { fail fault("No retry was scheduled") }
     let .Expand { id: again, password, .. } = retry else { fail fault("Unexpected task") }
     assert password == "one-use-answer" && again == s.q.jobs[2].id
@@ -184,6 +188,9 @@ fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
     s.checking = ""
     s.prompt = .None
     s.locked = 0
+    s.tick(bus, db, mut vault)?
+    let .Some(done) = s.alerts.take(std.u64.MAX, true) else { fail fault("Missing failure counts") }
+    assert done.body == "2 items failed"
     assert s.unpack(bus, db, 0, "")?
     let .Ok(current) = bus.tools.try_recv() else { fail fault("Missing manual extraction") }
     let .Expand { id: active, .. } = current else { fail fault("Unexpected task") }
