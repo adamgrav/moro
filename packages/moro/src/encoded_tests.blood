@@ -19,6 +19,22 @@ test "filters tokens, joins decoded results with newlines" {
     assert(moro.decoded_text("just words") == "")
 }
 
+test "discovers tokens inside wrappers and sentence punctuation" {
+    let token = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg/cT0xJnI9Mg=="
+    let want = "??https://example.com/path?q=1&r=2"
+    assert(moro.decoded_text("($token).") == want)
+    assert(moro.decoded_text("[$token]") == want)
+    assert(moro.decoded_text("{$token}") == want)
+    assert(moro.decoded_text("<$token>") == want)
+    assert(moro.decoded_text("\"$token\"") == want)
+    assert(moro.decoded_text("'$token'") == want)
+    assert(moro.decoded_text("`$token`") == want)
+    assert(moro.decoded_text("see $token.") == want)
+    assert(moro.decoded_text("$token,") == want)
+    let url_token = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg_cT0xJnI9Mg=="
+    assert(moro.decoded_text("($url_token).") == want)
+}
+
 test "skips non-UTF8, implausible, oversized, and nested encodings" {
     let bad_utf8 = "aHR0cDovL/8="
     assert(moro.decoded_text(bad_utf8) == "")
