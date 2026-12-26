@@ -11,6 +11,14 @@ struct Batch {
     errors: Vec<str>
     failed: Vec<Miss> = Vec.new()
     resolved_posts: Vec<str> = Vec.new()
+    mega_after: u64 = 0
+}
+
+// Metadata replies can carry the same provider wait as a transfer.
+// Retain results from the current reply, then stop probing other MEGA
+// links in this paste. Direct links are independent.
+fn Batch.remember_wait(mut b: Batch, limited: bool, wait: u64) needs { std.sys.Clock } {
+    if limited { b.mega_after = std.num.max(b.mega_after, seconds() + wait + 1) }
 }
 
 fn Batch.miss(mut b: Batch, link: str, message: str) {
@@ -127,7 +135,7 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
     request.push("]")
     let response = command(w, api, "", request, { => stopped(cancel, 0) })?
     let root = std.json.Cursor.new(response.view_of())
-    if (try root.as_i64()) is .Ok(_) { check_reply(root)?; fail invalid_reply() }
+    check_reply(root)?
     for share in shares {
         try {
             let .Some(obj) = root.next_elem() ?? fail invalid_reply() else { fail invalid_reply() }
@@ -136,14 +144,18 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
             let info = read_ticket(obj, FileKey.open(raw.view_of())?)?
             let source = Source { id: share.handle.clone(), key: share.key.clone() }
             b.push(Item { source, host: "mega.nz", name: info.name, size: info.size }, mut seen)?
-        } catch { Fault { message, .. } => b.miss("https://mega.nz/file/${share.handle}#${share.key}", message) }
+        } catch { Fault { message, quota: limited, wait, .. } => {
+            b.remember_wait(limited, wait)
+            b.miss("https://mega.nz/file/${share.handle}#${share.key}", message)
+        } }
     }
 }
 
 fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } {
     if pending.is_empty() { return }
     b.files(api, pending, cancel, mut seen) catch {
-        Fault { message, .. } => {
+        Fault { message, quota: limited, wait, .. } => {
+            b.remember_wait(limited, wait)
             for share in pending { b.miss("https://mega.nz/file/${share.handle}#${share.key}", message) }
         }
     }
@@ -177,6 +189,8 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
         try {
             if addr.provider == .Mega {
                 let .Some(share) = moro.share(addr.path) else { fail bad_key() }
+                if share.folder { b.flush(api, mut pending, cancel, mut seen) }
+                if b.mega_after != 0 { fail fault(MEGA_LIMIT) }
                 if !share.folder {
                     pending.push(move share)
                     if pending.len() < LOOKUP_SIZE { continue }
@@ -184,7 +198,6 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                     b.flush(api, mut pending, cancel, mut seen)
                     continue
                 }
-                b.flush(api, mut pending, cancel, mut seen)
                 tell(updates, .Checking { at: i + 1, of: links.len() })
                 let listing = list_mega(api, share, { => stopped(cancel, 0) })?
                 if listing.len() > MAX_ROWS - b.items.len() { fail fault("Selection is larger than 20,000 files") }
@@ -197,7 +210,10 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                 b.flush(api, mut pending, cancel, mut seen)
                 b.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
             }
-        } catch { Fault { message, .. } => b.miss(link, message) }
+        } catch { Fault { message, quota: limited, wait, .. } => {
+            b.remember_wait(limited, wait)
+            b.miss(link, message)
+        } }
         if b.items.len() >= MAX_ROWS && i + 1 < links.len() {
             for k in (i + 1)..links.len() { b.miss(links[k], "Stash is full") }
             break

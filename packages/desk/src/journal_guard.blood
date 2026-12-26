@@ -37,7 +37,11 @@ fn Session.drain(mut s: Session, bus: Bus) needs { std.sys.Clock } {
                 }
             }
             .Ask { .. } => { let _ = bus.answers.send(.None) }
-            .Listed { .. } => { s.checking = ""; bus.clear(0) }
+            .Listed { batch } => {
+                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, batch.mega_after)
+                s.checking = ""
+                bus.clear(0)
+            }
             .Expanded { id } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
             _ => ()
         }

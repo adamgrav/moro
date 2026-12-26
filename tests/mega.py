@@ -330,6 +330,55 @@ def inspect(binary):
             worker.join()
 
 
+def inspection_wait(binary):
+    """Check mixed, top-level and HTTP quota signals before transfer."""
+    file = File(111)
+    good = {"s": 111, "at": file.attr}
+    folder = "https://mega.nz/folder/Folder01#" + b64(SHARE)
+    nodes = [f"https://mega.nz/file/node{i:04d}#{file.key}" for i in range(4)]
+    web = "https://example.net/web.bin"
+    for mode, seconds in (("mixed", 62), ("object", 86), ("scalar", 3600),
+                          ("http", 47), ("folder", 73)):
+        calls = []
+
+        class Handler(_Handler):
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(request)
+                if mode == "mixed":
+                    # Quota, success, longer wait in one response.
+                    return self._send(200, {}, json.dumps([{"e": -17, "tl": 60}, good,
+                                                            {"e": -17, "tl": seconds}]).encode())
+                if len(calls) == 1:
+                    return self._send(200, {}, json.dumps([good]).encode())
+                if mode == "http":
+                    return self._send(509, {"Retry-After": str(seconds)})
+                error = {"e": -17, "tl": seconds}
+                reply = -17 if mode == "scalar" else [error] if mode == "folder" else error
+                self._send(200, {}, json.dumps(reply).encode())
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
+            base = f"http://127.0.0.1:{server.server_port}"
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+            thread.start()
+            try:
+                if mode == "mixed":
+                    urls = [*nodes[:3], folder, web]
+                elif mode == "folder":
+                    urls = [nodes[0], web, folder, *nodes[1:3]]
+                else:
+                    urls = [nodes[0], web, *nodes[1:3], folder]
+                (Path(tmp) / "links").write_text("\n".join(urls))
+                p = subprocess.run([binary, base, tmp, "inspection-wait", str(seconds)],
+                                   capture_output=True, timeout=10)
+                assert p.returncode == 0, (mode, p)
+                assert len(calls) == (1 if mode == "mixed" else 2), (mode, calls)
+            finally:
+                server.shutdown()
+                thread.join()
+    print("MEGA metadata waits persist without blocking independent web transfers")
+
+
 def process_restart(binary, resume=None):
     # Hold the first response open until the test process is forcibly closed.
     file = File(1618890)
@@ -444,6 +493,7 @@ def verify(binary):
     check(binary, File(50), "oversize", b"disk space")
     process_restart(binary)
     inspect(binary)
+    inspection_wait(binary)
     folders(binary, File(164761))
     for size in (0, 1, 15, 16, 17, 131072, 393215, 393216, 4718592):
         check(binary, File(size))

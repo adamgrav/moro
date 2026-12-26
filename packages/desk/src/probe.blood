@@ -52,6 +52,10 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             io(try std.sys.Stdio.write_out(std.text.join(links, "\n")))?
             return 0
         }
+        if args[2] == "inspection-wait" {
+            check_inspection_wait(folder, args[0], std.num.parse_u64(args[3]) ?? return 2)?
+            return 0
+        }
         if args[2] == "inspect" {
             let bus = Bus.new()
             defer Bus.free(move bus)

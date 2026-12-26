@@ -408,6 +408,17 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     bus.clear(0)
     s.checking = ""
     s.changed = true
+    // A canceled review may still have learned a provider deadline.
+    if batch.mega_after > s.q.prefs.mega_after {
+        s.q.prefs.mega_after = batch.mega_after
+        s.q.quota_probe = 0
+        s.schedule = true
+        if move (try db.settings(s.q.prefs)) is .Err(reason) {
+            s.scanning = 0
+            s.freeze(bus, reason)
+            return
+        }
+    }
     if s.scanning == 0 { return }
     let review = s.reviews.remove(s.scanning)
     if s.paste_batch == s.scanning && review && !batch.items.is_empty() { s.paste_batch = 0 }

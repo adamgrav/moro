@@ -44,6 +44,8 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     s.reopen_at = 0
     s.tick(bus, db, mut vault)?
     assert s.blocked() && bus.jobs.len() == 2
+    let delayed = seconds() + 3600
+    tell(bus.updates, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new(), mega_after: delayed } })
     tell(bus.updates, .Problem { id: b, issue: Fault { message: "Later", wait: 1800, retry: true } })
     s.tick(bus, db, mut vault)?
     assert s.blocked() && s.writers.is_empty() && !bus.stopped(b)
@@ -51,9 +53,23 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     s.reopen_at = 0
     s.tick(bus, db, mut vault)?
     assert !s.blocked() && s.q.jobs[0].phase == .Done
+    assert db.load(path)?.prefs.mega_after == delayed
     assert s.q.jobs[1].phase == .Waiting && s.q.jobs[1].after > seconds() + 1700
     assert present("$path/Pressure-0-1").is_none()
     s.tick(bus, db, mut vault)?
     assert bus.jobs.len() == 2 && db.load(path)?.jobs[0].sealed.is_empty()
     s.forget(bus, db, 1)?
+
+    // This listing has already acknowledged its worker slot. A full
+    // queue must not wait forever for a second acknowledgement.
+    db.run(c"CREATE TRIGGER reject_wait BEFORE UPDATE ON queue WHEN NEW.id=0 BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
+    s.scanning = 12
+    s.checking = "Checking links…"
+    s.scan_done(bus, db, mut vault, Batch { items: Vec.new(), errors: Vec.new(), mega_after: delayed + 1 })
+    assert s.blocked() && s.scanning == 0 && s.checking.is_empty()
+    assert db.load(path)?.prefs.mega_after == delayed
+    db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_wait")?
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && db.load(path)?.prefs.mega_after == delayed + 1
 }

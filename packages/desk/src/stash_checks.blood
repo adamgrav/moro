@@ -1,5 +1,36 @@
 namespace desk
 
+// Feed an actual metadata reply through Stash and reopen the same queue.
+// Deliberately omit worker startup so any early transfer is observable.
+fn check_inspection_wait(folder: str, api: str, wait: u64) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$folder/wait.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(folder)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let start = seconds()
+    s.inspect(bus, db, mut vault, std.sys.Fs.read_text("$folder/links") ?? fail fault("Missing links"), true, 0)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("No inspection scheduled") }
+    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    let batch = preview(Origins { mega: api.clone() }, links, bus.updates, bus.answers, bus.cancel)
+    assert batch.mega_after >= start + wait + 1 && batch.mega_after <= seconds() + wait + 1
+    assert batch.failed.len() == 3 && batch.items.len() == 2
+    for miss in batch.failed { assert miss.reason.contains("quota") }
+    s.scan_done(bus, db, mut vault, move batch)
+    assert bus.jobs.len() == 0 && s.q.stash.len() == 5
+    let .Some(selection) = s.result else { fail fault("Missing inspection results") }
+    assert s.q.add(db, mut vault, selection.items)? == 2
+    let restarted = Session.new(db.load(folder)?, Decoder { bin: "", profile: "" })
+    assert restarted.q.prefs.mega_after == s.q.prefs.mega_after
+    restarted.tick(bus, db, mut vault)?
+    assert bus.jobs.len() == 1 && restarted.wake == restarted.q.prefs.mega_after
+    assert restarted.q.jobs[0].phase == .Queued && restarted.q.jobs[1].phase == .Busy
+    let .Ok(web) = bus.jobs.try_recv() else { fail fault("Missing web transfer") }
+    assert web.source.url.ends_with("/web.bin")
+}
+
 // Take the worker message out of its channel. This lets us verify exactly
 // what is submitted on restart without contacting any provider.
 fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
@@ -29,7 +60,10 @@ fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
     let _ = removed.insert(s.q.stash[0].id)
     s.unstash(bus, db, removed)?
     assert bus.stopped(0)
+    late.mega_after = seconds() + 370
+    let deadline = late.mega_after
     s.scan_done(bus, db, mut vault, move late)
+    assert db.load(path)?.prefs.mega_after == deadline
     s.tick(bus, db, mut vault)?
     assert db.load(path)?.stash.len() == 1 && s.q.stash[0].state == .Blocked
     assert bus.tools.len() == 0 && s.result.is_none()
