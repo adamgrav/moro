@@ -126,18 +126,25 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
         step = std.num.min(step + 131072, CHUNK)
         target = std.num.min(step, size - pos)
     }
-    if existing != pos { io(try std.sys.Fs.truncate(fd, pos))? }
-    progress(pos, size)
+    // Keep the unwitnessed tail of the current integrity chunk on disk too.
+    // Re-read it for the same final MAC and resume CTR at a block boundary.
+    let fill: u64 = if existing <= size { (existing - pos) / 16 * 16 } else { 0 }
+    let start = pos + fill
+    if existing != start { io(try std.sys.Fs.truncate(fd, start))? }
+    progress(start, size)
     if pos < size {
-        let stream = key.stream(pos)?
+        part.clear()
+        if fill > 0 && (io(try std.sys.Fs.read_at(fd, pos, fill, mut part))? != fill || part.len() != fill) {
+            fail fault("Couldn't check the partial file")
+        }
+        let stream = key.stream(start)?
         defer { let _ = AES.release(stream) }
-        w.start(Request { url: "${info.storage}/$pos-${size - 1}" })?
+        w.start(Request { url: "${info.storage}/$start-${size - 1}" })?
         let buf = std.bytes.Bytes.zeroed(WINDOW)
         let n = w.read(mut buf, stopped)?
         let status = w.status()
         if status != 200 && status != 206 { fail mega_error(w, status) }
         part.resize(CHUNK, 0)
-        let fill: u64 = 0
         while n > 0 {
             if n > size - pos - fill { fail invalid_reply() }
             let at: u64 = 0
@@ -145,13 +152,13 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
                 let take = std.num.min(target - fill, n - at)
                 let used: u64 = 0
                 if AES.update(stream, buf.view_range(at, at + take), mut part.slice_mut(fill, fill + take), mut used) != 0 || used != take { fail bad_key() }
+                write_block(fd, pos + fill, part.view_range(fill, fill + take))?
                 at += take
                 fill += take
                 if fill == target {
                     let end = (target + 15) / 16 * 16
                     for i in target..end { part.set(i, 0) }
                     state.absorb(key, part.view_range(0, end))?
-                    write_block(fd, pos, part.view_range(0, target))?
                     pos += target
                     step = std.num.min(step + 131072, CHUNK)
                     target = std.num.min(step, size - pos)

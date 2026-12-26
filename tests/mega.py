@@ -101,8 +101,13 @@ def serve(file, mode=""):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
             data = file.content[start:]
             size = len(data)
-            if mode == "cut" and len(offsets) == 1:
+            if mode in ("cut", "bad-prefix") and len(offsets) == 1:
                 data = data[:777777]
+                if mode == "bad-prefix":
+                    data = data[:700000] + bytes([data[700000] ^ 1]) + data[700001:]
+                self.close_connection = True
+            if mode == "flaky" and len(data) > 40009:
+                data = data[:40009]
                 self.close_connection = True
             if mode == "corrupt":
                 data = data[:-1] + bytes([data[-1] ^ 1])
@@ -123,7 +128,7 @@ def check(binary, file, mode="", expected=None):
     with serve(file, mode) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "key").write_text("/file/xxxxxxxx#" + file.key)
-        result = subprocess.run([binary, base, tmp, "mega"], capture_output=True, timeout=15)
+        result = subprocess.run([binary, base, tmp, "flaky" if mode == "flaky" else "mega"], capture_output=True, timeout=15)
         assert calls, result
         if expected is not None:
             assert result.returncode == 1 and expected in result.stderr, result
@@ -132,7 +137,9 @@ def check(binary, file, mode="", expected=None):
             assert result.returncode == 0, (len(file.data), mode, result)
             assert (folder / file.name).read_bytes() == file.data
         if mode == "cut":
-            assert offsets == [0, 393216], offsets
+            assert offsets == [0, 777776], offsets
+        if mode == "flaky":
+            assert offsets == [0, 40000, 80000, 120000, 160000], offsets
         if mode == "bad":
             assert not offsets
 
@@ -181,6 +188,8 @@ def verify(binary):
         check(binary, File(size))
     file = File(7021001)
     check(binary, file, "cut")
+    check(binary, file, "bad-prefix", b"integrity")
+    check(binary, File(164761), "flaky")
     for mode, expected in (("bad", b"key"), ("gone", b"available"),
                            ("quota", b"Quota 321"), ("time", b"Quota 56"),
                            ("corrupt", b"integrity")):

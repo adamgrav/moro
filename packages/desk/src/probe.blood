@@ -41,7 +41,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
         }
         let stage = Stage.make(folder)?
         defer stage.discard()
-        if args[2] == "mega" || args[2] == "folder" {
+        if args[2] == "mega" || args[2] == "folder" || args[2] == "flaky" {
             let path = std.sys.Fs.read_text("$folder/key") ?? fail bad_key()
             let .Some(share) = moro.share(path) else { fail bad_key() }
             let source = Source { id: share.handle.clone(), key: share.key.clone() }
@@ -50,10 +50,14 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
                 for item in items { io(try std.sys.Stdio.write_out("${item.path}/${item.name}\n"))? }
                 source = items[0].source.clone()
             }
-            let receipt = mega(args[0], source, stage, { => false }, { _, _ => () }) catch {
-                Fault { quota: true, wait, .. } => fail fault("Quota $wait")
-                Fault { retry: true, .. } => mega(args[0], source, stage, { => false }, { _, _ => () })?
-                _ => ?
+            let retries: u64 = if args[2] == "flaky" { 5 } else { 1 }
+            let receipt = loop {
+                let ready = mega(args[0], source, stage, { => false }, { _, _ => () }) catch {
+                    Fault { quota: true, wait, .. } => fail fault("Quota $wait")
+                    Fault { retry: true, .. } if retries > 0 => { retries -= 1; continue }
+                    _ => ?
+                }
+                break ready
             }
             if stage.publish("$folder/${receipt.name}", receipt.size)? { return 0 }
             return 2
