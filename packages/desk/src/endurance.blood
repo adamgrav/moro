@@ -18,8 +18,10 @@ fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) nee
             let ready = true
             for i in accepted..count {
                 let j = s.q.jobs[i]
-                if j.phase == .Failed || (j.phase == .Done && !j.issue.is_empty()) { fail fault(j.issue) }
-                if j.phase != .Done || j.pending { ready = false }
+                // A surviving decoder may still hold the output after
+                // relaunch. The timer must release it before the batch ends.
+                if j.phase == .Failed || (j.phase == .Done && !j.issue.is_empty() && !j.archive_wait()) { fail fault(j.issue) }
+                if j.phase != .Done || j.pending || j.archive_wait() { ready = false }
                 else { assert j.sealed.is_empty() && (!j.name.ends_with(".zip") || !j.extracted.is_empty()) }
             }
             if ready {
