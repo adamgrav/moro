@@ -43,3 +43,7 @@ preview: native
     mkdir -p .work
     blood build desk.preview.main --dev -o .work/preview
     .work/preview .work
+
+# Instrument the worker and AppKit test programs in separate runs.
+test-sanitizers: native
+    bash scripts/sanitizers.sh
