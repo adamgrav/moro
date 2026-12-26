@@ -25,7 +25,7 @@ just package
 
 | Area | Evidence |
 | --- | --- |
-| Portable logic | 75 uncached Blood tests, including mixed text, the overflow signal at 20,001 links, safe names, volume ordering, queue admission, [same-name roots and 20,000 nested files](../packages/moro/src/outline_tests.blood) |
+| Portable logic | 81 uncached Blood tests on macOS and Linux, including adaptive range decisions, mixed text, the overflow signal at 20,001 links, safe names, volume ordering, queue admission, [same-name roots and 20,000 nested files](../packages/moro/src/outline_tests.blood) |
 | Plain paste | [Three launches of an AppKit test host](../tests/outline.py) with one private database and test key. ⌘V shows no Review and fetches no file body. Reopen, search by folder, verify hidden selections, remove, undo and start just one nested file. Verify the bytes and the collision suffix on a third launch. No private paste text or link keys in the journal or output |
 | Failure and recovery | [Bookmark tests](../packages/desk/src/stash_checks.blood) exercise interrupted inspection, a canceled replacement, a late reply, renamed, missing and returning children, a removed public share and a rollback between inserting jobs and deleting bookmarks. The desktop test checks independent ⇧⌘V selection, Save for Later and an editable draft after SQLite refuses a write |
 | Folder controls | [Journal checks](../packages/desk/src/journal_checks.blood) cover failed edits, a parent pause across relaunch, a separate manual pause, busy removal, a swapped partial left untouched, and a waiting archive protected during history cleanup |
@@ -101,9 +101,9 @@ python3 -Bu tests/range_matrix.py .work/sample --mib 160 --profiles wan lanes sh
   --rounds 3 --plans 4x4 8x2 8x4/2048 8x8/2048
 ```
 
-### Production range policy
+### Initial fixed-window policy
 
-A second pass measured the actual one-file `auto` plan. This table uses the default 64 MiB input, three repetitions per cell and the same bottleneck models as above. All rates are medians in MiB/s. The single GET has no per-range size limit.
+A second pass measured the one-file `auto` plan before adaptive switching. This table uses the default 64 MiB input, three repetitions per cell and the same bottleneck models as above. All rates are medians in MiB/s. The single GET has no per-range size limit.
 
 | Bottleneck | Single GET | 2 × 4 MiB | 4 × 4 MiB | Auto (8 × 2 MiB) | 8 × 4 MiB¹ |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -112,9 +112,46 @@ A second pass measured the actual one-file `auto` plan. This table uses the defa
 | Delayed with shared cap | 15.66 | 24.10 | 45.77 | 54.89 | 59.65 |
 | One slow request | 5.97 | 29.32 | 47.23 | 82.25 | 65.50 |
 
-The same executable also verified the automatic plan at 4, 15, 16, 32, 63, 64, 66 and 128 MiB on unpaced and cold per-connection fixtures. A short file can lose more to additional connections than it gains in parallel transfer. Policy is fixed at admission and reevaluated on resume. The single-file results do not describe four concurrent files.
+The same executable also verified the automatic plan at 4, 15, 16, 32, 63, 64, 66 and 128 MiB on unpaced and cold per-connection fixtures. A short file can lose more to additional connections than it gains in parallel transfer. That earlier version fixed its policy at admission and reevaluated it on resume. The single-file results do not describe four concurrent files.
 
 [Connection reuse](../tests/mega_reuse.py) was measured separately on 24 small encrypted files across two simulated routes with a shared origin for metadata and storage. Six paired trials in alternating order reduced connections from 24 to 4. With a 25 ms delay per new connection, median elapsed time fell from 1.063 s to 0.393 s. Without that delay, the medians were 0.234 s and 0.237 s. The suite also forces the origin to drop a connection.
+
+### Adapting to response delays
+
+The first storage response can arrive quickly even when every subsequent request on that connection takes much longer. The [range tests](../packages/moro/src/ranges_tests.blood) exercise the cost comparison, two-response rule, expiry, server identity, network route, and the requirement for fresh evidence on each file. A [completed request](../packages/desk/native/curl.c) supplies timing to the Blood policy. Receive buffering and waiting for earlier ranges can affect body times. The policy estimates delivered throughput and does not measure a server’s available bandwidth directly.
+
+The [fixture](../tests/mega.py) checks shortened, corrupted and quota-denied suffixes. A forced quit 777,777 bytes into the suffix retains the contiguous prefix. The next process requests a new ticket, resumes on a 16-byte boundary and verifies the whole file. `just bench-batch` also forces a nonzero resume, delays consecutive responses in each of eight positions, and checks that every byte in the retry belongs to exactly one interval. The last two cases finish with 2 MiB plus one byte and with a single byte respectively.
+
+On the 128 MiB loopback file, delaying the start of each response made the fixed window slower than a single GET. Each socket delivered 64 MiB/s once its response began. Medians use two runs of each plan, including the first response and final sync.
+
+| Delay before data | One GET | Fixed 8 × 2 MiB | Adaptive | Adaptive requests |
+| --- | ---: | ---: | ---: | ---: |
+| 104 ms on a new socket, 740 ms on reuse | 59.71 MiB/s | 22.31 MiB/s | 39.23 MiB/s | 18 |
+| 930 ms every time | 43.21 MiB/s | 14.70 MiB/s | 27.94 MiB/s | 10 |
+
+The fixed window used 64 requests in both cases. With response delays set to 35–65 ms, the adaptive plan kept all 32 requests on the earlier 64 MiB fixtures. It delivered medians of 91.82 MiB/s with independent rates, 53.90 with the shared cap, 54.96 with the delayed shared cap and 82.75 with a single slow request across three trials each.
+
+The same 104/740 ms model on a **1,400,000,037-byte file** gave the following two-run results in forward then reverse order. A file-backed generator kept memory use in the fixture down. All six outputs passed the integrity check and SHA-256 comparison, including the last partial block. The origin logged complete coverage with no overlap in every trial.
+
+| Plan | Median time | Median MiB/s | Requests | Median peak RSS, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Single GET | 20.99 s | 63.61 | 1 | 11.25 |
+| Fixed 8 × 2 MiB | 64.94 s | 20.56 | 668 | 24.25 |
+| Adaptive | 22.13 s | 60.33 | 18 | 25.60 |
+
+The delay before switching matters less as file size increases. These are controlled results. The [live comparison](#live-mega-measurements) used a smaller public file on a real connection.
+
+An early prototype reused a good outcome for a full minute without checking the next file. On a synthetic 30 MiB/s per-connection link, the initial delay fell from 740 ms on file one to 15 ms for files two through four. Four serial 64 MiB downloads took 10.37 and 10.41 seconds with that prototype. Independently measuring every file took 5.03 and 5.06 seconds. **Moro now checks each file** before using the earlier result.
+
+Four more paired trials per condition alternated the order of the two adaptive workers. Each completed a queue of four files of 64 MiB plus zero to three bytes, one active file at a time. Both workers adapted during each transfer. The second could also recheck a previous success on the same origin. The table shows median queue time and total request counts.
+
+| Delays | Fresh measurement per file | Recheck after success | Requests, fresh / recheck |
+| --- | ---: | ---: | ---: |
+| 104 ms on a new socket, 740 ms on reuse | 10.56 s | 8.48 s | 56 / 24 |
+| 930 ms every time | 14.30 s | 12.22 s | 40 / 16 |
+| 740 ms, then 15 ms from file two | 5.07 s | 5.16 s | 109 / 109 |
+
+Rechecking costs a little time when the server recovers. It avoided repeating the first file’s decision on all three subsequent files. The [batch fixture](../tests/batch.py) also verifies that a route change discards the previous decision and the two routes use disjoint connections.
 
 ### Socket scheduling
 
@@ -191,6 +228,20 @@ The 20,000-file render also passed under AddressSanitizer. One slow capture init
 The optional live path accepts one authorized share on standard input and requires the exact byte count of a unique file within it. Each plan spends that many provider bytes, including a single-stream plan. A failed transfer stops the run. Never put a share in arguments or shell history. Keep links, source metadata, private captures and individual sample outputs out of the repository.
 
 On 26 December 2026 a single live pass with a 128,448,094-byte public SDK fixture produced 26.30, 47.26, 54.51 and 7.60 MiB/s in order for 4 × 4 MiB, one GET, 8 × 2 MiB and 2 × 4 MiB. All four outputs matched. The first-byte times ranged from 195 to 796 ms. Changing server, connection conditions or test order may dominate an individual run. The first attempt to compare with JDownloader returned a provider quota response before any payload arrived. Neither that wait nor a transfer that never started counts as a speed measurement.
+
+A later paired run compared the same 128,448,094-byte file on this Mac with the isolated JDownloader worker described below. Each side ran one file at a time. JDownloader used one chunk. The order was JDownloader, Moro single GET, Moro fixed window, then the reverse. All six SHA-256 digests matched. Each process started fresh. The observer sampled the output file about every 15 ms and process counters every 25 ms. Rates run from the first observed nonempty output to final sync and omit the bytes already present at the first observation. These times exclude application startup, metadata discovery, ticket retrieval and the wait for the first output. They differ from the end-to-end loopback measurements.
+
+| Worker | First pass MiB/s | Reverse pass MiB/s | CPU seconds, in order | Peak physical footprint, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| JDownloader 50639 | 33.64 | 59.80 | 1.88, 2.33 | 258.9, 286.8 |
+| Moro single GET | 61.57 | 57.36 | 0.76, 0.74 | 7.8, 7.8 |
+| Moro fixed 8 × 2 MiB | 13.30 | 15.03 | 0.84, 0.73 | 24.8, 24.7 |
+
+On one reused connection, three subsequent responses took 928–940 ms each to start. Two of those delivered 2 MiB in another 53–71 ms. The fixed plan made 62 storage requests. Basing the choice on the first request alone missed the problem in another trial. The first request began responding in 104 ms, while subsequent requests frequently needed over 700 ms. That prototype managed 16.98 MiB/s.
+
+The [adaptive policy](../packages/moro/src/ranges.blood) switched during the transfer. It used 17 ranges of 2 MiB and one 92,796,510-byte suffix. Those requests totaled exactly the file size. The observed rate reached **37.77 MiB/s** from first output to sync, with 4.097 seconds from the ticket request through publication. The suffix alone delivered **71.90 MiB/s** after its first byte. Both prototypes passed the integrity check and produced the same SHA-256 digest. These last two runs recorded per-response timings in a disposable build. Neither used an earlier file to select one request at the start.
+
+A single GET won on this sample. Parallel ranges still benefit connections with independent throughput limits. The two paired runs and one adaptive run have too little data to rank overall speed, CPU or energy across the two applications. The disposable Java runtime and test profile were removed after the comparison.
 
 ## Same Mac comparison
 

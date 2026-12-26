@@ -73,7 +73,7 @@ See the suspended queue in [light](docs/queue-wait-light.png) and [dark](docs/qu
 - **Snahp** links on `lnk.snahp.eu` and `links.snahp.it`. The user answers each challenge. The parser can read links in text, common forum markup and base64 blocks. A page requiring browser JavaScript may need manual handling.
 - **HTTP and HTTPS** downloads. Safe resumption requires a matching strong ETag, final address and valid range. Otherwise a retry can restart at byte zero. Direct links are shown without a preliminary request, so a server can supply a different filename or size at download time.
 - **RAR, ZIP and 7z** extraction, including `.part01.rar`, `.rar` with `.r00`, and numbered `.7z.001` or `.zip.001` sets. Existing names get a suffix. Original volumes are kept. Send independent direct-link parts together. Parts from a shared MEGA folder can arrive in separate imports into the same destination.
-- Up to four simultaneous file transfers, with a separate per-host file limit. Moro adapts MEGA range requests to the remaining bytes and the number of eligible files. A large file downloading alone can use up to eight connections. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
+- Up to four simultaneous file transfers, with a separate per-host file limit. Moro adapts MEGA downloads to the file size, the number of eligible files and the server’s response times. A large file downloading alone can use up to eight connections. When repeated requests are slow to start, Moro can stream the remainder in one request. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
 
 There is no browser extension, clipboard watcher, debrid service or background daemon. There is no migration from another download manager.
 
@@ -122,8 +122,8 @@ open target/Moro.app
 | `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
-| `just bench-ranges` | Compare MEGA stream counts, latency and independent or shared rate limits on loopback |
-| `just bench-batch` | Verify a 3,000-file web queue and compare four-file MEGA batches at each per-host limit |
+| `just bench-ranges` | Compare MEGA stream counts, delayed responses on reused connections and independent or shared rate limits on loopback |
+| `just bench-batch` | Verify a 3,000-file web queue, resumed ranges, route changes and four-file MEGA batches at each per-host limit |
 | `just bench-workers` | Measure one worker process against a paced loopback source. [Optional paired comparison](docs/validation.md#same-mac-comparison) |
 | `just bench-window` | Exercise 64 short saves and five sustained transfers in the native window with a private queue |
 | `just bench-idle` | Sample macOS counters with an empty private queue and invisible window |
