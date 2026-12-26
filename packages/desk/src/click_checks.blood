@@ -254,7 +254,9 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
         if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
         if ui.sheet.mode == .Unlock {
             let .Some(prompt) = s.prompt else { fail fault("Missing prompt") }
-            assert answered < 2 && !prompt.retry && prompt.password == (answered == 0)
+            if answered >= 2 || prompt.retry || prompt.password != (answered == 0) {
+                fail fault("Unexpected protected-page challenge (second import $second, $answered answered, password ${prompt.password}, retry ${prompt.retry}, ${s.q.jobs.len()} jobs)")
+            }
             if !prompt.password { assert !prompt.image.is_empty() }
             set(ui.sheet.input, c"setStringValue:", ns(if prompt.password { "fixture origin + &" } else { "AB42" }))
             ui.click(mut s, bus, db, mut vault, ACCEPT)?
@@ -338,7 +340,7 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
-    if mode.starts_with("outline-") {
+    if mode == "endurance" || mode.starts_with("outline-") {
         vault.key = io(try std.sys.Fs.read_regular_bounded_nofollow("$folder/test-key", 32))?
         assert vault.key.len() == 32
         q.recover(db)?
@@ -454,6 +456,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone(), notify: true }, jobs, tools, updates, answers, cancel) {
         if mode == "power" { try power_check(mut s) }
+        else if mode == "endurance" { try window_endurance(mut ui, mut s, bus, db, mut vault) }
         else if mode == "shift" { try check_shifted_row(mut ui, mut s, bus, db, mut vault, origin) }
         else if mode == "active" || mode == "small" {
             try active_check(mut ui, mut s, bus, db, mut vault, origin, mode == "small")

@@ -41,6 +41,12 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Same batches and verification through the native Stash and Downloads views.
+endurance-window cycles="576" interval="150": native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/endurance-window
+    python3 -Bu tests/endurance.py .work/endurance-window "$MORO_7Z" --window --cycles {{cycles}} --interval {{interval}} --crash-every 11
+
 # Silent loopback connections exercise the full 45-second inactivity timeout.
 test-timeouts: native
     mkdir -p .work

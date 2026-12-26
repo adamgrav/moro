@@ -71,6 +71,8 @@ def exercise(args, folder):
             self._send(206, headers, raw[offset:])
 
     def launch():
+        if args.window:
+            return subprocess.Popen([args.binary, folder, base, args.extractor, "endurance"])
         return subprocess.Popen([args.binary, base, folder, "endurance", args.extractor])
 
     def wait_for(ready):
@@ -130,7 +132,8 @@ def exercise(args, folder):
                     if delay:
                         time.sleep(delay)
             (folder / "stop").touch()
-            assert process.wait(timeout=10) == 0
+            # An otherwise idle AppKit run loop can sleep for ten seconds.
+            assert process.wait(timeout=20 if args.window else 10) == 0
         finally:
             if process.poll() is None:
                 process.kill()
@@ -152,6 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("extractor")
+    parser.add_argument("--window", action="store_true", help="use desk.smoke with an invisible AppKit window")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--interval", type=float, default=0, help="seconds between batch starts")
     parser.add_argument("--crash-every", type=int, default=2)

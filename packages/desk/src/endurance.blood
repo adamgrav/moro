@@ -1,10 +1,44 @@
 namespace desk
 
+// The worker and window hosts share progress markers and completion
+// checks. Only the test process ever reads batches from this directory.
+struct Endurance {
+    dir: str
+    accepted: u64 = 0
+}
+
+fn Endurance.ready(mut run: Endurance, s: Session) -> bool needs { Library } fails { Fault } {
+    let count = s.q.jobs.len()
+    assert count % 3 == 0
+    if run.accepted < count {
+        let ready = true
+        for i in run.accepted..count {
+            let j = s.q.jobs[i]
+            // A surviving decoder may still hold the output after
+            // relaunch. The timer must release it before the batch ends.
+            if j.phase == .Failed || (j.phase == .Done && !j.issue.is_empty() && !j.archive_wait()) { fail fault(j.issue) }
+            if j.phase != .Done || j.pending || j.archive_wait() { ready = false }
+            else { assert j.sealed.is_empty() && (!j.name.ends_with(".zip") || !j.extracted.is_empty()) }
+        }
+        if ready {
+            run.accepted = count
+            io(try std.sys.write_text("${run.dir}/done-${count / 3}", "$count"))?
+        }
+    }
+    run.accepted == count && s.checking.is_empty() && s.scanning == 0
+}
+
+fn Endurance.input(run: Endurance) -> Option<str> needs { Library } fails { Fault } {
+    let path = "${run.dir}/batch-${run.accepted / 3 + 1}"
+    if present(path).is_none() { return .None }
+    let input = std.sys.Fs.read_text(path) ?? fail fault("Missing batch")
+    .Some(move input)
+}
+
 // Loopback-only test host. Leave a single queue and worker pool running
 // between batches. A killed process needs only its journal and test key.
 fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
-    let dir = s.q.prefs.destination.clone()
-    let accepted: u64 = 0
+    let run = Endurance { dir: s.q.prefs.destination.clone() }
     loop {
         s.tick(bus, db, mut vault)?
         if s.result is .Some(batch) {
@@ -12,31 +46,40 @@ fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) nee
             s.schedule = true
             s.result = .None
         }
-        let count = s.q.jobs.len()
-        assert count % 3 == 0
-        if accepted < count {
-            let ready = true
-            for i in accepted..count {
-                let j = s.q.jobs[i]
-                // A surviving decoder may still hold the output after
-                // relaunch. The timer must release it before the batch ends.
-                if j.phase == .Failed || (j.phase == .Done && !j.issue.is_empty() && !j.archive_wait()) { fail fault(j.issue) }
-                if j.phase != .Done || j.pending || j.archive_wait() { ready = false }
-                else { assert j.sealed.is_empty() && (!j.name.ends_with(".zip") || !j.extracted.is_empty()) }
-            }
-            if ready {
-                accepted = count
-                io(try std.sys.write_text("$dir/done-${count / 3}", "$count"))?
-            }
-        }
-        if accepted == count && s.checking.is_empty() && s.scanning == 0 {
-            if present("$dir/stop").is_some() { return }
-            let next = "$dir/batch-${count / 3 + 1}"
-            if present(next).is_some() {
-                let input = std.sys.Fs.read_text(next) ?? fail fault("Missing batch")
-                s.inspect(bus, db, mut vault, input, true, 0)?
-            }
+        if run.ready(s)? {
+            if present("${run.dir}/stop").is_some() { return }
+            if run.input()? is .Some(input) { s.inspect(bus, db, mut vault, input, true, 0)? }
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    }
+}
+
+// Run the actual event loop and the Stash controls on synthetic
+// submissions. The test never opens the general pasteboard.
+fn window_endurance(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    Mac.observe()
+    defer Mac.unobserve()
+    let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
+    set(ui.id, c"setIgnoresMouseEvents:", 1)
+    set(ui.id, c"orderFront:", 0)
+    let run = Endurance { dir: s.q.prefs.destination.clone() }
+    loop {
+        let pool = Mac.pool()
+        defer Mac.pop(pool)
+        if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
+        if ui.sheet.mode != .Closed || s.blocked() { fail fault("Unexpected dialog or blocked queue") }
+        if !run.ready(s)? { continue }
+        if !s.q.stash.is_empty() {
+            assert ui.list.stash && s.q.stash.len() == 3 && ui.list.indices.len() == 3
+            ui.handle(mut s, bus, db, mut vault, PICK_MATCHES)?
+            ui.show(mut s)
+            assert ui.list.picked == 3
+            ui.handle(mut s, bus, db, mut vault, START_SAVED)?
+            assert !ui.list.stash && s.q.stash.is_empty() && s.q.jobs.len() == run.accepted + 3
+        } else if present("${run.dir}/stop").is_some() { return }
+        else if run.input()? is .Some(input) {
+            s.inspect(bus, db, mut vault, input, false, 0)?
+            ui.page(true)
+        }
     }
 }
