@@ -44,7 +44,7 @@ fn Storage.enqueue(mut r: Storage, streams: [Wire], slot: u64) needs { Curl } fa
 
 fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
     loop {
-        if stopped() { fail fault("Stopped") }
+        if stopped() { fail canceled() }
         let result = streams[r.current].next(mut buf)
         // Every poll drives all peers. A quota response on a later range
         // takes precedence, even if the head is silent or disconnects.

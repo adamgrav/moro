@@ -330,7 +330,7 @@ def inspect(binary):
             worker.join()
 
 
-def process_restart(binary):
+def process_restart(binary, resume=None):
     # Hold the first response open until the test process is forcibly closed.
     file = File(1618890)
     gate = threading.Event()
@@ -356,6 +356,7 @@ def process_restart(binary):
         link.unlink()
         for db in folder.glob("restart.db*"):
             assert file.key.encode() not in db.read_bytes()
+        cmd[0] = resume or binary
         rerun = subprocess.run(cmd, capture_output=True, timeout=10)
         assert not rerun.returncode, rerun
         assert (nested / file.name).read_bytes() == file.data
@@ -364,7 +365,7 @@ def process_restart(binary):
         assert not list(nested.glob(".moro-*"))
 
 
-def quota_restart(binary):
+def quota_restart(binary, resume=None):
     """A shared wait must survive a restart and leave web downloads free."""
     files = {f"node{i:04d}": File(65536 + i, f"Part {i}.bin", index=i) for i in range(3)}
     events = []
@@ -417,6 +418,8 @@ def quota_restart(binary):
         try:
             cmd = [binary, base, tmp, "quota-session"]
             for attempt in range(2):
+                if attempt:
+                    cmd[0] = resume or binary
                 result = subprocess.run(cmd, capture_output=True, timeout=16)
                 assert result.returncode == 0, (result, events)
                 if attempt == 0:

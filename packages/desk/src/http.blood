@@ -22,7 +22,7 @@ struct Receipt {
 }
 
 fn temporary() -> Fault {
-    Fault { message: "Connection interrupted", retry: true }
+    Fault { message: "Connection interrupted", retry: true, reason: .Transport }
 }
 
 fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
@@ -41,7 +41,7 @@ fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
 
 fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
     loop {
-        if stopped() { fail fault("Stopped") }
+        if stopped() { fail canceled() }
         let count = w.next(mut buf)
         if count != 0 { return read_result(count)? }
     }
@@ -62,7 +62,7 @@ fn read_result(count: i32) -> u64 fails { Fault } {
             60 => "Couldn't verify the server certificate"
             _ => "Connection interrupted (curl $code)"
         }
-        fail Fault { message, retry: code != 3 && code != 47 && code != 60 }
+        fail Fault { message, retry: code != 3 && code != 47 && code != 60, reason: .Transport }
     }
     if count < 0 { fail temporary() }
     count.to_u64()

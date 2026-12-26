@@ -1,0 +1,146 @@
+// The AppKit event loop, observer callbacks and assertion token live on the
+// main thread. They have no access to the queue or to any download details.
+import AppKit
+import Network
+import UserNotifications
+
+@MainActor
+private final class Activity {
+    static var current: Activity?
+    private let network = NWPathMonitor()
+    private var observers: [NSObjectProtocol] = []
+    private var route: Int?
+    private var known = false
+    private var offline = false
+    private var sleeping = false
+    private var edges: UInt32 = 0
+    private var token: NSObjectProtocol?
+
+    func start() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification,
+                     NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    switch name {
+                    case NSWorkspace.willSleepNotification:
+                        self.sleeping = true
+                        self.hold(false)
+                        self.signal(16)
+                    case NSWorkspace.didWakeNotification:
+                        self.sleeping = false
+                        self.signal(4 | 8 | 16)
+                    default:
+                        self.signal(8)
+                    }
+                }
+            })
+        }
+        network.pathUpdateHandler = { [weak self] path in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let down = path.status == .unsatisfied
+                // A path may be reevaluated without a route change. A change
+                // of primary interface invalidates a stalled socket as well.
+                let current = path.availableInterfaces.first { path.usesInterfaceType($0.type) }?.index
+                let replaced = self.known && (down || (self.route != nil && self.route != current))
+                let changed = self.known
+                self.route = current
+                self.offline = down
+                self.known = true
+                self.signal((changed ? 4 : 0) | (replaced ? 16 : 0))
+            }
+        }
+        network.start(queue: .main)
+    }
+
+    private func signal(_ value: UInt32) {
+        edges |= value
+        // Wake a long nextEvent wait even when no work is in flight.
+        if let event = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                           timestamp: 0, windowNumber: 0, context: nil,
+                                           subtype: 0, data1: 0, data2: 0) {
+            NSApp.postEvent(event, atStart: false)
+        }
+    }
+
+    func take() -> UInt32 {
+        defer { edges = 0 }
+        return edges | (offline ? 1 : 0) | (sleeping ? 2 : 0) | (known ? 0 : 128)
+    }
+
+    func hold(_ active: Bool) {
+        if active && !sleeping {
+            if token == nil {
+                token = ProcessInfo.processInfo.beginActivity(
+                    options: [.idleSystemSleepDisabled], reason: "Moro is downloading or extracting files")
+            }
+        } else if let token {
+            ProcessInfo.processInfo.endActivity(token)
+            self.token = nil
+        }
+    }
+
+    func stop() {
+        hold(false)
+        network.cancel()
+        let center = NSWorkspace.shared.notificationCenter
+        for observer in observers { center.removeObserver(observer) }
+        observers.removeAll()
+    }
+
+    private var center: UNUserNotificationCenter? {
+        guard Bundle.main.bundleIdentifier == "app.moro.desktop",
+              Bundle.main.bundleURL.pathExtension == "app" else { return nil }
+        return UNUserNotificationCenter.current()
+    }
+
+    func authorize() {
+        guard let center else { return }
+        center.requestAuthorization(options: [.alert]) { [weak self] allowed, error in
+            DispatchQueue.main.async { self?.signal(allowed && error == nil ? 64 : 32) }
+        }
+    }
+
+    func post(title: String, body: String) {
+        guard let center else { return }
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized ||
+                    settings.authorizationStatus == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request) { _ in }
+        }
+    }
+}
+
+@_cdecl("moro_activity_start")
+@MainActor public func moroActivityStart() {
+    guard Activity.current == nil else { return }
+    let instance = Activity()
+    Activity.current = instance
+    instance.start()
+}
+
+@_cdecl("moro_activity_stop")
+@MainActor public func moroActivityStop() {
+    Activity.current?.stop()
+    Activity.current = nil
+}
+
+@_cdecl("moro_activity_take")
+@MainActor public func moroActivityTake() -> UInt32 { Activity.current?.take() ?? 0 }
+
+@_cdecl("moro_activity_hold")
+@MainActor public func moroActivityHold(_ active: Int32) { Activity.current?.hold(active != 0) }
+
+@_cdecl("moro_activity_authorize")
+@MainActor public func moroActivityAuthorize() { Activity.current?.authorize() }
+
+@_cdecl("moro_activity_notify")
+@MainActor public func moroActivityNotify(_ title: UnsafePointer<CChar>, _ body: UnsafePointer<CChar>) {
+    Activity.current?.post(title: String(cString: title), body: String(cString: body))
+}

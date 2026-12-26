@@ -29,6 +29,8 @@ struct Sheet {
     parallel: u64 = 0
     per_host: u64 = 0
     automatic: u64 = 0
+    notifications: u64 = 0
+    stay_awake: u64 = 0
     appearance: u64 = 0
     scroll: u64 = 0
     doc: u64 = 0
@@ -205,8 +207,18 @@ fn choices(pane: u64, r: Rect, names: [str], index: u64) -> u64 needs { Mac } {
     control
 }
 
+fn setting(pane: u64, y: f64, title: str, enabled: bool) -> u64 needs { Mac } {
+    let toggle = make(c"NSButton")
+    set(toggle, c"setButtonType:", 3)
+    set(toggle, c"setTitle:", ns(title))
+    set(toggle, c"setState:", if enabled { 1 } else { 0 })
+    place(toggle, 22.0, y, 466.0, 27.0)
+    add(pane, toggle)
+    toggle
+}
+
 fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
-    let p = sheet(t, .Settings, Point { x: 514.0, y: 446.0 }, "Settings", "Save new downloads to", "Save")
+    let p = sheet(t, .Settings, Point { x: 514.0, y: 495.0 }, "Settings", "Save new downloads to", "Save")
     p.folder(t, prefs.destination, 514.0, 81.0)
     let _ = box(p.pane, frame(26.0, 131.0, 462.0, 1.0), t.rule, 0.0)
     let nums: Vec<str> = ["1", "2", "3", "4"]
@@ -216,13 +228,10 @@ fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
     p.per_host = choices(p.pane, frame(310.0, 190.0, 180.0, 33.0), nums, prefs.per_host - 1)
     caption(p.pane, frame(26.0, 242.0, 296.0, 22.0), "Appearance", 13.0, 0.18, t.ink)
     p.appearance = choices(p.pane, frame(310.0, 234.0, 180.0, 33.0), ["Use System Setting", "Light", "Dark"], prefs.appearance)
-    let toggle = make(c"NSButton")
-    set(toggle, c"setButtonType:", 3)
-    set(toggle, c"setTitle:", ns("Extract archives when all parts finish"))
-    set(toggle, c"setState:", if prefs.automatic { 1 } else { 0 })
-    place(toggle, 22.0, 290.0, 466.0, 27.0)
-    add(p.pane, toggle)
-    p.automatic = toggle
-    caption(p.pane, frame(45.0, 322.0, 445.0, 23.0), "RAR, 7z and ZIP are supported. Original files are kept.", 12.0, 0.0, t.dim)
+    let _ = box(p.pane, frame(26.0, 277.0, 462.0, 1.0), t.rule, 0.0)
+    p.automatic = setting(p.pane, 290.0, "Extract archives when all parts finish", prefs.automatic)
+    caption(p.pane, frame(45.0, 317.0, 445.0, 21.0), "RAR, 7z and ZIP are supported. Original files are kept.", 12.0, 0.0, t.dim)
+    p.stay_awake = setting(p.pane, 343.0, "Keep Mac awake while downloading or extracting", prefs.stay_awake)
+    p.notifications = setting(p.pane, 378.0, "Notify me when downloads finish or need attention", prefs.notifications)
     p
 }

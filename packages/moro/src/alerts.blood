@@ -1,0 +1,47 @@
+namespace moro
+
+@derive(Copy)
+pub enum Outcome { Saved, Extracted, Failed, Password }
+
+pub struct Notice {
+    pub title: str
+    pub body: str
+}
+
+// Only counts cross the system notification boundary. Don't retain a name,
+// path, host, user-provided password or link. Delivery is session-local.
+@derive(Copy)
+pub struct Alerts {
+    saved: u64 = 0
+    extracted: u64 = 0
+    failed: u64 = 0
+    password: bool = false
+    pub due: u64 = 0
+    limit: u64 = 0
+}
+
+pub fn Alerts.add(mut a: Alerts, result: Outcome, now: u64) {
+    match result {
+        .Saved => { a.saved += 1 }
+        .Extracted => { a.extracted += 1 }
+        .Failed => { a.failed += 1 }
+        .Password => { a.password = true }
+    }
+    if a.due == 0 { a.limit = now + 8000000000 }
+    a.due = std.num.min(now + 2000000000, a.limit)
+}
+
+// Quiet successes wait for the queue to settle. Report actionable issues
+// even while other files run. A burst of changes emits one summary.
+pub fn Alerts.take(mut a: Alerts, now: u64, busy: bool) -> Option<Notice> {
+    if a.due == 0 || now < a.due { return .None }
+    let attention = a.password || a.failed != 0
+    if busy && !attention { return .None }
+    let parts: Vec<str> = Vec.new()
+    if a.password { parts.push("Archive password needed") }
+    if a.failed > 0 { parts.push(if a.failed == 1 { "1 item failed" } else { "${a.failed} items failed" }) }
+    if a.saved > 0 { parts.push(if a.saved == 1 { "1 file saved" } else { "${a.saved} files saved" }) }
+    if a.extracted > 0 { parts.push(if a.extracted == 1 { "1 archive extracted" } else { "${a.extracted} archives extracted" }) }
+    a = Alerts {}
+    .Some(Notice { title: if attention { "Downloads need attention" } else { "Files ready" }, body: std.text.join(parts, " · ") })
+}

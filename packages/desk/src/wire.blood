@@ -13,7 +13,18 @@ pub shareable extern service Curl {
     fn header(raw: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "moro_net_header";
 }
 
-struct Fault { message: str, retry: bool = false, wait: u64 = 0, quota: bool = false, password: bool = false }
+struct Fault {
+    message: str
+    retry: bool = false
+    wait: u64 = 0
+    quota: bool = false
+    password: bool = false
+    reason: WaitReason = .Other
+    canceled: bool = false
+    journal: bool = false
+}
+
+fn canceled() -> Fault { Fault { message: "Stopped", canceled: true } }
 
 fn fault(message: str) -> Fault { Fault { message: message.clone() } }
 

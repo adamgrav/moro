@@ -60,11 +60,13 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) ->
     let id = s.q.jobs[i].id
     let archive = s.q.archive(i) catch { Fault { message, .. } => {
         s.q.jobs[i].issue = message.clone()
+        if message != WAIT_PARTS { s.outcome(.Failed) }
         s.changed = true
         return false
     } }
     let run = s.q.jobs[i].begin(db, archive.dir) catch { Fault { message, .. } => {
         s.q.record_archive(db, id, "", message)?
+        s.outcome(.Failed)
         s.changed = true
         return false
     } }

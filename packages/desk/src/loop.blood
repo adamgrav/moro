@@ -86,6 +86,8 @@ fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac
 
 @derive(Copy)
 struct EventPump {
+    native: bool = false
+    initial_until: u64 = 0
     previous: u64 = std.u64.MAX
     redraw_until: u64 = 0
 }
@@ -95,10 +97,15 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     let pool = Mac.pool()
     defer Mac.pop(pool)
     if get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 && get(app, c"isHidden") == 0 { return false }
+    if pump.native { pump.environment(mut s, bus, db, Mac.signals())? }
     s.tick(bus, db, mut vault)?
     ui.show(mut s)
     ui.questions(mut s)
     let busy = ui.list.counts[1]
+    if pump.native {
+        Mac.prevent_sleep(if s.prevent_sleep(busy) { 1 } else { 0 })
+        s.deliver(busy > 0 || s.unpacking != 0 || s.schedule)
+    }
     if busy != pump.previous {
         set(get(app, c"dockTile"), c"setBadgeLabel:", if busy == 0 { 0 } else { ns("$busy") })
         pump.previous = busy
@@ -109,7 +116,8 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     let working = pending || busy > 0 || !s.checking.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
     let delay = if std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if working { 0.065 }
-        else if !s.toast.title.is_empty() { 0.1 }
+        else if !s.toast.title.is_empty() || pump.initial_until != 0 { 0.1 }
+        else if s.alerts.due != 0 { 0.25 }
         else if s.speeds.edge != 0 { 0.5 }
         else if s.wake != 0 || !s.undo.is_empty() || !s.banner.is_empty() { 0.9 }
         else { 10.0 }
@@ -132,6 +140,8 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
 }
 
 fn events(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
-    let pump = EventPump {}
+    Mac.observe()
+    defer Mac.unobserve()
+    let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
     while pump.next(mut ui, mut s, bus, db, mut vault)? {}
 }

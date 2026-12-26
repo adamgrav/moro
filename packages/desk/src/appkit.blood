@@ -10,6 +10,12 @@ struct Rect { x: f64, y: f64, w: f64, h: f64 }
 struct Point { x: f64, y: f64 }
 
 pub extern service Mac {
+    fn observe() = "moro_activity_start";
+    fn unobserve() = "moro_activity_stop";
+    fn signals() -> u32 = "moro_activity_take";
+    fn prevent_sleep(active: i32) = "moro_activity_hold";
+    fn authorize() = "moro_activity_authorize";
+    fn notify(title: std.ffi.CStr, body: std.ffi.CStr) = "moro_activity_notify";
     fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass";
     fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName";
     fn subclass(parent: u64, name: std.ffi.CStr, extra: u64) -> u64 = "objc_allocateClassPair";

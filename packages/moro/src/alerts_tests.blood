@@ -1,0 +1,30 @@
+namespace moro.tests
+
+test "successful transfers and extractions settle before notifying once" {
+    let a = moro.Alerts {}
+    for i in 0..10000 { a.add(.Saved, i * 1000000) }
+    assert a.take(14000000000, true).is_none()
+    a.add(.Extracted, 15000000000)
+    let msg = a.take(18000000000, false) ?? moro.Notice { title: "", body: "" }
+    assert msg.title == "Files ready" && msg.body == "10000 files saved · 1 archive extracted"
+    assert a.take(19000000000, false).is_none() && a.due == 0
+}
+
+test "a password and failures notify during a busy queue without a message per row" {
+    let a = moro.Alerts {}
+    a.add(.Password, 700)
+    a.add(.Failed, 900)
+    a.add(.Failed, 1100)
+    assert a.take(2000000000, false).is_none()
+    let msg = a.take(2000001100, true) ?? moro.Notice { title: "", body: "" }
+    assert msg.title == "Downloads need attention"
+    assert msg.body == "Archive password needed · 2 items failed"
+    assert a.due == 0
+}
+
+test "continuous failures cannot starve the first alert" {
+    let a = moro.Alerts {}
+    for i in 0..8 { a.add(.Failed, i * 1000000000) }
+    assert a.take(7999999999, true).is_none()
+    assert a.take(8000000000, true).is_some()
+}

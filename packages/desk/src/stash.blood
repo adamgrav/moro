@@ -226,7 +226,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
 // One inspection owns the answer channel. More pastes wait durably by batch.
 // Relaunch never reconstructs an ephemeral password or a review sheet.
 fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { Keys } fails { Fault } {
-    if !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked || !s.check_pending { return }
+    if s.offline() || !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked || !s.check_pending { return }
     let links: Vec<str> = Vec.new()
     let batch: u64 = 0
     for entry in s.q.stash {

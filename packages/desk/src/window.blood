@@ -176,6 +176,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.
     let undo = !s.undo.is_empty()
     let status = if checking { s.checking.clone() }
         else if !s.banner.is_empty() { s.banner.clone() }
+        else if s.offline() { "Offline   ·   Resumes when connected" }
         else if list.stash { "Paste to save. Choose files whenever you’re ready." }
         else if list.mega_waiting && s.q.prefs.mega_after > now { "MEGA quota   ·   Retry in ${moro.interval(s.q.prefs.mega_after - now)}" }
         else if busy > 0 { "${moro.size_text(speed)}/s   ·   $busy active" }
@@ -183,7 +184,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.
         else if list.counts[2] > 0 { "Waiting to download" }
         else if list.counts[3] > 0 { "Downloads paused" }
         else { "Ready" }
-    let meter = !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
+    let meter = !s.offline() && !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
         (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
     let key = "$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[3]}/${list.counts[4]}/$undo"
     if key == ui.footer_key { return }

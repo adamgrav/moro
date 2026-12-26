@@ -1,0 +1,49 @@
+namespace desk
+
+fn Session.outcome(mut s: Session, result: moro.Outcome) needs { std.sys.Clock } {
+    if s.q.prefs.notifications { s.alerts.add(result, std.sys.Clock.now()) }
+}
+
+fn Session.failed(mut s: Session, db: Store, i: u64, issue: Fault) needs { SQL, std.sys.Clock } fails { Fault } {
+    s.q.failed(db, i, issue)?
+    if s.q.jobs[i].phase == .Failed { s.outcome(.Failed) }
+}
+
+fn Session.prevent_sleep(s: Session, active: u64) -> bool {
+    s.q.prefs.stay_awake && !s.sleeping && (s.unpacking != 0 || (active > 0 && !s.disconnected))
+}
+
+fn Session.deliver(mut s: Session, busy: bool) needs { Mac, std.sys.Clock } {
+    if s.request_alerts {
+        s.request_alerts = false
+        if s.q.prefs.notifications { Mac.authorize() }
+    }
+    if !s.q.prefs.notifications || s.alerts.due == 0 { return }
+    let .Some(summary) = s.alerts.take(std.sys.Clock.now(), busy) else { return }
+    provide { std.mem.Arena } {
+        let title = std.ffi.CStr.from_str(summary.title) ?? return
+        let body = std.ffi.CStr.from_str(summary.body) ?? return
+        Mac.notify(title, body)
+    }
+}
+
+// macOS returns current path/sleep state with coalesced edges. Suspend and
+// wake can arrive before AppKit next polls, so remember a crossed outage.
+// Don't make launch depend indefinitely on the initial path callback.
+fn EventPump.environment(mut pump: EventPump, mut s: Session, bus: Bus, db: Store, bits: u32) needs { SQL, std.sys.Clock } fails { Fault } {
+    let unknown = bits & 128 != 0 && std.sys.Clock.now() < pump.initial_until
+    let down = bits & 1 != 0 || unknown
+    let asleep = bits & 2 != 0
+    if bits & 16 != 0 && !s.offline() { s.network(bus, Connection { disconnected: true, sleeping: asleep }) }
+    s.network(bus, Connection { disconnected: down, sleeping: asleep, changed_route: bits & 4 != 0 })
+    if bits & 8 != 0 { s.volumes_changed = true }
+    if bits & 32 != 0 && s.q.prefs.notifications {
+        let prefs = s.q.prefs.clone()
+        prefs.notifications = false
+        db.settings(prefs)?
+        s.q.prefs = move prefs
+        s.alerts = moro.Alerts {}
+        s.notice = "Notifications are off. Allow Moro in System Settings → Notifications, then enable alerts in Moro."
+    }
+    if !unknown { pump.initial_until = 0 }
+}

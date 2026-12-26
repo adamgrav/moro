@@ -68,10 +68,14 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
         prefs.automatic = get(ui.sheet.automatic, c"state") == 1
+        prefs.notifications = get(ui.sheet.notifications, c"state") == 1
+        prefs.stay_awake = get(ui.sheet.stay_awake, c"state") == 1
         prefs.appearance = get(ui.sheet.appearance, c"indexOfSelectedItem")
         prefs.parallel = get(ui.sheet.parallel, c"indexOfSelectedItem") + 1
         prefs.per_host = get(ui.sheet.per_host, c"indexOfSelectedItem") + 1
         db.settings(prefs)?
+        s.request_alerts = prefs.notifications && !s.q.prefs.notifications
+        if !prefs.notifications { s.alerts = moro.Alerts {} }
         s.q.prefs = move prefs
         s.schedule = true
         appearance(ui.id, s.q.prefs.appearance)
@@ -93,6 +97,10 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     } else if mode == .Unlock {
         let answer = label_value(ui.sheet.input)
         if ok && answer.is_empty() { return }
+        if ok && s.offline() {
+            let _ = alert("Offline", "Reconnect before submitting your answer.", "")
+            return
+        }
         if action == DISMISS { s.cancel_batch(bus, db)? }
         else {
             let _ = bus.answers.send(if ok { .Some(answer) } else { .None })

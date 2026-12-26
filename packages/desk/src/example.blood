@@ -68,6 +68,8 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
         let name = match mode { 1 => "light", 2 => "dark", 3 => "small", _ => "empty" }
         if !capture(ui.root, "$out/$name.png") { return 1 }
         if mode <= 2 {
+            let options = settings_sheet(theme(mode == 2), s.q.prefs)
+            if !capture(options.pane, "$out/settings-$name.png") { return 1 }
             ui.graph_open = true
             ui.show(mut s)
             if !capture(ui.root, "$out/speed-$name.png") { return 1 }

@@ -36,6 +36,13 @@ struct Session {
     schedule: bool = true
     changed: bool = true
     wake: u64 = 0
+    disconnected: bool = false
+    sleeping: bool = false
+    interrupted: Set<u64> = Set.new()
+    quota_probe: u64 = 0
+    request_alerts: bool = false
+    alerts: moro.Alerts = moro.Alerts {}
+    volumes_changed: bool = false
 }
 
 fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
@@ -86,8 +93,13 @@ fn Job.control(mut j: Job, action: Control) -> bool {
         if action == .Promote { j.priority = 1 }
         j.failures = 0
     }
-    j.after = 0
-    j.issue = ""
+    if j.wait_reason == .Provider && j.after != 0 {
+        if action != .Pause { j.phase = .Waiting }
+    } else {
+        j.after = 0
+        j.issue = ""
+        j.wait_reason = .Other
+    }
     true
 }
 
@@ -109,7 +121,7 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in indices {
         let j = s.q.jobs[i].clone()
-        if bus.stopped(j.id) || !j.control(action) { continue }
+        if (bus.stopped(j.id) && !(action == .Pause && s.interrupted.contains(j.id))) || !j.control(action) { continue }
         if action == .Clear {
             if !s.clearable(j) { continue }
             db.write(j.id, "")?
@@ -130,7 +142,10 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
         for i in affected {
             if owner.is_empty() { let _ = s.q.group_pauses.remove(s.q.jobs[i].id) }
             else { s.q.group_pauses.insert(s.q.jobs[i].id, owner.clone()) }
-            if action == .Pause && s.q.jobs[i].phase == .Busy { bus.interrupt(s.q.jobs[i].id) }
+            if action == .Pause && s.q.jobs[i].phase == .Busy {
+                let _ = s.interrupted.remove(s.q.jobs[i].id)
+                bus.interrupt(s.q.jobs[i].id)
+            }
             else { let _ = s.q.jobs[i].control(action) }
         }
     }
@@ -176,11 +191,13 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
 
 fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u64> needs { Library } fails { Fault } {
     let _ = s.rates.remove(id)
+    let resume = s.interrupted.remove(id)
+    if s.quota_probe == id { s.quota_probe = 0 }
     s.schedule = true
     let .Some(i) = s.q.find(id) else { bus.clear(id); return .None }
     if !bus.stopped(id) { return .Some(i) }
     bus.clear(id)
-    s.q.jobs[i].phase = .Paused
+    s.q.jobs[i].phase = if resume { .Queued } else { .Paused }
     let path = "${s.q.jobs[i].stage.dir}/partial"
     if present(path) is .Some(stat) && s.q.jobs[i].stage.same(stat) { s.q.jobs[i].bytes = stat.len }
     if s.q.jobs[i].removing {
@@ -190,6 +207,7 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
 }
 
 fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    if s.offline() { s.schedule = false; s.wake = 0; return }
     let now = seconds()
     if !s.schedule && (s.wake == 0 || s.wake > now) { return }
     s.schedule = false
@@ -197,13 +215,18 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
     for _ in 0..LANES {
         let .Some(i) = s.q.choose(now) else { break }
         s.changed = true
-        let source = s.q.jobs[i].prepare(db, mut vault) catch { Fault { message, .. } => {
-            s.q.failed(db, i, fault(message))?
-            s.schedule = true
-            continue
-        } }
+        let source = match move (try s.q.jobs[i].prepare(db, mut vault)) {
+            .Ok(value) => value
+            .Err(issue) => {
+                if issue.journal { fail issue }
+                s.failed(db, i, issue)?
+                s.schedule = true
+                continue
+            }
+        }
         let files = if source.id.is_empty() { 1 } else { s.q.sharing(now) }
         let job = s.q.jobs[i]
+        if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.quota_probe = job.id }
         let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files })
     }
     for job in s.q.jobs {
@@ -222,31 +245,36 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
     }
     match move event {
         .Speed { id, bytes, size } => {
-            if s.q.find(id) is .Some(i) {
+            if !bus.stopped(id) && s.q.find(id) is .Some(i) && s.q.jobs[i].phase == .Busy {
                 s.progress(i, bytes, size)
-                if s.q.prefs.mega_after != 0 && s.q.jobs[i].host == "mega.nz" && seconds() >= s.q.prefs.mega_after {
-                    s.q.prefs.mega_after = 0
-                    db.settings(s.q.prefs)?
-                    s.schedule = true
-                }
+                s.accept_probe(db, id)?
             }
         }
         .Ready { id, receipt } => {
+            s.continue_result(bus, id)
             if s.q.find(id) is .Some(i) && s.rates.contains(id) {
                 let previous = s.q.jobs[i].bytes
                 if receipt.size > previous { s.speeds.record(std.sys.Clock.now(), receipt.size - previous) }
             }
             let .Some(i) = s.acknowledge(bus, db, id)? else { return }
             s.q.jobs[i].pending = s.q.prefs.automatic
-            s.q.jobs[i].publish(db, receipt) catch { Fault { message, .. } => {
-                if s.q.jobs[i].phase == .Done { fail fault(message) }
-                s.q.failed(db, i, fault(message))?
+            if move (try s.q.jobs[i].publish(db, receipt)) is .Err(issue) {
+                if issue.journal || s.q.jobs[i].phase == .Done { fail issue }
+                s.failed(db, i, issue)?
                 return
-            } }
-            if s.q.jobs[i].pending { s.pending.push(id) }
+            }
+            if s.q.jobs[i].pending { s.pending.push(id) } else { s.outcome(.Saved) }
         }
         .Problem { id, issue } => {
-            if s.acknowledge(bus, db, id)? is .Some(i) { s.q.failed(db, i, issue)? }
+            if issue.quota { s.quota_probe = 0 }
+            if !issue.canceled && issue.reason != .Transport { s.continue_result(bus, id) }
+            if s.acknowledge(bus, db, id)? is .Some(i) {
+                s.failed(db, i, issue)?
+            } else if issue.quota {
+                // A manual pause/removal must not lose an observed shared wait.
+                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)
+                db.settings(s.q.prefs)?
+            }
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)
         .Checking { at, of } => { s.checking = "Checking link $at of $of…" }
@@ -257,14 +285,23 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
         .Expanded { id } => {
             s.unpacking = 0
             if bus.stopped(id) { s.q.record_archive(db, id, "", "Extraction stopped")? }
-            else { s.q.publish_archive(db, id)? }
+            else {
+                s.q.publish_archive(db, id)?
+                if s.q.find(id) is .Some(i) {
+                    s.outcome(if s.q.jobs[i].extracted.is_empty() { .Failed } else { .Extracted })
+                }
+            }
             bus.clear(id)
         }
         .Locked { id, issue } => {
             s.unpacking = 0
-            if !bus.stopped(id) && issue.password { s.locked = id }
+            let stopped = bus.stopped(id)
             bus.clear(id)
             s.q.record_archive(db, id, "", issue.message)?
+            if !stopped && s.q.find(id).is_some() {
+                if issue.password { s.locked = id; s.outcome(.Password) }
+                else { s.outcome(.Failed) }
+            }
         }
     }
 }
@@ -293,7 +330,7 @@ fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { L
         s.notice = message.clone()
     } }
     s.dispatch(bus, db, mut vault)?
-    if s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
+    if !s.sleeping && s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
         while !s.pending.is_empty() {
             let id = s.pending.pop() ?? break
             let .Some(i) = s.q.find(id) else { continue }

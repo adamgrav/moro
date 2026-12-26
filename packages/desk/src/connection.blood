@@ -1,0 +1,75 @@
+namespace desk
+
+@derive(Copy)
+struct Connection {
+    disconnected: bool = false
+    sleeping: bool = false
+    changed_route: bool = false
+}
+
+fn Session.offline(s: Session) -> bool { s.disconnected || s.sleeping }
+
+// Keep each lane reserved until its worker acknowledges a stop. A user
+// pause or removal can still take precedence during that window.
+fn Session.hold_network(mut s: Session, bus: Bus) {
+    for j in s.q.jobs {
+        if j.phase != .Busy || j.removing || bus.stopped(j.id) { continue }
+        let _ = s.interrupted.insert(j.id)
+        bus.interrupt(j.id)
+    }
+    if s.scanning != 0 && !bus.stopped(0) && s.prompt.is_none() {
+        // Keep the durable Checking rows, foreground import and Review intent.
+        // A late reply belongs to the old request and cannot open a sheet.
+        bus.interrupt(0)
+        s.scanning = 0
+        s.check_pending = true
+    }
+    s.schedule = false
+    s.wake = 0
+}
+
+// The next admission records Busy in SQLite before starting the request.
+// Only an ordinary transport delay can be cut short by a route change.
+// A provider deadline, failed transfer or user pause survives these events.
+fn Session.network(mut s: Session, bus: Bus, state: Connection) {
+    let Connection { disconnected, sleeping, changed_route } = state
+    let was_offline = s.offline()
+    if s.disconnected == disconnected && s.sleeping == sleeping && !changed_route { return }
+    s.disconnected = disconnected
+    s.sleeping = sleeping
+    s.changed = true
+    if s.offline() {
+        s.hold_network(bus)
+        return
+    }
+    if was_offline || changed_route {
+        for j in mut s.q.jobs {
+            if j.phase == .Waiting && j.wait_reason == .Transport {
+                j.after = 0
+                j.failures = 0
+            }
+        }
+        s.schedule = true
+    }
+}
+
+fn Session.can_pause(s: Session, bus: Bus, id: u64) -> bool {
+    !bus.stopped(id) || s.interrupted.contains(id)
+}
+
+fn Session.continue_result(mut s: Session, bus: Bus, id: u64) {
+    // A worker might already have finished, observed a provider wait or
+    // detected an integrity failure by the time the cancellation arrived.
+    if s.interrupted.remove(id) { bus.clear(id) }
+}
+
+fn Session.accept_probe(mut s: Session, db: Store, id: u64) needs { SQL } fails { Fault } {
+    if id != s.quota_probe || s.q.prefs.mega_after == 0 { return }
+    let prefs = s.q.prefs.clone()
+    prefs.mega_after = 0
+    db.settings(prefs)?
+    s.q.prefs = move prefs
+    s.quota_probe = 0
+    s.schedule = true
+    s.changed = true
+}

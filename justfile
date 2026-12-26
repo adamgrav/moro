@@ -1,7 +1,7 @@
 default:
     @just --list
 
-# Compile the small Apple CryptoKit bridge for direct Blood builds.
+# Compile the Apple framework bridges for direct Blood builds.
 native:
     bash scripts/bridge.sh
 

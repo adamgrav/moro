@@ -7,7 +7,7 @@ import time
 import zipfile
 
 
-def run(binary, extractor, case):
+def run(binary, extractor, case, resume=None):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         target = root / "Set"
@@ -31,6 +31,7 @@ def run(binary, extractor, case):
                 proc.kill()
             proc.wait(timeout=5)
 
+        binary = resume or binary
         assert target.exists() == (case != "before")
         assert len(list(root.glob(".moro-*"))) == 1
         if case == "moved":

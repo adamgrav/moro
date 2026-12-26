@@ -1,5 +1,5 @@
 // CryptoKit's authenticated combined format is nonce, ciphertext, tag.
-// Only this fixed-size ABI adapter needs Swift. Blood owns the queue and key.
+// Blood owns the queue and key. Swift only adapts the system framework here.
 import CryptoKit
 import Foundation
 

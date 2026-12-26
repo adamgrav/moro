@@ -139,7 +139,7 @@ fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stoppe
     let reported = std.sys.Clock.now()
     // Rebuild the tag from disk. No untrusted saved cryptographic state.
     while pos < size && pos + target <= existing && existing <= size {
-        if stopped() { fail fault("Stopped") }
+        if stopped() { fail canceled() }
         part.clear()
         if io(try std.sys.Fs.read_at(fd, pos, target, mut part))? != target || part.len() != target {
             fail fault("Couldn't check the partial file")

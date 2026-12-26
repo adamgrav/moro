@@ -56,7 +56,7 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
         let j = s.q.jobs[i]
         if j.removing { continue }
         if pause {
-            if (category(j) == 1 || category(j) == 2) && !bus.stopped(j.id) { chosen.push(i) }
+            if (category(j) == 1 || category(j) == 2) && s.can_pause(bus, j.id) { chosen.push(i) }
         } else if j.phase == .Paused {
             if s.q.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { chosen.push(i) }
         }

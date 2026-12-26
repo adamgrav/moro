@@ -12,7 +12,7 @@ Package {
             lib_dirs: ["native/out"]
             ld_flags: ["-L/usr/lib/swift"]
             libs: ["MoroBox", "curl", "sqlite3", "xml2"]
-            frameworks: ["AppKit", "Security", "CoreFoundation", "QuartzCore", "CoreGraphics"]
+            frameworks: ["AppKit", "Network", "UserNotifications", "Security", "CoreFoundation", "QuartzCore", "CoreGraphics"]
         }
     }
 }

@@ -100,7 +100,11 @@ fn sharing_checks(now: u64) {
 }
 
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    let record = "{\"destination\":\"/test\",\"parallel\":2,\"per_host\":1,\"automatic\":true,\"mega_after\":0,\"appearance\":0}"
+    let prefs = std.json.decode<Prefs>(record) ?? fail fault("Missing defaults")
+    assert prefs.parallel == 2 && !prefs.notifications && !prefs.stay_awake
     sharing_checks(seconds())
+    check_connections(path)?
     check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }

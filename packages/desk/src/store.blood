@@ -16,6 +16,9 @@ pub shareable extern service SQL {
 @derive(std.Json, Copy, Eq)
 enum Phase { Queued, Busy, Paused, Waiting, Publishing, Done, Failed }
 
+@derive(std.Json, Copy, Eq)
+enum WaitReason { Other, Transport, Provider, Volume, Storage }
+
 @derive(std.Json)
 struct Job {
     id: u64
@@ -35,6 +38,7 @@ struct Job {
     priority: u64 = 0
     after: u64 = 0
     failures: u64 = 0
+    wait_reason: WaitReason = .Other
     issue: str = ""
     extracted: str = ""
     pending: bool = false
@@ -51,6 +55,8 @@ struct Prefs {
     automatic: bool = true
     mega_after: u64 = 0
     appearance: u64 = 0
+    notifications: bool = false
+    stay_awake: bool = false
 }
 
 struct Queue {

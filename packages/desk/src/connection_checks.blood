@@ -1,0 +1,138 @@
+namespace desk
+
+fn check_connections(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/access.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.network(bus, Connection { disconnected: true })
+    s.inspect(bus, db, mut vault, "https://example.net/inspect", true, 0)?
+    assert bus.tools.len() == 0 && s.q.stash.len() == 1
+    s.network(bus, Connection {})
+    s.tick(bus, db, mut vault)?
+    let batch = s.scanning
+    assert batch > 0 && s.reviews.contains(batch) && bus.tools.len() == 1
+    s.network(bus, Connection { sleeping: true })
+    s.apply(bus, db, mut vault, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new() } })?
+    assert s.scanning == 0 && s.q.stash[0].state == .Checking && s.reviews.contains(batch)
+    s.network(bus, Connection { disconnected: true, changed_route: true })
+    s.tick(bus, db, mut vault)?
+    assert bus.tools.len() == 1
+    s.network(bus, Connection {})
+    s.tick(bus, db, mut vault)?
+    assert bus.tools.len() == 2 && s.scanning == batch
+    s.cancel_batch(bus, db)?
+    s.apply(bus, db, mut vault, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new() } })?
+    assert s.q.stash[0].state == .Blocked
+    let items: Vec<Item> = Vec.new()
+    for k in 0..5 {
+        items.push(Item { host: if k < 3 { "mega.nz" } else { "example.net" },
+            source: Source { url: "https://example.net/$k" }, name: "$k.dat" })
+    }
+    assert s.q.add(db, mut vault, items)? == 5
+    let id = s.q.jobs[0].id
+    let other = s.q.jobs[1].id
+    let _ = s.q.jobs[0].prepare(db, mut vault)?
+    let _ = s.q.jobs[1].prepare(db, mut vault)?
+    s.network(bus, Connection { disconnected: true })
+    assert bus.stopped(id) && bus.stopped(other)
+    s.group_control(bus, db, [0], "Downloads", true)?
+    assert !s.interrupted.contains(id) && db.load(path)?.jobs[0].phase == .Paused
+    s.apply(bus, db, mut vault, .Problem { id, issue: canceled() })?
+    s.apply(bus, db, mut vault, .Problem { id: other, issue: temporary() })?
+    assert s.q.jobs[0].phase == .Paused && s.q.jobs[1].phase == .Queued
+    assert s.q.jobs[1].failures == 0 && s.interrupted.is_empty()
+    s.q.failed(db, 3, temporary())?
+    s.q.failed(db, 4, Fault { message: "Too many requests", retry: true, wait: 1800 })?
+    let deadline = s.q.jobs[4].after
+    assert deadline > seconds() && s.q.jobs[3].failures == 1
+    s.control(bus, db, [4], .Pause)?
+    s.control(bus, db, [4], .Promote)?
+    s.network(bus, Connection { changed_route: true })
+    assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 0
+    assert db.load(path)?.jobs[4].after == deadline && s.q.jobs[4].after == deadline
+    // Older progress must never count as a successful post-quota probe.
+    s.control(bus, db, [3], .Pause)?
+    let _ = s.q.jobs[1].prepare(db, mut vault)?
+    s.q.prefs.mega_after = seconds() - 1
+    db.settings(s.q.prefs)?
+    s.apply(bus, db, mut vault, .Speed { id: other, bytes: 42, size: 50 })?
+    assert s.q.prefs.mega_after != 0 && s.q.choose(seconds()).is_none()
+    s.control(bus, db, [1], .Pause)?
+    s.apply(bus, db, mut vault, .Problem { id: other, issue: canceled() })?
+    s.dispatch(bus, db, mut vault)?
+    let probe = s.q.jobs[2].id
+    assert s.quota_probe == probe && bus.jobs.len() == 1
+    s.apply(bus, db, mut vault, .Speed { id: probe, bytes: 0, size: 50 })?
+    assert s.quota_probe == 0 && db.load(path)?.prefs.mega_after == 0
+    s.network(bus, Connection { sleeping: true })
+    s.apply(bus, db, mut vault, .Problem { id: probe, issue: quota(3600) })?
+    let reset = s.q.prefs.mega_after
+    assert reset >= seconds() + 3600 && s.q.jobs[2].failures == 0
+    s.network(bus, Connection { changed_route: true })
+    s.dispatch(bus, db, mut vault)?
+    assert bus.jobs.len() == 1 && s.wake == deadline && s.q.prefs.mega_after == reset
+    for j in s.q.jobs { j.stage.discard() }
+}
+
+// Drive real network reads and worker cancellation without changing the
+// computer's sleep state, user network configuration or power settings.
+fn exercise_connection(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    let item = Item { name: "transfer", source: Source { url: "$base/transfer" }, host: "127.0.0.1" }
+    assert s.q.add(db, mut vault, [item])? == 1
+    let start = std.sys.Clock.now()
+    let lap: u64 = 0
+    let previous: u64 = 0
+    loop {
+        if std.sys.Clock.now() - start > 12000000000 { fail fault("Reconnection stalled") }
+        s.tick(bus, db, mut vault)?
+        let j = s.q.jobs[0]
+        if j.phase == .Failed { fail fault(j.issue) }
+        assert j.failures == 0
+        if j.phase == .Done { assert lap == 2; return }
+        if j.phase == .Busy && !s.offline() && lap < 2 && j.bytes > previous {
+            let id = j.id
+            s.network(bus, Connection { disconnected: lap == 0, sleeping: lap == 1 })
+            assert bus.stopped(id)
+        } else if s.offline() && j.phase == .Queued {
+            let saved = db.load(s.q.prefs.destination)?
+            assert saved.jobs[0].phase == .Queued && saved.jobs[0].bytes > 0
+            let bytes = saved.jobs[0].bytes
+            for _ in 0..10 {
+                s.tick(bus, db, mut vault)?
+                assert s.q.jobs[0].phase == .Queued && s.q.jobs[0].bytes == bytes
+                std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+            }
+            s.network(bus, Connection { changed_route: true })
+            previous = bytes
+            lap += 1
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 2000000 })
+    }
+}
+
+fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    s.q.prefs.parallel = 1
+    s.q.prefs.per_host = 1
+    let items: Vec<Item> = Vec.new()
+    for i in 0..5 {
+        let name = "control-$i.bin"
+        items.push(Item { name: name.clone(), source: Source { url: "$base/$name" }, host: "127.0.0.1" })
+    }
+    assert s.q.add(db, mut vault, items)? == items.len()
+    let started = seconds()
+    loop {
+        s.tick(bus, db, mut vault)?
+        let left: u64 = 0
+        for j in s.q.jobs {
+            if j.phase == .Failed { fail fault(j.issue) }
+            if j.phase != .Done { left += 1 }
+        }
+        if left == 0 { return }
+        if seconds() - started > 240 { fail fault("Transfer measurement stalled") }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}

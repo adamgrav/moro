@@ -92,16 +92,15 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
         let job = jobs.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
         let id = job.id
-        try {
-            let receipt = if job.source.id.is_empty() {
-                direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
-            } else {
-                transfer_mega(origins.mega, job.source, job.stage, RangePlan { files: job.files }, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
-            }
-            tell(updates, .Ready { id, receipt })
-        } catch { Fault { message, retry, wait, quota, .. } => {
-            tell(updates, .Problem { id, issue: Fault { message: message.clone(), retry, wait, quota } })
-        } }
+        let outcome = if job.source.id.is_empty() {
+            try direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+        } else {
+            try transfer_mega(origins.mega, job.source, job.stage, RangePlan { files: job.files }, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+        }
+        match move outcome {
+            .Ok(receipt) => tell(updates, .Ready { id, receipt })
+            .Err(issue) => tell(updates, .Problem { id, issue })
+        }
     }
 }
 
