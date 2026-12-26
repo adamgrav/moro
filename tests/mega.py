@@ -87,6 +87,8 @@ def serve(file, mode="", gate=None):
             if "g" in item:
                 assert item["ssl"] == 2
                 reply["g"] = base + "/blob"
+            if mode == "oversize":
+                reply["s"] = 2**60
             if mode == "quota":
                 reply = {"e": -17, "tl": 321}
             if mode == "gone":
@@ -149,7 +151,7 @@ def check(binary, file, mode="", expected=None):
             assert offsets == [0, 777776], offsets
         if mode == "flaky":
             assert offsets == [0, 40000, 80000, 120000, 160000], offsets
-        if mode == "bad":
+        if mode in ("bad", "oversize"):
             assert not offsets
 
 
@@ -270,6 +272,7 @@ def process_restart(binary):
 
 
 def verify(binary):
+    check(binary, File(50), "oversize", b"disk space")
     process_restart(binary)
     inspect(binary)
     folders(binary, File(164761))

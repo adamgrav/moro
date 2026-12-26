@@ -123,6 +123,7 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
     let pos: u64 = 0
     let step: u64 = 131072
     let size = info.size
+    stage.check_space(size, if existing <= size { existing } else { 0 })?
     let target = std.num.min(step, size)
     let reported = std.sys.Clock.now()
     // Rebuild the tag from disk. No untrusted saved cryptographic state.

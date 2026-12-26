@@ -59,6 +59,9 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self, send_body):
         path = urlsplit(self.path).path
+        if path == "/too-big":
+            self.close_connection = True
+            return self._send(200, {"Connection": "close"}, b"hello", 2**60, send_body)
         if path == "/tail":
             # The prefix is complete. A single conditional byte is enough.
             if self.headers.get("Range") != "bytes=2-" or self.headers.get("If-Range") != '"stable"':
@@ -69,7 +72,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._send(302, {"Location": "/file"}, send_body=send_body)
         if path == "/busy":
             return self._send(429, {"Retry-After": "2"}, send_body=send_body)
-        if path not in ("/file", "/ignore", "/wrong", "/drop"):
+        if path not in ("/file", "/ignore", "/wrong", "/drop", "/named"):
             return self._send(404, {}, send_body=send_body)
         headers = {"ETag": ETAG, "Accept-Ranges": "bytes"}
         rng = self.headers.get("Range")
@@ -88,7 +91,9 @@ class _Handler(BaseHTTPRequestHandler):
                 end = max(end, start)
             headers["Content-Range"] = "bytes %d-%d/%d" % (start, end, len(DATA))
             return self._send(206, headers, DATA[start:end + 1], send_body=send_body)
-        if path == "/drop" and send_body:
+        if path == "/named":
+            headers["Content-Disposition"] = 'attachment; filename="Original.part1.rar"'
+        if path in ("/drop", "/named") and send_body:
             self.close_connection = True
             headers["Connection"] = "close"
             return self._send(200, headers, DATA[:len(DATA) // 2], len(DATA), send_body)

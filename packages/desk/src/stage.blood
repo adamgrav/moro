@@ -1,6 +1,7 @@
 namespace desk
 
 pub shareable extern service Disk {
+    fn space(dir: std.ffi.CStr) -> u64 = "moro_available";
     fn rename(old: std.ffi.CStr, new: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np";
     fn quarantine(fd: i32, key: std.ffi.CStr, value: [u8], offset: u32, flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr";
 }
@@ -50,6 +51,19 @@ struct Stage {
     folder: u64 = 0
     file: u64 = 0
     dev: u64 = 0
+}
+
+fn Stage.check_space(s: Stage, total: u64, saved: u64) needs { Disk } fails { Fault } {
+    if total <= saved { return }
+    provide { std.mem.Arena } {
+        let path = std.ffi.CStr.from_str(s.dir) ?? fail fault("Invalid destination")
+        let available = Disk.space(path)
+        let remaining = total - saved
+        if remaining > available {
+            let shortfall = moro.size_text(remaining - available)
+            fail fault("Free $shortfall more disk space, then retry")
+        }
+    }
 }
 
 fn Stage.make(destination: str) -> Stage needs { std.sys.Fs, std.sys.Random } fails { Fault } {

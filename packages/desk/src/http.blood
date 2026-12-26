@@ -1,9 +1,9 @@
 namespace desk
 
-bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl }
+bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl, Disk }
 
 @derive(std.Json)
-struct Validator { tag: str = "", endpoint: str = "", size: u64 = 0 }
+struct Validator { tag: str = "", endpoint: str = "", size: u64 = 0, name: str = "" }
 
 // A tag is meaningful only for the same resource. Keep a digest of the final
 // URL so signed redirect destinations never land in the partial directory.
@@ -107,13 +107,15 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
                 resume = false
                 continue
             }
+            if suggested.is_empty() { suggested = previous.name.clone() }
             expected = good
             offset = start
         } else if status == 200 {
             // Invalidate the old prefix before installing a validator for a new object.
             io(try std.sys.Fs.truncate(fd, 0))?
             if bytes > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
-            let record = Validator { endpoint, tag, size: length ?? 0 }
+            let name = if suggested.is_empty() { "" } else { moro.save_name(suggested, 0) }
+            let record = Validator { endpoint, tag, size: length ?? 0, name }
             io(try std.sys.Fs.write_atomic(checkpoint, std.bytes.of_str(std.json.encode(record))))?
         } else if status == 416 && resume {
             resume = false
@@ -122,6 +124,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
             fail server_error(wire, status)
         }
         let total = expected ?? 0
+        stage.check_space(total, offset)?
         progress(offset, total)
         let reported = std.sys.Clock.now()
         while n > 0 {

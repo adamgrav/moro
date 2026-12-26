@@ -3,7 +3,6 @@ namespace desk
 pub shareable extern service Extract {
     fn clone_file(fd: i32, at: i32, name: std.ffi.CStr, flags: i32) -> i32 = "fclonefileat";
     fn mode(fd: i32, mode: u16) -> i32 = "fchmod";
-    fn space(dir: std.ffi.CStr) -> u64 = "moro_available";
     fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8]) -> u64 = "moro_child_open";
     fn poll(child: u64, mut err: [u8], mut used: u64) -> i32 = "moro_child_poll";
     fn close(child: u64) = "moro_child_free";
@@ -45,7 +44,7 @@ fn snapshot(p: Part, input: str, stopped: () -> bool) needs { Extraction } fails
     provide { std.mem.Arena } {
         let dest = std.ffi.CStr.from_str(path) ?? fail changed
         if Extract.clone_file(file.borrow().raw_fd(), -2, dest, 0) == 0 { return }
-        if Extract.space(std.ffi.CStr.from_str(input) ?? fail changed) < s.len + 268435456 {
+        if Disk.space(std.ffi.CStr.from_str(input) ?? fail changed) < s.len + 268435456 {
             fail fault("Not enough space to stage this archive")
         }
     }
@@ -69,7 +68,7 @@ fn valid_password(password: str) -> bool {
     password.len() < 1024 && !password.contains("\r") && !password.contains("\n") && !password.contains("\0")
 }
 
-fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool) needs { Extract, std.sys.Clock } fails { Fault } {
+fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool) needs { Extract, Disk, std.sys.Clock } fails { Fault } {
     if !valid_password(password) {
         fail fault("Unsupported archive password")
     }
@@ -100,7 +99,7 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
                 if code < 0 || reason.contains("sandbox-exec") { fail err }
                 fail fault("Couldn't extract. Check the archive and all its parts.")
             }
-            if Extract.space(dst) < 268435456 { fail fault("Not enough disk space for extraction") }
+            if Disk.space(dst) < 268435456 { fail fault("Not enough disk space for extraction") }
             std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
         }
     }

@@ -34,6 +34,11 @@ def verify(binary):
             assert (folder / "file.bin").read_bytes() == b"old"
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
+            run(binary, base, folder, "/named")
+            assert (folder / "Original.part1.rar").read_bytes() == origin.DATA
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            assert b"disk space" in run(binary, base, folder, "/too-big", ok=False)
             assert b"not found" in run(binary, base, folder, "/missing", ok=False)
             assert not list(folder.iterdir())
             assert b"changed" in run(binary, base, folder, "/file", "swap", False)
