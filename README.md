@@ -9,13 +9,15 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.4 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
+Moro 0.5 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
 
 ### Save now or review immediately
 
 - **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. Moro opens Stash as soon as the save succeeds. New imports appear first with their folders collapsed. A four-second summary reports the result, number of links, new files and known sizes. You can switch back to Downloads while the check finishes. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
 - **⇧⌘V** saves the links and opens [Review Pasted Links](docs/review.png) after inspection. Check the files you want, then choose **Download**. **Save for Later** or Escape leaves the whole import parked. Review has its own checkboxes.
 - **⌘N** opens the editor for a batch you want to change first. If you paste a whole post, Moro stores just the recognized links. It can contact MEGA and Snahp for metadata or challenges. Saving a link never starts a file transfer.
+
+If checks overlap, a small message counts the links already being checked. Pasting the exact same group with **⇧⌘V** reuses its check. A partial overlap reviews just the new links. You can still select any resolved files in Stash.
 
 Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. A replacement has to resolve before the original goes away. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
 
@@ -41,6 +43,24 @@ The footer shows the combined download rate across active files and a rolling av
 Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-second Undo. Starting a download moves its bookmark out of Stash. Removing a transfer asks before discarding its owned partial. **Pause Instead** retains progress. **Clear Completed** clears finished history across filters and leaves saved files, originals and extracted folders on disk. A waiting archive stays in the list.
 
 ![Selecting part of a multipart archive in Review](docs/parts.png)
+
+### Leave a queue running
+
+Keep Moro open. You can hide it with **⌘H** or minimize the window. Closing the window quits the app. **Settings** (**⌘,**) has two options that are off by default.
+
+- **Keep Mac awake while downloading or extracting** requests an idle sleep assertion during active work. The display can sleep. Pauses, quota waits and an empty queue release the assertion. This does not override closing the lid or choosing Sleep.
+- **Notify me when downloads finish or need attention** asks macOS for permission when enabled. Summaries contain counts only. If macOS declines access or can’t accept a delivery, the Downloads footer can still show the counts.
+
+| What happened | What to do |
+| --- | --- |
+| The network changed or the Mac slept | Leave the app open. Eligible downloads resume when connectivity returns. A manually paused file stays paused. |
+| MEGA reached a transfer limit | Check the retry time in Downloads. Other hosts can continue. On expiry one MEGA file tries first. |
+| A drive went away | Reconnect the original drive at its original path. Moro checks its identity before writing. A different drive with the same name won’t take its place. |
+| A disk filled up | Free space on the affected disk. The queue checks again automatically. Use **Retry Now** for queue storage or **Check Again** for a waiting archive. |
+| A partial file went missing or changed | Restore the original and choose **Retry**, or choose **Start Over** to create a fresh download. The suspect file is left alone. |
+| An archive needs a password | Answer the prompt or retry that archive later. Unrelated transfers and extractions can continue. After a relaunch you’ll need to supply the password again. |
+
+Read the [recovery details](docs/design.md#state-and-recovery) for what happens if Moro stops during a file write or extraction.
 
 ## What works
 
@@ -86,20 +106,23 @@ open target/Moro.app
 
 | Command | Purpose |
 | --- | --- |
-| `just native` | Build the CryptoKit bridge before direct `blood build` commands |
+| `just native` | Build the CryptoKit and macOS activity bridges before direct `blood build` commands |
 | `just dev` / `just run` | Build / build and launch a development app |
 | `just test-core` | Run the portable Blood suite, also supported on x86-64 Linux |
 | `just test` | Run local protocol, recovery, extraction, worker and native UI checks |
 | `just test-rar` | Fetch pinned public test archives and exercise encrypted multipart RAR |
+| `just test-volumes` | Mount two temporary APFS disk images for real disk-full and drive replacement checks |
+| `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
 | `just bench-ranges` | Compare MEGA stream counts, latency and independent or shared rate limits on loopback |
+| `just bench-workers` | Measure one worker process against a paced loopback source. [Optional paired comparison](docs/validation.md#same-mac-comparison) |
 | `just bench-idle` | Sample macOS counters with an empty private queue and invisible window |
 | `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
 
 ## Under the hood
 
-AppKit, the queue, intake, transfer protocols, MEGA verification, archive handling and the icon are written in Blood. Three small C adapters cover libcurl callbacks, Keychain constants and a confined child process. A Swift adapter exposes Apple CryptoKit’s authenticated encryption. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
+AppKit, the queue, intake, transfer protocols, MEGA verification, archive handling and the icon are written in Blood. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
 
 Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive passwords are held for the current attempt in memory and must be re-entered after a restart. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.
