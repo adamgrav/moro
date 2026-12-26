@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 
 
 DATA = bytes(range(256)) * 1024
+# Exercise several full 256 KiB callback buffers with a non-aligned tail.
+UNEVEN = b"".join(bytes([i]) + DATA for i in range(7)) + b"last"
 ETAG = '"%s"' % hashlib.sha256(DATA).hexdigest()
 
 
@@ -59,6 +61,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self, send_body):
         path = urlsplit(self.path).path
+        if path == "/uneven":
+            return self._send(200, {}, UNEVEN, send_body=send_body)
         if path == "/too-big":
             self.close_connection = True
             return self._send(200, {"Connection": "close"}, b"hello", 2**60, send_body)

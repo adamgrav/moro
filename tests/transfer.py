@@ -16,6 +16,10 @@ def run(binary, base, folder, endpoint, validator="", ok=True):
 
 def verify(binary):
     with origin.serve() as base:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            run(binary, base, folder, "/uneven")
+            assert (folder / "file.bin").read_bytes() == origin.UNEVEN
         for path, tag in [
             ("/file", ""), ("/file", '"v1"'), ("/ignore", origin.ETAG),
             ("/wrong", origin.ETAG), ("/drop", ""), ("/redirect", ""),

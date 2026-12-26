@@ -18,6 +18,7 @@ typedef struct {
     struct curl_slist *headers;
     size_t used, head, capacity;
     int paused, attached, done;
+    unsigned char *target;
     unsigned char data[];
 } Stream;
 
@@ -31,7 +32,7 @@ static size_t receive(char *bytes, size_t size, size_t count, void *ctx) {
         s->paused = 1;
         return CURL_WRITEFUNC_PAUSE;
     }
-    memcpy(s->data + s->used, bytes, count);
+    memcpy(s->target + s->used, bytes, count);
     s->used += count;
     return count;
 }
@@ -60,6 +61,7 @@ static Stream *make_stream(Pool *pool, size_t capacity) {
     Stream *s = calloc(1, sizeof(*s) + capacity);
     if (!s) return NULL;
     s->capacity = capacity;
+    s->target = s->data;
     s->pool = pool;
     s->easy = curl_easy_init();
     if (!s->easy) { free(s); return NULL; }
@@ -123,14 +125,12 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     return 0;
 }
 
-// -1 = end, -2 = transport failure, 0 = poll again, positive = bytes.
-int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
+static int pump(Stream *s, int *running) {
     if (s->paused && !s->used) {
         s->paused = 0;
         if (curl_easy_pause(s->easy, CURLPAUSE_CONT) != CURLE_OK) return -2;
     }
-    int running = 0;
-    if (curl_multi_perform(s->pool->multi, &running) != CURLM_OK) return -2;
+    if (curl_multi_perform(s->pool->multi, running) != CURLM_OK) return -2;
     int left;
     CURLMsg *m;
     while ((m = curl_multi_info_read(s->pool->multi, &left))) {
@@ -140,11 +140,27 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
             return -2;
         owner->done = m->data.result == CURLE_OK ? -1 : -1000 - (int)m->data.result;
     }
+    return 0;
+}
+
+// -1 = end, -2 = transport failure, 0 = poll again, positive = bytes.
+int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
+    // The caller's buffer is valid only for this synchronous pump.
+    // Peers and partially drained streams keep their private storage.
+    int direct = !s->used && capacity >= s->capacity;
+    int running = 0;
+    if (direct) s->target = out;
+    int rc = pump(s, &running);
+    s->target = s->data;
+    if (rc) {
+        if (direct) s->used = 0;
+        return rc;
+    }
     // Drain in caller order, including buffered bytes before EOF or an error.
     if (s->used) {
         size_t n = s->used - s->head;
         if (n > capacity) n = capacity;
-        memcpy(out, s->data + s->head, n);
+        if (!direct) memcpy(out, s->data + s->head, n);
         s->head += n;
         if (s->head == s->used) s->head = s->used = 0;
         return (int)n;
