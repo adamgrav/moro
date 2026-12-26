@@ -19,6 +19,7 @@ struct Item {
     path: str = ""
     size: u64 = 0
     known_parts: u64 = 0
+    listed: bool = false
 }
 
 struct Ticket {

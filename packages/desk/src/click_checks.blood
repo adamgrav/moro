@@ -140,10 +140,18 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             assert answered == 2 && selected == 0 && batch.errors.is_empty()
             assert ui.sheet.secret != 0 && batch.items.len() > 1
             selected = batch.items.len() - 1
+            if second {
+                assert batch.items[selected].listed && !ui.sheet.keep[selected]
+                assert ui.sheet.chosen(batch).len() == selected
+            }
             ui.click(mut s, bus, db, mut vault, SELECT_NONE)?
             set(ui.sheet.input, c"setStringValue:", ns(if split && !second { "part1" } else { "Film." }))
             ui.questions(mut s)
             ui.click(mut s, bus, db, mut vault, SELECT_ALL)?
+            if second {
+                let .Some(filtered) = s.result else { fail fault("Missing filtered folder") }
+                assert !ui.sheet.keep[selected] && ui.sheet.chosen(filtered).len() == selected - 1
+            }
             if selected > 1 && (!split || second) {
                 ui.click(mut s, bus, db, mut vault, CHOOSE)?
                 assert ui.sheet.extra.len() == 1
@@ -181,7 +189,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
         for j in s.q.jobs {
             if attention(j) && !(mode == "conflict" && (retry || s.locked != 0)) { fail fault(j.issue) }
             if !j.extracted.is_empty() {
-                assert j.phase == .Done && j.extracted.ends_with("/Set/Film-1")
+                assert j.phase == .Done && j.sealed.is_empty() && j.extracted.ends_with("/Set/Film-1")
                 count += 1
             }
         }
@@ -189,7 +197,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             assert s.passwords.is_empty() && s.unpacking == 0 && s.q.prefs.mega_after > 0
             assert retry == (mode == "conflict")
             let saved = db.load("")?
-            for j in saved.jobs { assert j.phase == .Done && j.extracted.ends_with("/Set/Film-1") }
+            for j in saved.jobs { assert j.phase == .Done && j.sealed.is_empty() && j.extracted.ends_with("/Set/Film-1") }
             return
         }
     }

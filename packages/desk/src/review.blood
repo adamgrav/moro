@@ -23,8 +23,11 @@ fn Sheet.group_parts(mut p: Sheet, batch: Batch) -> bool {
 }
 
 fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
-    let count = batch.items.len()
-    let message = if batch.errors.is_empty() {
+    let available: u64 = 0
+    for item in batch.items { if !item.listed { available += 1 } }
+    let message = if available == 0 {
+        "Already in your list. To download a file again, remove its existing row first."
+    } else if batch.errors.is_empty() {
         "Choose what to download. Files already in the list are skipped."
     } else {
         "${batch.errors.len()} skipped   ·   ${batch.errors[0]}"
@@ -37,7 +40,11 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     p.input = search
     p.matching = native_button(p.pane, frame(370.0, 86.0, 126.0, 33.0), SELECT_ALL, "Select All")
     p.uncheck = native_button(p.pane, frame(503.0, 86.0, 129.0, 33.0), SELECT_NONE, "Deselect All")
-    p.keep = Vec.filled<bool>(count, true)
+    if available == 0 {
+        set(p.matching, c"setEnabled:", 0)
+        set(p.uncheck, c"setEnabled:", 0)
+    }
+    for item in batch.items { p.keep.push(!item.listed) }
     let (scroll, doc) = scroller(p.pane)
     p.scroll = scroll
     p.doc = doc
@@ -88,7 +95,7 @@ fn Sheet.totals(mut p: Sheet, batch: Batch) needs { Mac } {
     if p.parts != 0 {
         p.extra.clear()
         for i in 0..p.keep.len() {
-            if !p.keep[i] && p.families[i] != 0 && included[p.families[i]] { p.extra.push(i) }
+            if !p.keep[i] && !batch.items[i].listed && p.families[i] != 0 && included[p.families[i]] { p.extra.push(i) }
         }
         let count = p.extra.len()
         set(p.parts, c"setHidden:", if count == 0 { 1 } else { 0 })
@@ -141,30 +148,32 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         set(check, c"setTitle:", ns(""))
         set(check, c"setButtonType:", 3)
         set(check, c"setState:", if p.keep[index] { 1 } else { 0 })
+        if item.listed { set(check, c"setEnabled:", 0) }
         set(check, c"setAccessibilityLabel:", ns(item.name))
         place(check, 1.0, 10.0, 27.0, 26.0)
         connect(check, CHOOSE + slot)
         add(v, check)
-        let title = label(v, frame(32.0, 5.0, 453.0, 20.0), item.name, 13.0, 0.25, t.ink)
+        let title = label(v, frame(32.0, 5.0, 453.0, 20.0), item.name, 13.0, 0.25, if item.listed { t.dim } else { t.ink })
         set(title, c"setLineBreakMode:", 5)
         let host = host_name(item.host)
         let source = if item.path.is_empty() { host.clone() } else { "$host   ·   ${item.path}" }
         caption(v, frame(32.0, 24.0, 453.0, 17.0), source, 11.5, 0.0, t.dim)
-        let amount = if item.size == 0 { "—" } else { moro.size_text(item.size) }
+        let amount = if item.listed { "Already in list" } else if item.size == 0 { "—" } else { moro.size_text(item.size) }
         align(v, frame(490.0, 15.0, 98.0, 20.0), amount, 12.5, 0.0, t.dim, 1)
         let _ = box(v, frame(31.0, 46.0, 571.0, 1.0), t.rule, 0.0)
-        hit(v, frame(29.0, 0.0, 561.0, ROW_H), CHOOSE + slot, "Toggle ${item.name}")
+        if !item.listed { hit(v, frame(29.0, 0.0, 561.0, ROW_H), CHOOSE + slot, "Toggle ${item.name}") }
     }
 }
 
 fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac } {
     if action >= CHOOSE && action < CHOOSE + p.row.len() {
         let i = p.row[action - CHOOSE]
+        if batch.items[i].listed { return }
         p.keep[i] = !p.keep[i]
     } else if action == SELECT_PARTS {
         for i in p.extra { p.keep[i] = true }
     } else if action == SELECT_ALL || action == SELECT_NONE {
-        for i in p.matches { p.keep[i] = action == SELECT_ALL }
+        for i in p.matches { p.keep[i] = !batch.items[i].listed && action == SELECT_ALL }
     } else { return }
     p.totals(batch)
     p.start = std.u64.MAX

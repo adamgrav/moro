@@ -81,6 +81,8 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     q.jobs[0].stage.discard()
     let fresh = db.load("")?
     assert fresh.jobs[2].phase == .Done
+    assert fresh.jobs[1].sealed.is_empty() && fresh.jobs[2].sealed.is_empty()
+    assert q.add(db, mut vault, samples)? == 0
     assert fresh.prefs.mega_after == q.prefs.mega_after
 }
 

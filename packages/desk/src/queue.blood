@@ -91,6 +91,8 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
 fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } fails { Fault } {
     job.bytes = job.size
     job.phase = .Done
+    // History and local extraction no longer need a retrievable share key.
+    job.sealed = ""
     job.finished = seconds()
     job.issue = ""
     job.failures = 0

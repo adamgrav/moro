@@ -40,12 +40,23 @@ fn Session.inspect(mut s: Session, bus: Bus, text: str) {
     let _ = bus.tools.send(.Inspect { text: text.clone() })
 }
 
-fn Session.scan_done(mut s: Session, bus: Bus, move batch: Batch) {
+fn Session.scan_done(mut s: Session, bus: Bus, move batch: Batch) needs { Crypto } {
     s.checking = ""
     if bus.stopped(0) { bus.clear(0); return }
     if batch.items.is_empty() {
         s.notice = if batch.errors.is_empty() { "No files found" } else { batch.errors[0].clone() }
-    } else { s.result = .Some(move batch) }
+        return
+    }
+    // Keep already-listed items in the review so the part count is accurate.
+    // They never contribute to the user's new selection or its byte total.
+    if !s.q.jobs.is_empty() {
+        let known: Set<str> = Set.new()
+        for job in s.q.jobs { let _ = known.insert_str_view(job.fingerprint) }
+        for i in 0..batch.items.len() {
+            batch.items[i].listed = known.contains(fingerprint(batch.items[i].source))
+        }
+    }
+    s.result = .Some(move batch)
 }
 
 fn Session.rate(s: Session, id: u64) -> u64 {
