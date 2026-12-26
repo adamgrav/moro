@@ -63,6 +63,7 @@ struct Prefs {
 
 struct Queue {
     prefs: Prefs
+    quota_probe: u64 = 0
     jobs: Vec<Job>
     stash: Vec<Saved> = Vec.new()
     next_id: u64 = 1

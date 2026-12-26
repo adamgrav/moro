@@ -16,13 +16,24 @@ fn Session.prevent_sleep(s: Session, active: u64) -> bool {
     s.q.prefs.stay_awake && !s.blocked() && !s.sleeping && (s.unpacking != 0 || (active > 0 && !s.disconnected))
 }
 
+// Keep the first summary until the asynchronous permission sheet resolves.
+fn Session.begin_alerts(mut s: Session) -> bool {
+    if !s.request_alerts { return false }
+    s.request_alerts = false
+    if !s.q.prefs.notifications || s.awaiting_alerts { return false }
+    s.awaiting_alerts = true
+    true
+}
+
+fn Session.next_notice(mut s: Session, now: u64, busy: bool) -> Option<moro.Notice> {
+    if s.awaiting_alerts || !s.q.prefs.notifications { return .None }
+    s.alerts.take(now, busy)
+}
+
 fn Session.deliver(mut s: Session, busy: bool) needs { Mac, std.sys.Clock } {
-    if s.request_alerts {
-        s.request_alerts = false
-        if s.q.prefs.notifications { Mac.authorize() }
-    }
-    if !s.q.prefs.notifications || s.alerts.due == 0 { return }
-    let .Some(summary) = s.alerts.take(std.sys.Clock.now(), busy) else { return }
+    if s.begin_alerts() { Mac.authorize() }
+    if s.alerts.due == 0 { return }
+    let .Some(summary) = s.next_notice(std.sys.Clock.now(), busy) else { return }
     provide { std.mem.Arena } {
         let title = std.ffi.CStr.from_str(summary.title) ?? return
         let body = std.ffi.CStr.from_str(summary.body) ?? return
@@ -40,6 +51,7 @@ fn EventPump.environment(mut pump: EventPump, mut s: Session, bus: Bus, db: Stor
     if bits & 16 != 0 && !s.offline() { s.network(bus, Connection { disconnected: true, sleeping: asleep }) }
     s.network(bus, Connection { disconnected: down, sleeping: asleep, changed_route: bits & 4 != 0 })
     if bits & 8 != 0 { s.volumes_changed = true }
+    if bits & 96 != 0 { s.awaiting_alerts = false }
     if bits & 32 != 0 && s.q.prefs.notifications {
         let prefs = s.q.prefs.clone()
         prefs.notifications = false

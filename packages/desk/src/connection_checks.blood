@@ -60,14 +60,19 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.q.prefs.mega_after = seconds() - 1
     db.settings(s.q.prefs)?
     s.apply(bus, db, mut vault, .Speed { id: other, bytes: 42, size: 50 })?
-    assert s.q.prefs.mega_after != 0 && s.q.choose(seconds()).is_none()
-    s.control(bus, db, [1], .Pause)?
-    s.apply(bus, db, mut vault, .Problem { id: other, issue: canceled() })?
+    assert s.q.prefs.mega_after != 0 && s.q.choose(seconds()) == .Some(2)
     s.dispatch(bus, db, mut vault)?
     let probe = s.q.jobs[2].id
-    assert s.quota_probe == probe && bus.jobs.len() == 1
+    assert s.q.quota_probe == probe && bus.jobs.len() == 1
+    s.control(bus, db, [1], .Pause)?
+    s.apply(bus, db, mut vault, .Problem { id: other, issue: canceled() })?
+    s.control(bus, db, [0], .Resume)?
+    assert s.q.choose(seconds()).is_none()
+    s.dispatch(bus, db, mut vault)?
+    assert s.q.quota_probe == probe && bus.jobs.len() == 1
+    s.control(bus, db, [0], .Pause)?
     s.apply(bus, db, mut vault, .Speed { id: probe, bytes: 0, size: 50 })?
-    assert s.quota_probe == 0 && db.load(path)?.prefs.mega_after == 0
+    assert s.q.quota_probe == 0 && db.load(path)?.prefs.mega_after == 0
     s.network(bus, Connection { sleeping: true })
     s.apply(bus, db, mut vault, .Problem { id: probe, issue: quota(3600) })?
     let reset = s.q.prefs.mega_after

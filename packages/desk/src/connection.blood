@@ -64,12 +64,12 @@ fn Session.continue_result(mut s: Session, bus: Bus, id: u64) {
 }
 
 fn Session.accept_probe(mut s: Session, db: Store, id: u64) needs { SQL } fails { Fault } {
-    if id != s.quota_probe || s.q.prefs.mega_after == 0 { return }
+    if id != s.q.quota_probe || s.q.prefs.mega_after == 0 { return }
     let prefs = s.q.prefs.clone()
     prefs.mega_after = 0
     db.settings(prefs)?
     s.q.prefs = move prefs
-    s.quota_probe = 0
+    s.q.quota_probe = 0
     s.schedule = true
     s.changed = true
 }

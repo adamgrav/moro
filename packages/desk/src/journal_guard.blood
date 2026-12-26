@@ -11,7 +11,7 @@ fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { std.sys.Clock 
         if s.scanning != 0 { s.stop_listing(bus) }
         s.rates.clear()
         s.interrupted.clear()
-        s.quota_probe = 0
+        s.q.quota_probe = 0
         s.outcome(.Failed)
     }
     s.store_error = issue.message.clone()

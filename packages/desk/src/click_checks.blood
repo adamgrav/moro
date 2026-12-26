@@ -57,7 +57,19 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     let pump = EventPump {}
     pump.environment(mut s, bus, db, 2)?
     assert !s.prevent_sleep(1)
+    // Model a user who takes a minute to choose Allow. No calls to the
+    // real notification center or to the login Keychain in the test host.
+    assert s.begin_alerts() && !s.begin_alerts()
+    s.alerts.add(.Saved, 1)
+    assert s.next_notice(60000000000, false).is_none() && s.alerts.due > 0
+    pump.environment(mut s, bus, db, 64)?
+    let .Some(first) = s.next_notice(60000000000, false) else { fail fault("Missing first summary") }
+    assert first.body == "1 file saved" && s.next_notice(60000000001, false).is_none()
+    s.request_alerts = true
+    assert s.begin_alerts()
+    s.alerts.add(.Failed, 1)
     pump.environment(mut s, bus, db, 32)?
+    assert !s.awaiting_alerts && s.alerts.due == 0 && s.next_notice(60000000000, false).is_none()
     assert !s.notice.is_empty() && !db.load("")?.prefs.notifications
     s.notice = ""
     s.request_alerts = false

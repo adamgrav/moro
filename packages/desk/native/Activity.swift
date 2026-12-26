@@ -44,7 +44,7 @@ private final class Activity {
                 // A path may be reevaluated without a route change. A change
                 // of primary interface invalidates a stalled socket as well.
                 let current = path.availableInterfaces.first { path.usesInterfaceType($0.type) }?.index
-                let replaced = self.known && (down || (self.route != nil && self.route != current))
+                let replaced = self.known && (down || self.route != current)
                 let changed = self.known
                 self.route = current
                 self.offline = down
@@ -97,7 +97,7 @@ private final class Activity {
     }
 
     func authorize() {
-        guard let center else { return }
+        guard let center else { signal(32); return }
         center.requestAuthorization(options: [.alert]) { [weak self] allowed, error in
             DispatchQueue.main.async { self?.signal(allowed && error == nil ? 64 : 32) }
         }

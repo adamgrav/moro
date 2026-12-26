@@ -41,8 +41,8 @@ struct Session {
     disconnected: bool = false
     sleeping: bool = false
     interrupted: Set<u64> = Set.new()
-    quota_probe: u64 = 0
     request_alerts: bool = false
+    awaiting_alerts: bool = false
     alerts: moro.Alerts = moro.Alerts {}
     volumes_changed: bool = false
     writers: Set<u64> = Set.new()
@@ -196,7 +196,7 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
     let _ = s.rates.remove(id)
     let _ = s.writers.remove(id)
     let resume = s.interrupted.remove(id)
-    if s.quota_probe == id { s.quota_probe = 0 }
+    if s.q.quota_probe == id { s.q.quota_probe = 0 }
     s.schedule = true
     let .Some(i) = s.q.find(id) else { bus.clear(id); return .None }
     if !bus.stopped(id) { return .Some(i) }
@@ -236,7 +236,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         }
         let files = if source.id.is_empty() { 1 } else { s.q.sharing(now) }
         let job = s.q.jobs[i]
-        if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.quota_probe = job.id }
+        if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.q.quota_probe = job.id }
         let _ = s.writers.insert(job.id)
         let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files })
     }
@@ -277,7 +277,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             if s.q.jobs[i].pending { s.pending.push(id) } else { s.outcome(.Saved) }
         }
         .Problem { id, issue } => {
-            if issue.quota { s.quota_probe = 0 }
+            if issue.quota { s.q.quota_probe = 0 }
             if !issue.canceled && issue.reason != .Transport { s.continue_result(bus, id) }
             if s.acknowledge(bus, db, id)? is .Some(i) {
                 s.failed(db, i, issue)?
