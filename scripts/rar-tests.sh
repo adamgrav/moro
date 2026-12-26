@@ -20,3 +20,5 @@ done
 blood build desk.rig.main --release -o .work/probe
 python3 -B tests/extract.py .work/probe "$MORO_7Z" .work/rarfile.tar.gz
 python3 -B tests/rar_session.py .work/probe "$MORO_7Z" .work/cmdr
+blood build desk.smoke.main --release -o .work/smoke
+python3 -B tests/workflow.py .work/smoke "$MORO_7Z" .work/cmdr

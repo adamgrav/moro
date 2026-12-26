@@ -41,11 +41,12 @@ def attr(name, key):
 
 
 class File:
-    def __init__(self, size):
-        key = bytes(range(16))
-        nonce = bytes(range(80, 88))
-        self.name = "Blood orange 🍊.bin"
-        self.data = (bytes(range(251)) * (1 + size // 251))[:size]
+    def __init__(self, size, name="Blood orange 🍊.bin", data=None, index=0):
+        key = bytes(range(index, index + 16))
+        nonce = bytes(range(80 + index, 88 + index))
+        self.name = name
+        self.data = (bytes(range(251)) * (1 + size // 251))[:size] if data is None else data
+        assert len(self.data) == size
         self.content = aes(self.data, key, "ctr", nonce + bytes(8))
         self.attr = attr(self.name, key)
         tags = []

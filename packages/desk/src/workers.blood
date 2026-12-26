@@ -9,6 +9,10 @@ struct Batch {
     errors: Vec<str>
 }
 
+// The desktop always supplies the built-in origins. A test host may bind
+// both adapters to a private fixture without changing global URL handling.
+struct Origins { mega: str = MEGA_API, snahp: str = "" }
+
 struct Fetch { id: u64, source: Source, stage: Stage }
 
 enum RequestWork {
@@ -74,7 +78,7 @@ fn tell(updates: std.sync.Channel<Update>, move update: Update) {
     let _ = updates.send(move update)
 }
 
-fn transfer(jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, AES } {
+fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, AES } {
     loop {
         let job = jobs.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
@@ -83,7 +87,7 @@ fn transfer(jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, ca
             let receipt = if job.source.id.is_empty() {
                 direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
             } else {
-                mega(MEGA_API, job.source, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
+                mega(origins.mega, job.source, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
             }
             tell(updates, .Ready { id, receipt })
         } catch { Fault { message, retry, wait, quota, .. } => {
@@ -166,7 +170,7 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
     if !stopped(cancel, 0) { b.flush(api, mut pending, cancel, mut seen) }
 }
 
-fn preview(text: str, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) -> Batch needs { Work } {
+fn preview(origins: Origins, text: str, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) -> Batch needs { Work } {
     let batch = Batch { items: Vec.new(), errors: Vec.new() }
     let encoded = moro.decoded_text(text)
     let links = moro.links("$text\n$encoded")
@@ -182,7 +186,9 @@ fn preview(text: str, updates: std.sync.Channel<Update>, answers: std.sync.Chann
                 batch.errors.push("Use the original Snahp domain")
                 continue
             }
-            let results = snahp("https://${addr.host}${addr.path}", { => stopped(cancel, 0) }, { prompt =>
+            let url = if origins.snahp.is_empty() { "https://${addr.host}${addr.path}" }
+                else { "${origins.snahp}${addr.path}" }
+            let results = snahp(url, { => stopped(cancel, 0) }, { prompt =>
                 tell(updates, .Ask { prompt: prompt.clone() })
                 answers.recv() ?? .None
             }) catch { Fault { message, .. } => { batch.errors.push(message.clone()); continue } }
@@ -193,16 +199,16 @@ fn preview(text: str, updates: std.sync.Channel<Update>, answers: std.sync.Chann
             return batch
         }
     }
-    batch.inspect(MEGA_API, resolved, updates, cancel)
+    batch.inspect(origins.mega, resolved, updates, cancel)
     batch
 }
 
-fn helper(tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
+fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
     loop {
         let task = tools.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
         match task {
-            .Inspect { text } => tell(updates, .Listed { batch: preview(text, updates, answers, cancel) })
+            .Inspect { text } => tell(updates, .Listed { batch: preview(origins, text, updates, answers, cancel) })
             .Expand { id, decoder, archive, password } => {
                 try {
                     let path = extract(decoder, archive, password, { => stopped(cancel, id) })?
@@ -218,16 +224,16 @@ fn helper(tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update
 // A non-inlined boundary unpacks the linear bus into separate borrowed
 // channels. Only these borrows cross a fork. The owner stays on its thread.
 @inline
-fn supervise(jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+fn supervise(origins: Origins, jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>,
         body: () -> Result<(), Fault>) needs { Work, std.tasks.Tasks } fails { Fault } {
     scope {
         // Session admits at most one inspection and one extraction. Neither
         // has to wait on the other (including during a password challenge).
-        let first = fork { helper(tools, updates, answers, cancel) }
-        let second = fork { helper(tools, updates, answers, cancel) }
+        let first = fork { helper(origins, tools, updates, answers, cancel) }
+        let second = fork { helper(origins, tools, updates, answers, cancel) }
         let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..LANES { lanes.push_linear(fork { transfer(jobs, updates, cancel) }) }
+        for _ in 0..LANES { lanes.push_linear(fork { transfer(origins, jobs, updates, cancel) }) }
         let outcome = body()
         let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
         jobs.close()

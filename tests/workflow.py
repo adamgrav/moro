@@ -1,0 +1,138 @@
+"""Drive the whole private AppKit workflow with simulated public hosts.
+
+A fixture *supplies* known verification answers. No recognition or live
+service is involved. These are the same controls the desktop user sees.
+"""
+import base64
+import collections
+import hashlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+from urllib.parse import parse_qs, urlsplit
+import zipfile
+
+from mega import File, SHARE, aes, attr, b64
+from origin import _Handler, ThreadingHTTPServer
+from rar_session import EXPECTED, SETS
+
+PIXEL = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+"
+    "KDvGWQAAAABJRU5ErkJggg==")
+FOLDER = "https://mega.nz/folder/zzzzzzzz#" + b64(SHARE)
+
+
+def archives(corpus):
+    if corpus is None:
+        buffer = io.BytesIO()
+        data = "Tangerine 🍊\n".encode()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("Notes.txt", data)
+        return {"Film.zip": buffer.getvalue()}, {"Notes.txt": hashlib.sha256(data).hexdigest()}
+    name = "cmdr5_volumes_header_encrypted"
+    parts = {f"Film.part{i}.rar": (corpus / name / f"{name}.part{i}.rar").read_bytes()
+             for i in range(1, 4)}
+    assert hashlib.sha256(b"".join(parts.values())).hexdigest() == SETS[name]
+    return parts, EXPECTED
+
+
+def verify(binary, extractor, corpus):
+    parts, expected = archives(corpus)
+    directory_key = bytes(range(36, 52))
+    nodes = [{"h": "root0000", "p": "", "t": 1, "a": attr("Set", directory_key),
+              "k": "root0000:" + b64(aes(directory_key, SHARE, "ecb"))}]
+    payloads = {}
+    inputs = [("Omit.bin", b"unselected"), *reversed(list(parts.items()))]
+    for i, (name, data) in enumerate(inputs):
+        f = File(len(data), name, data, i)
+        handle = f"node{i:04d}"
+        nodes.append({"h": handle, "p": "root0000", "t": 0, "a": f.attr, "s": len(data),
+                      "k": "root0000:" + b64(aes(f.raw, SHARE, "ecb"))})
+        payloads[handle] = f
+    steps = collections.Counter()
+    downloads = collections.Counter()
+
+    class Handler(_Handler):
+        def do_GET(self):
+            if self.path == "/fixture":
+                steps["page"] += 1
+                return self._send(200, {"Set-Cookie": "session=fixture; Path=/"},
+                                  b'<div id=content><input name=Pass1><input name=security_code>'
+                                  b'<img src="/CaptchaSecurityImages.php"></div>')
+            if self.path == "/CaptchaSecurityImages.php":
+                assert self.headers["Cookie"] == "session=fixture"
+                steps["image"] += 1
+                return self._send(200, {"Content-Type": "image/png"}, PIXEL)
+            assert not self.headers.get("Cookie")
+            _, path, handle, span = self.path.split("/")
+            assert path == "data" and handle != "node0000"
+            content = payloads[handle].content
+            assert span == f"0-{len(content) - 1}"
+            downloads[handle] += 1
+            if handle == "node0001" and downloads[handle] == 1:
+                return self._send(509, {"X-MEGA-Time-Left": "2"})
+            return self._send(200, {}, content)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/fixture":
+                steps["answers"] += 1
+                assert self.headers["Cookie"] == "session=fixture"
+                fields = parse_qs(raw.decode())
+                assert fields["Pass1"] == ["fixture origin + &"] and fields["security_code"] == ["AB42"]
+                encoded = base64.b64encode(FOLDER.encode()).decode()
+                return self._send(200, {}, f"<div id=content><pre>{encoded}</pre></div>".encode())
+            assert not self.headers.get("Cookie")
+            path = urlsplit(self.path)
+            assert path.path == "/cs" and parse_qs(path.query)["n"] == ["zzzzzzzz"]
+            [item] = json.loads(raw)
+            if item["a"] == "f":
+                steps["folder"] += 1
+                response = {"f": nodes}
+            else:
+                assert item["a"] == "g" and item["ssl"] == 2 and item["n"] != "node0000"
+                f = payloads[item["n"]]
+                response = {"s": len(f.data), "at": f.attr, "g": base + "/data/" + item["n"]}
+            self._send(200, {"Content-Type": "application/json"}, json.dumps([response]).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp).resolve()
+                parent = root / "Set"
+                parent.mkdir()
+                collision = parent / "Film"
+                collision.mkdir()
+                (collision / "keep").write_text("belongs to someone else")
+                result = subprocess.run([binary, str(root), base, extractor],
+                                        capture_output=True, timeout=25)
+                assert result.returncode == 0, (result.returncode, result.stderr[-900:], steps, downloads)
+                assert steps == {"page": 1, "image": 1, "answers": 1, "folder": 1}, steps
+                assert downloads == {h: 2 if h == "node0001" else 1 for h in list(payloads)[1:]}
+                assert not (parent / "Omit.bin").exists()
+                for name, data in parts.items():
+                    assert (parent / name).read_bytes() == data
+                assert (parent / "Film/keep").read_text() == "belongs to someone else"
+                got = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (parent / "Film-1").iterdir()}
+                assert got == expected, got
+                assert not list(root.rglob(".moro-*"))
+                journal = b"".join(p.read_bytes() for p in root.glob("store*"))
+                for value in ("fixture origin", "test_password_1", "AB42", "session=fixture", FOLDER,
+                              b64(SHARE), *(f.key for f in payloads.values())):
+                    assert value.encode() not in journal + result.stdout + result.stderr
+        finally:
+            server.shutdown()
+            thread.join()
+    print("AppKit protected post → folder selection → quota retry → verified",
+          "encrypted multipart RAR5" if corpus else "ZIP", "extraction passed")
+
+
+if __name__ == "__main__":
+    verify(sys.argv[1], sys.argv[2], Path(sys.argv[3]) if len(sys.argv) > 3 else None)

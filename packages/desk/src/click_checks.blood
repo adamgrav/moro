@@ -103,13 +103,67 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert loaded.jobs.len() == 1 && loaded.jobs[0].phase == .Done && loaded.prefs.parallel == 2
 }
 
-fn check_window(folder: str, origin: str) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+// Run a protected page, a shared folder and automatic extraction through
+// the production event loop. Only the fixture host supplies test answers.
+fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus) needs { Interface } fails { Fault } {
+    let begin = std.sys.Clock.now()
+    set(ui.id, c"orderFront:", 0)
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, ADD)?
+    set(ui.sheet.input, c"setString:", ns("[url=https://lnk.snahp.eu/fixture]Pack[/url]"))
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    let pump = EventPump {}
+    let answered: u64 = 0
+    let selected: u64 = 0
+    loop {
+        if std.sys.Clock.now() - begin > 16000000000 { fail fault("Workflow timed out") }
+        if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
+        if ui.sheet.mode == .Unlock {
+            let .Some(prompt) = s.prompt else { fail fault("Missing prompt") }
+            assert answered < 2 && !prompt.retry && prompt.password == (answered == 0)
+            if !prompt.password { assert !prompt.image.is_empty() }
+            set(ui.sheet.input, c"setStringValue:", ns(if prompt.password { "fixture origin + &" } else { "AB42" }))
+            ui.click(mut s, bus, db, mut vault, ACCEPT)?
+            answered += 1
+        } else if ui.sheet.mode == .Review {
+            let .Some(batch) = s.result else { fail fault("Missing folder") }
+            assert answered == 2 && selected == 0 && batch.errors.is_empty()
+            assert ui.sheet.secret != 0 && batch.items.len() > 1
+            selected = batch.items.len() - 1
+            ui.click(mut s, bus, db, mut vault, SELECT_NONE)?
+            set(ui.sheet.input, c"setStringValue:", ns("Film."))
+            ui.questions(mut s)
+            ui.click(mut s, bus, db, mut vault, SELECT_ALL)?
+            set(ui.sheet.secret, c"setStringValue:", ns("test_password_1"))
+            ui.click(mut s, bus, db, mut vault, ACCEPT)?
+            assert s.q.jobs.len() == selected && s.passwords.len() == selected
+        } else if ui.sheet.mode == .Password { fail fault("Unexpected archive prompt") }
+        if selected == 0 { continue }
+        let count: u64 = 0
+        for j in s.q.jobs {
+            if attention(j) { fail fault(j.issue) }
+            if !j.extracted.is_empty() {
+                assert j.phase == .Done && j.extracted.ends_with("/Set/Film-1")
+                count += 1
+            }
+        }
+        if count == selected {
+            assert s.passwords.is_empty() && s.unpacking == 0 && s.q.prefs.mega_after > 0
+            let saved = db.load("")?
+            for j in saved.jobs { assert j.phase == .Done && j.extracted.ends_with("/Set/Film-1") }
+            return
+        }
+    }
+}
+
+fn check_window(folder: str, origin: str, extractor: str) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     let db = Store.open("$folder/store")?
     defer Store.close(move db)
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
-    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    let decoder = if extractor.is_empty() { Decoder { bin: "", profile: "" } } else { test_decoder(extractor)? }
+    let s = Session.new(move q, decoder)
     let ui = Window.open(s.q.prefs)
     real(ui.id, c"setAlphaValue:", 0.0)
     let bus = Bus.new()
@@ -131,7 +185,7 @@ pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env,
     menus()
     act(app, c"finishLaunching")
     try {
-        check_window(io(try std.sys.Fs.resolve(args[0]))?, args[1])?
+        check_window(io(try std.sys.Fs.resolve(args[0]))?, args[1], if args.len() > 2 { args[2].clone() } else { "" })?
         0
     } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
 }
@@ -139,7 +193,8 @@ pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env,
 fn check_controls(mut ui: Window, origin: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
-    supervise(jobs, tools, updates, answers, cancel) {
-        try ui_test(mut ui, mut s, db, mut vault, bus, origin)
+    supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
+        if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }
+        else { try workflow(mut ui, mut s, db, mut vault, bus) }
     }?
 }
