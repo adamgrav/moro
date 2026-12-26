@@ -23,12 +23,20 @@ fn Queue.defer_archive(mut q: Queue, db: Store, i: u64, reason: Fault) needs { S
 }
 
 fn Session.schedule_archives(mut s: Session) {
+    // A reply may be queued behind a different decoder during an
+    // in-process store reload. A password from Review alone is not a
+    // request to start a manual extraction. No answers survive relaunch.
+    let answered: Set<u64> = Set.new()
+    for id in s.pending {
+        if s.passwords.contains(id) { let _ = answered.insert(id) }
+    }
     s.pending.clear()
     s.archive_wake = 0
     for j in s.q.jobs {
         if j.archive_wait() {
             if s.archive_wake == 0 || j.after < s.archive_wake { s.archive_wake = j.after }
-        } else if j.phase == .Done && j.pending && j.extracted.is_empty() && j.expansion.is_none() {
+        } else if j.phase == .Done && j.expansion.is_none() &&
+            ((j.pending && j.extracted.is_empty()) || answered.contains(j.id)) {
             s.pending.push(j.id)
         }
     }

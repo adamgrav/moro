@@ -72,4 +72,22 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     s.reopen_at = 0
     s.tick(bus, db, mut vault)?
     assert !s.blocked() && db.load(path)?.prefs.mega_after == delayed + 1
+
+    // A worker can report ENOSPC on the destination while the queue store
+    // itself is blocked. Restoring one disk does not cure the other.
+    assert s.q.add(db, mut vault, [items[1].clone()])? == 1
+    s.schedule = true
+    s.tick(bus, db, mut vault)?
+    let writer = s.q.jobs[1].id
+    assert s.writers.contains(writer)
+    s.freeze(bus, fault("Queue unavailable"))
+    tell(bus.updates, .Problem { id: writer, issue: low_space("Disk full") })
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.q.jobs[1].wait_reason == .Storage
+    let disk_deadline = s.q.jobs[1].after
+    assert disk_deadline > seconds() && db.load(path)?.jobs[1].after == disk_deadline
+    s.tick(bus, db, mut vault)?
+    assert s.writers.is_empty() && s.wake == disk_deadline
+    s.forget(bus, db, 1)?
 }

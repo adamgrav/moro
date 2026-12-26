@@ -93,6 +93,11 @@ def verify(binary, decoder):
             folder.mkdir()
             select_root(private, folder)
             phase(binary, private, "volume-seed")
+            returning = private / "returning"
+            returning.mkdir()
+            (mount / "late").mkdir()
+            select_root(returning, mount / "late")
+            phase(binary, returning, "space-seed")
             for case in cases:
                 archive_case(binary, decoder, private, mount, case, case)
             published = (mount / "after/Set").stat().st_ino
@@ -115,6 +120,9 @@ def verify(binary, decoder):
         with mounted(second, private / "decoy"), mounted(first, mount):
             phase(binary, private, "volume-restore")
             check_outputs(folder)
+            phase(binary, returning, "space-returned")
+            assert not list((mount / "late").iterdir())
+            print("Late write error after reattach preserved the prefix and retried once")
             print("Reattachment and substitution of identically named APFS volumes passed")
             for case in cases:
                 archive_case(binary, decoder, private, mount, case, "restore")

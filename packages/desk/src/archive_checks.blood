@@ -178,6 +178,34 @@ fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
     assert password == "one-use-answer" && again == s.q.jobs[2].id
     s.apply(bus, db, mut vault, .Locked { id: again, issue: fault("Synthetic stop") })?
     assert s.prompts.is_empty() && s.pending.is_empty()
+
+    // Queue an answer behind another extraction. Its result arrives while
+    // SQLite is full. Only a retry the user already requested may resume.
+    s.checking = ""
+    s.prompt = .None
+    s.locked = 0
+    assert s.unpack(bus, db, 0, "")?
+    let .Ok(current) = bus.tools.try_recv() else { fail fault("Missing manual extraction") }
+    let .Expand { id: active, .. } = current else { fail fault("Unexpected task") }
+    s.passwords.insert(s.q.jobs[1].id, "unused-review")
+    s.answer_password(bus, db, 2, "one-use-answer")?
+    assert s.pending.len() == 1
+    db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER reject_result BEFORE UPDATE ON queue BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
+    tell(bus.updates, .Locked { id: active, issue: fault("Synthetic stop") })
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.unpacking == 0
+    db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_result")?
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.pending.len() == 1 && s.pending[0] == again
+    s.tick(bus, db, mut vault)?
+    let .Ok(after) = bus.tools.try_recv() else { fail fault("Missing answered retry") }
+    let .Expand { id: resumed, password: answer, .. } = after else { fail fault("Unexpected task") }
+    assert resumed == again && answer == "one-use-answer"
+    s.apply(bus, db, mut vault, .Locked { id: resumed, issue: fault("Synthetic stop") })?
+    s.tick(bus, db, mut vault)?
+    assert s.passwords.len() == 1 && !s.passwords.contains(resumed)
+    assert !s.q.jobs[0].issue.is_empty() && bus.tools.len() == 0
 }
 
 // An updated listing can deliver a new part after a decoder has taken its

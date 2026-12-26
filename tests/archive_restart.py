@@ -133,7 +133,8 @@ def pressure_and_passwords(binary, decoder):
                 assert (root / "Set/file.txt").read_bytes() == b"fixture"
             else:
                 for file in root.glob("mixed*"):
-                    assert b"one-use-answer" not in file.read_bytes()
+                    data = file.read_bytes()
+                    assert b"one-use-answer" not in data and b"unused-review" not in data
     print("Queue storage failure after extraction, overlapping prompts and late archive part passed")
 
 

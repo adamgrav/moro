@@ -103,6 +103,33 @@ fn storage_checks(path: str, mode: str) needs { Library } fails { Fault } {
     }
     let id = q.jobs[0].id
     let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    if mode == "space-returned" {
+        // The worker still reports a write error from an old descriptor.
+        // On systems that recycle device numbers, model a changed number
+        // without changing the recorded directory or volume UUID.
+        let current = Location.read(dir)?
+        assert !current.uuid.is_empty() && s.q.jobs[0].root.same(current)
+        if current.device == s.q.jobs[0].root.device {
+            s.q.jobs[0].root.device += 1
+            s.q.jobs[0].stage.dev += 1
+        }
+        let issue = Fault { message: "I/O error", reason: .Storage }
+        s.apply(bus, db, mut vault, .Problem { id, issue })?
+        assert s.q.jobs[0].wait_reason == .Volume && s.q.jobs[0].phase == .Waiting
+        assert s.q.jobs[0].root.device == current.device
+        s.volumes_changed = true
+        s.tick(bus, db, mut vault)?
+        assert bus.jobs.len() == 1 && s.q.jobs[0].phase == .Busy
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        let first = io(try std.sys.Fs.read_exact_at(fd, 0, 3))?
+        assert (first.to_str() ?? "") == "old"
+        // A genuine I/O failure on an unchanged device still needs review.
+        s.apply(bus, db, mut vault, .Problem { id, issue: Fault { message: "I/O error", reason: .Storage } })?
+        assert s.q.jobs[0].phase == .Failed
+        s.forget(bus, db, 0)?
+        return
+    }
     if mode == "space-write" {
         let fd = s.q.jobs[0].stage.open()?
         defer std.sys.Fs.close_quiet(move fd)

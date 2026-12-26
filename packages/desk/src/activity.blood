@@ -5,9 +5,18 @@ fn Session.outcome(mut s: Session, result: moro.Outcome) needs { std.sys.Clock }
 }
 
 fn Session.failed(mut s: Session, db: Store, i: u64, issue: Fault) needs { SQL, std.sys.Clock, Disk } fails { Fault } {
-    if (issue.reason == .Storage || issue.reason == .Partial) && (try s.q.jobs[i].mount()).is_err() {
-        s.q.failed(db, i, missing_volume())?
-    } else { s.q.failed(db, i, issue)? }
+    let detached = false
+    if issue.reason == .Storage || issue.reason == .Partial {
+        let device = s.q.jobs[i].root.device
+        detached = (try s.q.jobs[i].mount()).is_err()
+        // The worker can report an I/O error from an old descriptor after
+        // the original UUID and folder have already remounted. Recheck
+        // once on the new device. Preserve genuine partial-file damage.
+        if issue.reason == .Storage && !issue.retry && device != 0 &&
+            device != s.q.jobs[i].root.device { detached = true }
+    }
+    if detached { s.q.failed(db, i, missing_volume())? }
+    else { s.q.failed(db, i, issue)? }
     s.q.defer_folder(i)
     if s.q.jobs[i].phase == .Failed { s.outcome(.Failed) }
 }
