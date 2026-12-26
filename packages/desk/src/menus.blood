@@ -182,7 +182,7 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
     popup(list, view, x, y)
 }
 
-fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, std.sys.Clock } {
+fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.sys.Clock } {
     let p = sheet(t, .Details, Point { x: 556.0, y: 406.0 }, "Download Details", j.title(), "Done")
     let folder = if j.group.is_empty() { j.folder.clone() } else { "${j.folder}/${j.group}" }
     let saved = if j.target.is_empty() { "$folder/${j.name}" } else { j.target.clone() }

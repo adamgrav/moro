@@ -35,7 +35,7 @@ fn Saved.cost(e: Saved) -> u64 {
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
     let last = if q.jobs.is_empty() { 0 } else { q.jobs[q.jobs.len() - 1].id }
-    std.num.max(q.next_id, std.num.max(last + 1, seconds() * 1000000))
+    std.num.max(q.next_id, std.num.max(last + 1, wall_seconds() * 1000000))
 }
 
 // Commit the entire edit before changing the view or starting inspection.
@@ -167,7 +167,7 @@ priv fn ImportSummary.toast(result: ImportSummary, downloads: bool, refreshed: b
     ImportToast { title, detail, tone, until: std.sys.Clock.now() + 4000000000 }
 }
 
-fn Session.feedback(mut s: Session, message: str, id: u64, stash: bool) needs { std.sys.Clock } {
+fn Session.feedback(mut s: Session, message: str, id: u64, stash: bool) needs { Timer } {
     s.toast = ImportToast {}
     s.banner = message.clone()
     s.banner_until = seconds() + 10
@@ -440,7 +440,7 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
 }
 
 // Undo holds only sealed rows. A second edit replaces the undo slot.
-fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { SQL, Timer } fails { Fault } {
     let removed: Vec<Saved> = Vec.new()
     let interrupt = false
     for entry in s.q.stash {
@@ -460,7 +460,7 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
     s.changed = true
 }
 
-fn Session.restore(mut s: Session, db: Store) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault } {
     if s.undo.is_empty() || seconds() >= s.undo_until { return }
     let known: Set<str> = Set.new()
     for j in s.q.jobs { let _ = known.insert_str_view(j.fingerprint) }
@@ -491,7 +491,7 @@ fn Session.prune_reviews(mut s: Session) {
     s.reviews = move active
 }
 
-fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer } fails { Fault } {
     if s.scanning == 0 { return }
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()

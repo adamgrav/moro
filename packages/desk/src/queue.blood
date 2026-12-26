@@ -1,8 +1,25 @@
 namespace desk
 
-bundle Library = { SQL, Keys, Crypto, Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+bundle Library = { SQL, Keys, Crypto, Disk, Timer, std.sys.Fs, std.sys.Clock, std.sys.Random }
 
-fn seconds() -> u64 needs { std.sys.Clock } {
+// Epoch seconds stay comparable with saved queue rows. Within this process
+// only elapsed time advances deadlines, including time spent asleep.
+pub shareable extern service Timer {
+    fn sample(mut epoch: u64, mut start: u64) -> u64 = "moro_timer";
+}
+
+fn projected_seconds(epoch: u64, start: u64, current: u64) -> u64 {
+    (epoch + (current - start)) / 1000000000
+}
+
+fn seconds() -> u64 needs { Timer } {
+    let epoch: u64 = 0
+    let start: u64 = 0
+    let current = Timer.sample(mut epoch, mut start)
+    projected_seconds(epoch, start, current)
+}
+
+fn wall_seconds() -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.wall().ns
     if now <= 0 { 0 } else { (now / 1000000000).to_u64() }
 }
@@ -113,7 +130,7 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     job.phase = .Done
     // History and local extraction no longer need a retrievable share key.
     job.sealed = ""
-    job.finished = seconds()
+    job.finished = wall_seconds()
     job.issue = ""
     job.failures = 0
     job.wait_reason = .Other
@@ -224,7 +241,7 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     job.after = now + delay
 }
 
-fn Queue.failed(mut q: Queue, db: Store, index: u64, problem: Fault) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Queue.failed(mut q: Queue, db: Store, index: u64, problem: Fault) needs { SQL, Timer } fails { Fault } {
     // Our durable timestamps have second precision. Round a server-provided
     // delay up so truncation never sends the next request early.
     q.jobs[index].problem(problem, seconds() + (if problem.wait > 0 { 1 } else { 0 }))

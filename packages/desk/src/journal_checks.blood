@@ -103,6 +103,18 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     let record = "{\"destination\":\"/test\",\"parallel\":2,\"per_host\":1,\"automatic\":true,\"mega_after\":0,\"appearance\":0}"
     let prefs = std.json.decode<Prefs>(record) ?? fail fault("Missing defaults")
     assert prefs.parallel == 2 && !prefs.notifications && !prefs.stay_awake
+    // A provider delay scheduled just before a second boundary must
+    // survive clock adjustments. Only the launch epoch and elapsed ticks
+    // enter the projection, so an hour asleep also counts as an hour.
+    let before = wall_seconds()
+    let logical = seconds()
+    assert logical + 1 >= before && logical <= wall_seconds() + 1
+    let base: u64 = 231000000000
+    let epoch: u64 = 1700000000999999999
+    let retry = projected_seconds(epoch, base, base) + 61
+    assert projected_seconds(epoch, base, base + 60000000000) < retry
+    assert projected_seconds(epoch, base, base + 60000000001) == retry
+    assert projected_seconds(epoch, base, base + 3600000000000) == 1700003600
     sharing_checks(seconds())
     check_connections(path)?
     check_store_pressure(path)?

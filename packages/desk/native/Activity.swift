@@ -1,3 +1,15 @@
+// Swift initializes the pair once, including when a worker calls first.
+// CLOCK_MONOTONIC_RAW continues through sleep on macOS.
+private let anchor = (epoch: clock_gettime_nsec_np(CLOCK_REALTIME),
+                      start: clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+
+@_cdecl("moro_timer")
+public func moroTimer(_ epoch: UnsafeMutablePointer<UInt64>, _ start: UnsafeMutablePointer<UInt64>) -> UInt64 {
+    epoch.pointee = anchor.epoch
+    start.pointee = anchor.start
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+}
+
 // The AppKit event loop, observer callbacks and assertion token live on the
 // main thread. They have no access to the queue or to any download details.
 import AppKit

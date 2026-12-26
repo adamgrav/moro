@@ -4,7 +4,7 @@ fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) ->
     Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "/Example/Downloads" }
 }
 
-fn samples() -> Session needs { std.sys.Clock } {
+fn samples() -> Session needs { Timer, std.sys.Clock } {
     let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
     q.jobs.push(sample(1, "Studio masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
     q.jobs.push(sample(2, "Sicily, spring 2026.mov", .Busy, 975000000, 263000000, "media.example.org"))
@@ -36,7 +36,7 @@ fn samples() -> Session needs { std.sys.Clock } {
     s
 }
 
-pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
     let start_time = std.sys.Clock.now()
     let pool = Mac.pool()
     defer Mac.pop(pool)

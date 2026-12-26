@@ -161,7 +161,7 @@ fn Window.header(ui: Window, t: Theme, suspended: bool) needs { Mac, Graphics } 
     let _ = box(pane, frame(19.0, TOP - 1.0, w - 38.0, 1.0), t.rule, 0.0)
 }
 
-fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, std.sys.Clock } {
+fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Timer, std.sys.Clock } {
     let pane = ui.footer
     let w = ui.width
     let list = ui.list

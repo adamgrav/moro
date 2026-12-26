@@ -243,7 +243,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
 }
 
-fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, std.sys.Clock } {
+fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, Timer, std.sys.Clock } {
     let n = list.tree.visible.len()
     let content = std.f64.max(h, n.to_f64() * HEIGHT)
     let doc_size = rect(list.doc, c"frame")
@@ -314,7 +314,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
     }
 }
 
-fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Clock } {
+fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std.sys.Clock } {
     let r = rect(ui.root, c"bounds")
     let query = label_value(ui.search).trim()
     let dark = dark_mode(ui.id)

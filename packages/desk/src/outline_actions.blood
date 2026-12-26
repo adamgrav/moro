@@ -20,7 +20,7 @@ fn Window.page(mut ui: Window, saved: bool) needs { Mac } {
     ui.filter(0)
 }
 
-fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move ids: Set<u64>) needs { SQL, Timer } fails { Fault } {
     s.unstash(bus, db, ids)?
     ui.list.undo_checked.clear()
     for entry in s.undo {

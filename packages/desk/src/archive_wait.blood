@@ -6,14 +6,14 @@ fn Job.archive_wait(j: Job) -> bool {
 
 // Use the same recovery path as a mount event or the retry timer. A
 // previous decoder may still hold the output, even on an explicit retry.
-fn Session.check_archive(mut s: Session, index: u64) needs { std.sys.Clock } {
+fn Session.check_archive(mut s: Session, index: u64) needs { Timer } {
     if !s.q.jobs[index].archive_wait() { return }
     s.archive_wake = seconds()
     s.q.jobs[index].after = s.archive_wake
     s.changed = true
 }
 
-fn Queue.defer_archive(mut q: Queue, db: Store, i: u64, reason: Fault) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Queue.defer_archive(mut q: Queue, db: Store, i: u64, reason: Fault) needs { SQL, Timer } fails { Fault } {
     let j = q.jobs[i].clone()
     j.issue = reason.message.clone()
     j.after = seconds() + reason.wait
@@ -90,7 +90,7 @@ fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) nee
 
 // The inspection and extraction helpers can run independently. Even a
 // password sheet left open overnight must not hold up unrelated archives.
-fn Session.require_password(mut s: Session, id: u64) needs { std.sys.Clock } {
+fn Session.require_password(mut s: Session, id: u64) needs { Timer, std.sys.Clock } {
     if s.locked == 0 { s.locked = id }
     else { s.prompts.push(id) }
     s.outcome(.Password)

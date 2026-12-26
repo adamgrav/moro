@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Work = { Transfer, Extraction, HTML }
+bundle Work = { Transfer, Extraction, Timer, HTML }
 
 const LANES: u64 = 4
 
@@ -17,7 +17,7 @@ struct Batch {
 // Metadata replies can carry the same provider wait as a transfer.
 // Retain results from the current reply, then stop probing other MEGA
 // links in this paste. Direct links are independent.
-fn Batch.remember_wait(mut b: Batch, limited: bool, wait: u64) needs { std.sys.Clock } {
+fn Batch.remember_wait(mut b: Batch, limited: bool, wait: u64) needs { Timer } {
     if limited { b.mega_after = std.num.max(b.mega_after, seconds() + wait + 1) }
 }
 
