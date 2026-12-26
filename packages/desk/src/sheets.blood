@@ -6,6 +6,7 @@ const PICK_DIR: u64 = 22
 const SELECT_ALL: u64 = 23
 const SELECT_NONE: u64 = 24
 const SELECT_PARTS: u64 = 25
+const SKIP_LINK: u64 = 26
 const CHOOSE: u64 = 10000
 
 @derive(Copy, Eq)
@@ -145,7 +146,13 @@ fn answer_sheet(t: Theme, ask: Challenge, archive: str) -> Sheet needs { Mac } {
     place(field, 26.0, h - 146.0, 416.0, 30.0)
     add(p.pane, field)
     p.input = field
-    let hint = if password { "This password won’t be saved." } else { "Verification stays in this session." }
+    let hint = if !archive.is_empty() { "This password won’t be saved." }
+        else if ask.count > 1 { "${ask.host}   ·   Link ${ask.position} of ${ask.count}" }
+        else { "${ask.host}   ·   This answer won’t be saved." }
+    if archive.is_empty() && ask.count > 1 {
+        let _ = native_button(p.pane, frame(20.0, h - 53.0, 112.0, 34.0), SKIP_LINK, "Skip Link")
+        set(p.submit, c"setToolTip:", ns("Send this answer to ${ask.host}"))
+    }
     let _ = label(p.pane, frame(26.0, h - 104.0, 416.0, 19.0), hint, 12.0, 0.0, t.dim)
     p
 }

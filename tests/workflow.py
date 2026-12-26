@@ -58,6 +58,9 @@ def verify(binary, extractor, corpus, mode=""):
 
     class Handler(_Handler):
         def do_GET(self):
+            if self.path in ("/cancel", "/skip", "/unexpected"):
+                steps[self.path] += 1
+                return self._send(200, {}, b'<div id=content><input name=Pass1></div>')
             if self.path == "/fixture":
                 steps["page"] += 1
                 return self._send(200, {"Set-Cookie": "session=fixture; Path=/"},
@@ -114,7 +117,8 @@ def verify(binary, extractor, corpus, mode=""):
                 result = subprocess.run([binary, str(root), base, extractor, mode],
                                         capture_output=True, timeout=25)
                 assert result.returncode == 0, (result.returncode, result.stderr[-900:], steps, downloads)
-                assert steps == dict.fromkeys(("page", "image", "answers", "folder"), 2 if mode else 1), steps
+                assert steps == {**dict.fromkeys(("page", "image", "answers", "folder"), 2 if mode else 1),
+                                 "/cancel": 1, "/skip": 1}, steps
                 assert downloads == {h: 2 if h == "node0001" else 1 for h in list(payloads)[1:]}
                 assert not (parent / "Omit.bin").exists()
                 for name, data in parts.items():

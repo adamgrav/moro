@@ -206,10 +206,15 @@ fn file_shape(name: str, t: Theme) -> (str, u64) {
 
 fn host_name(host: str) -> str { if host == "mega.nz" { "MEGA" } else { host.clone() } }
 
+fn Job.reveal_path(j: Job) -> str {
+    if j.extracted.is_empty() { j.target.clone() } else { j.extracted.clone() }
+}
+
 fn row_button(j: Job, extracting: bool) -> (str, str) {
     if extracting { return ("stop.fill", "Stop extraction") }
     match j.phase {
         .Done => if !j.issue.is_empty() { ("shippingbox", "Extract archive") }
+            else if !j.extracted.is_empty() { ("folder", "Reveal Extracted Folder") }
             else { ("folder", "Reveal in Finder") }
         .Busy | .Publishing | .Queued => ("pause.fill", "Pause")
         .Paused => ("play.fill", "Resume")

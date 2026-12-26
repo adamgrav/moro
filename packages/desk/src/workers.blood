@@ -189,9 +189,16 @@ fn preview(origins: Origins, text: str, updates: std.sync.Channel<Update>, answe
             let url = if origins.snahp.is_empty() { "https://${addr.host}${addr.path}" }
                 else { "${origins.snahp}${addr.path}" }
             let results = snahp(url, { => stopped(cancel, 0) }, { prompt =>
-                tell(updates, .Ask { prompt: prompt.clone() })
+                let question = prompt.clone()
+                question.host = addr.host.clone()
+                question.position = i + 1
+                question.count = links.len()
+                tell(updates, .Ask { prompt: question })
                 answers.recv() ?? .None
-            }) catch { Fault { message, .. } => { batch.errors.push(message.clone()); continue } }
+            }) catch { Fault { message, .. } => {
+                batch.errors.push(message.clone())
+                continue
+            } }
             for next in results { resolved.push(next.clone()) }
         } else { resolved.push(link.clone()) }
         if resolved.len() >= MAX_ROWS {

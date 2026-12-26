@@ -126,6 +126,9 @@ struct Challenge {
     password: bool
     retry: bool
     image: str = ""
+    host: str = ""
+    position: u64 = 1
+    count: u64 = 1
 }
 
 fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<str> needs { Curl, HTML } fails { Fault } {
@@ -145,8 +148,8 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
             post = ""
             if page.password {
                 let prompt = Challenge { password: true, retry: tried_pass }
-                let .Some(answer) = ask(prompt) else { fail fault("Canceled") }
-                if answer.is_empty() { fail fault("Canceled") }
+                let .Some(answer) = ask(prompt) else { fail fault("Skipped Snahp link") }
+                if answer.is_empty() { fail fault("Skipped Snahp link") }
                 post.push("Pass1=")
                 std.enc.push_percent(mut post, answer, .Form)
                 post.push("&Submit0=Submit")
@@ -157,8 +160,8 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
                 let encoded = std.enc.base64_str(image.body.view_of(), .Standard)
                 if encoded.is_empty() { fail fault("Missing Snahp verification image") }
                 let prompt = Challenge { password: false, retry: tried_code, image: encoded }
-                let .Some(code) = ask(prompt) else { fail fault("Canceled") }
-                if code.is_empty() { fail fault("Canceled") }
+                let .Some(code) = ask(prompt) else { fail fault("Skipped Snahp link") }
+                if code.is_empty() { fail fault("Skipped Snahp link") }
                 if !post.is_empty() { post.push("&") }
                 post.push("security_code=")
                 std.enc.push_percent(mut post, code, .Form)

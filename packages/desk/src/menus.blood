@@ -103,8 +103,10 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
     let (_, action) = row_button(job, s.extracting(job))
     item(list, action, PRIMARY)
     if job.phase == .Done {
-        if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
-        if !job.issue.is_empty() { item(list, "Reveal in Finder", REVEAL) }
+        if !job.issue.is_empty() || s.extracting(job) {
+            if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
+            item(list, "Reveal in Finder", REVEAL)
+        } else if !job.extracted.is_empty() { item(list, "Reveal Original Archive", REVEAL) }
         if moro.volume(job.name).is_some() && job.issue.is_empty() && s.unpacking == 0 {
             item(list, "Extract Archive…", EXTRACT)
         }

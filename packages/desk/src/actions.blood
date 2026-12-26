@@ -49,7 +49,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         }
         return
     }
-    if !ok && action != DISMISS {
+    if !ok && action != DISMISS && !(mode == .Unlock && action == SKIP_LINK) {
         if mode == .Review && s.result is .Some(batch) {
             ui.sheet.choose(batch, action, theme(ui.dark))
         }
@@ -85,11 +85,16 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         s.result = .None
     } else if mode == .Unlock {
         let answer = label_value(ui.sheet.input)
+        if ok && answer.is_empty() { return }
+        if action == DISMISS { bus.interrupt(0) }
         let _ = bus.answers.send(if ok { .Some(answer) } else { .None })
         s.prompt = .None
     } else if mode == .Password {
         if ok && s.q.find(ui.sheet.retry) is .Some(i) {
-            let _ = s.unpack(bus, db, i, label_value(ui.sheet.input))?
+            let answer = label_value(ui.sheet.input)
+            if answer.is_empty() { return }
+            if !valid_password(answer) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
+            let _ = s.unpack(bus, db, i, answer)?
         }
         s.locked = 0
     }
@@ -106,7 +111,7 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
             .Done => {
                 if !job.issue.is_empty() {
                     if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
-                } else { reveal(job.target) }
+                } else { reveal(job.reveal_path()) }
             }
             .Failed | .Paused | .Waiting => s.control(bus, db, [i], .Resume)?
         }
@@ -153,7 +158,8 @@ fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, action
         let time = std.sys.Clock.now()
         if ui.last_click == id && time - ui.last_time < 450000000 {
             ui.last_click = 0
-            ui.file_action(mut s, bus, db, i, if s.q.jobs[i].phase == .Done { REVEAL } else { INFO })?
+            if s.q.jobs[i].phase == .Done { reveal(s.q.jobs[i].reveal_path()) }
+            else { ui.file_action(mut s, bus, db, i, INFO)? }
         } else {
             ui.last_click = id
             ui.last_time = time

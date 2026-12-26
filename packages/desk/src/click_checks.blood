@@ -109,10 +109,49 @@ fn paste_fixture(ui: Window) needs { Mac } {
     let _ = Mac.two(desktop(), Mac.sel(c"postEvent:atStart:"), test_key(ui.id, 9, true, false), 0)
 }
 
+// Cancel halts inspection of the whole paste. Skipping one challenge
+// instead should leave the other links available to review.
+fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus) needs { Interface } fails { Fault } {
+    let begin = std.sys.Clock.now()
+    for attempt in 0..2 {
+        s.inspect(bus, if attempt == 0 { "https://lnk.snahp.eu/cancel\nhttps://links.snahp.it/unexpected" }
+            else { "https://lnk.snahp.eu/skip\nhttps://example.net/another" })
+        let dismissed = false
+        loop {
+            let frame = Mac.pool()
+            defer Mac.pop(frame)
+            if std.sys.Clock.now() - begin > 5000000000 { fail fault("Challenge dismissal timed out") }
+            s.tick(bus, db, mut vault)?
+            if !s.notice.is_empty() { fail fault(s.notice) }
+            ui.questions(mut s)
+            if ui.sheet.mode == .Unlock {
+                assert !dismissed
+                let .Some(prompt) = s.prompt else { fail fault("Missing site question") }
+                assert prompt.host == "lnk.snahp.eu" && prompt.position == 1 && prompt.count == 2
+                ui.click(mut s, bus, db, mut vault, ACCEPT)?
+                assert ui.sheet.mode == .Unlock && s.prompt.is_some()
+                ui.click(mut s, bus, db, mut vault, if attempt == 0 { DISMISS } else { SKIP_LINK })?
+                dismissed = true
+            } else if ui.sheet.mode == .Review {
+                let .Some(batch) = s.result else { fail fault("Missing remaining file") }
+                assert attempt == 1 && batch.items.len() == 1 && batch.items[0].name == "another"
+                assert batch.errors.len() == 1 && batch.errors[0] == "Skipped Snahp link"
+                ui.click(mut s, bus, db, mut vault, DISMISS)?
+            }
+            if dismissed && s.checking.is_empty() && s.result.is_none() && get(ui.id, c"attachedSheet") == 0 { break }
+            let event = poll(0.01)
+            if event != 0 { set(desktop(), c"sendEvent:", event) }
+        }
+        assert s.q.jobs.is_empty() && s.prompt.is_none() && !bus.stopped(0)
+    }
+}
+
 fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
     let begin = std.sys.Clock.now()
     set(ui.id, c"orderFront:", 0)
     ui.show(mut s)
+    set(ui.id, c"makeFirstResponder:", 0)
+    challenge_checks(mut ui, mut s, db, mut vault, bus)?
     set(ui.id, c"makeFirstResponder:", 0)
     ui.pasteboard = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
     defer act(ui.pasteboard, c"releaseGlobally")
@@ -190,6 +229,9 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             if attention(j) && !(mode == "conflict" && (retry || s.locked != 0)) { fail fault(j.issue) }
             if !j.extracted.is_empty() {
                 assert j.phase == .Done && j.sealed.is_empty() && j.extracted.ends_with("/Set/Film-1")
+                assert j.reveal_path() == j.extracted && j.target != j.reveal_path()
+                let (_, help) = row_button(j, false)
+                assert help == "Reveal Extracted Folder"
                 count += 1
             }
         }
