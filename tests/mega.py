@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import secrets
+import sqlite3
 import time
 import tempfile
 import threading
@@ -414,6 +415,22 @@ def process_restart(binary, resume=None):
         assert not list(nested.glob(".moro-*"))
 
 
+def shift_calendar(folder, adjustment):
+    """Simulate a clock correction across launch on this boot. Only edit our fixture."""
+    with contextlib.closing(sqlite3.connect(folder / "store")) as db, db:
+        changed = 0
+        for key, raw in db.execute("SELECT id,payload FROM queue").fetchall():
+            row = json.loads(raw)
+            field = "after" if key else "mega_after"
+            if not row.get(field):
+                continue
+            assert row["wait_stamp"]["boot"] and row["wait_stamp"]["offset"]
+            row[field] += adjustment
+            db.execute("UPDATE queue SET payload = ? WHERE id = ?", (json.dumps(row), key))
+            changed += 1
+        assert changed == 2  # both the individual delay and the provider gate
+
+
 def quota_restart(binary, resume=None, *, empty_head=False):
     """A shared wait must survive a restart and leave web downloads free."""
     files = {f"node{i:04d}": File(65536 + i, f"Part {i}.bin", index=i) for i in range(3)}
@@ -480,6 +497,8 @@ def quota_restart(binary, resume=None, *, empty_head=False):
                     assert [e[0] for e in events] == [first, "web"]
                     assert (folder / "web.bin").read_bytes() == b"web"
                     (folder / "links").unlink()
+                    if empty_head:
+                        shift_calendar(folder, -3600)
             before = [first, "web", first] + ([probe] if empty_head else [])
             limited = len(before)
             assert [e[0] for e in events[:limited + 3]] == before + ["509", probe, "ready"], events

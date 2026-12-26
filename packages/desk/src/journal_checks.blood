@@ -99,7 +99,56 @@ fn sharing_checks(now: u64) {
     assert queue.sharing(now + 3) == 1
 }
 
+// Model a wall clock correction between two launches without touching
+// the Mac's clock. Relaunch on a different boot still uses the calendar.
+fn check_clock_restore(path: str) needs { Library } fails { Fault } {
+    let first = WaitClock { boot: 1, base: 100000 }
+    let later = WaitClock { boot: 1, base: 103600 }
+    let earlier = WaitClock { boot: 1, base: 96400 }
+    let other = WaitClock { boot: 2, base: 103600 }
+    let missing = WaitClock { boot: 0, base: 103600 }
+    let old = first.stamp(105900)
+    assert later.restore(105900, old) == 109500
+    assert earlier.restore(105900, old) == 102300
+    assert earlier.restore(0, old) == 0
+    assert other.restore(105900, old) == 105900 && missing.restore(105900, old) == 105900
+    assert later.restore(105900, .None) == 105900 && first.stamp(0).is_none()
+    assert missing.stamp(105900).is_none()
+    let file = "$path/clocks.db"
+    if true {
+        let db = Store.open(file)?
+        defer Store.close(move db)
+        let vault = Vault { temporary: true }
+        defer Vault.close(move vault)
+        let q = db.load(path)?
+        let sample = Item { name: "test", host: "localhost", source: Source { url: "https://example.net/site" } }
+        assert q.add(db, mut vault, [sample])? == 1
+        db.clock = first
+        q.prefs.mega_after = 105900
+        db.settings(q.prefs)?
+        q.jobs[0].phase = .Waiting
+        q.jobs[0].wait_reason = .Provider
+        q.jobs[0].after = 105600
+        db.save(q.jobs[0])?
+    }
+    let db = Store.open(file)?
+    defer Store.close(move db)
+    db.clock = later
+    let q = db.load(path)?
+    assert q.prefs.mega_after == 109500 && q.jobs[0].after == 109200
+    assert q.choose(109199).is_none() && q.choose(109200).is_some()
+    db.settings(q.prefs)?
+    db.save(q.jobs[0])?
+    db.clock = earlier
+    let adjusted = db.load(path)?
+    assert adjusted.prefs.mega_after == 102300 && adjusted.jobs[0].after == 102000
+    db.clock = other
+    let reboot = db.load(path)?
+    assert reboot.prefs.mega_after == 109500 && reboot.jobs[0].after == 109200
+}
+
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    check_clock_restore(path)?
     let record = "{\"destination\":\"/test\",\"parallel\":2,\"per_host\":1,\"automatic\":true,\"mega_after\":0,\"appearance\":0}"
     let prefs = std.json.decode<Prefs>(record) ?? fail fault("Missing defaults")
     assert prefs.parallel == 2 && !prefs.notifications && !prefs.stay_awake
@@ -109,12 +158,13 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     let before = wall_seconds()
     let logical = seconds()
     assert logical + 1 >= before && logical <= wall_seconds() + 1
-    let base: u64 = 231000000000
+    let base: u64 = 231999999999
     let epoch: u64 = 1700000000999999999
     let retry = projected_seconds(epoch, base, base) + 61
     assert projected_seconds(epoch, base, base + 60000000000) < retry
     assert projected_seconds(epoch, base, base + 60000000001) == retry
     assert projected_seconds(epoch, base, base + 3600000000000) == 1700003600
+    assert projected_seconds(epoch + 3600123456789, base, base + 60000000000) == retry + 3599
     sharing_checks(seconds())
     check_connections(path)?
     check_store_pressure(path)?

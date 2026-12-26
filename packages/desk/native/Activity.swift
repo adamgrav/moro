@@ -10,9 +10,26 @@ public func moroTimer(_ epoch: UnsafeMutablePointer<UInt64>, _ start: UnsafeMuta
     return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
 }
 
+// Match saved timers across a relaunch on this boot. The ID changes on
+// reboot. Only a short Moro-specific tag leaves this bridge. Absence of
+// the kernel property selects the normal calendar deadline.
+private let bootTag: UInt64 = {
+    var bytes = [CChar](repeating: 0, count: 40)
+    var length = bytes.count
+    guard sysctlbyname("kern.bootsessionuuid", &bytes, &length, nil, 0) == 0,
+          length == 37, bytes[36] == 0,
+          let uuid = UUID(uuidString: String(cString: bytes)) else { return 0 }
+    let input = Data(("app.moro.queue.wait/" + uuid.uuidString).utf8)
+    return SHA256.hash(data: input).prefix(6).reduce(0) { ($0 << 8) | UInt64($1) }
+}()
+
+@_cdecl("moro_timer_boot")
+public func moroTimerBoot() -> UInt64 { bootTag }
+
 // The AppKit event loop, observer callbacks and assertion token live on the
 // main thread. They have no access to the queue or to any download details.
 import AppKit
+import CryptoKit
 import Network
 import UserNotifications
 

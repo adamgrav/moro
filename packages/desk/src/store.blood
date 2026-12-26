@@ -38,6 +38,7 @@ struct Job {
     bytes: u64 = 0
     priority: u64 = 0
     after: u64 = 0
+    wait_stamp: Option<WaitStamp> = .None
     failures: u64 = 0
     wait_reason: WaitReason = .Other
     issue: str = ""
@@ -56,6 +57,7 @@ struct Prefs {
     per_host: u64 = 2
     automatic: bool = true
     mega_after: u64 = 0
+    wait_stamp: Option<WaitStamp> = .None
     appearance: u64 = 0
     notifications: bool = false
     stay_awake: bool = false
@@ -71,7 +73,7 @@ struct Queue {
     kept_partial: bool = false
 }
 
-linear struct Store { handle: u64 }
+linear struct Store { handle: u64, clock: WaitClock }
 
 fn checked(rc: i32) fails { Fault } {
     if rc == 0 { return }
@@ -84,14 +86,14 @@ fn Store.run(db: Store, sql: std.ffi.CStr) needs { SQL } fails { Fault } {
     checked(SQL.exec(db.handle, sql, 0, 0, 0))?
 }
 
-fn Store.close(move db: Store) needs { SQL } { let Store { handle } = move db; let _ = SQL.close(handle) }
+fn Store.close(move db: Store) needs { SQL } { let Store { handle, .. } = move db; let _ = SQL.close(handle) }
 
-fn Store.open(path: str) -> Store needs { SQL } fails { Fault } {
+fn Store.open(path: str) -> Store needs { SQL, Timer } fails { Fault } {
     provide { std.mem.Arena } {
         let handle: u64 = 0
         let file = std.ffi.CStr.from_str(path) ?? fail fault("Invalid queue location")
         let rc = SQL.open(file, mut handle, 6, 0)
-        let db = Store { handle }
+        let db = Store { handle, clock: WaitClock.read() }
         errdefer Store.close(move db)
         checked(rc)?
         db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
@@ -140,11 +142,16 @@ fn put_pair(stmt: u64, id: u64, json: str) needs { SQL } fails { Fault } {
 }
 
 fn Store.save(db: Store, job: Job) needs { SQL } fails { Fault } {
-    db.write(job.id, std.json.encode(job))?
+    if job.after == 0 { db.write(job.id, std.json.encode(job))?; return }
+    let record = job.clone()
+    record.wait_stamp = db.clock.stamp(job.after)
+    db.write(record.id, std.json.encode(record))?
 }
 
 fn Store.settings(db: Store, prefs: Prefs) needs { SQL } fails { Fault } {
-    db.write(0, std.json.encode(prefs))?
+    let record = prefs.clone()
+    record.wait_stamp = db.clock.stamp(prefs.mega_after)
+    db.write(0, std.json.encode(record))?
 }
 
 fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault } {
@@ -160,9 +167,13 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
         let json = SQL.string(stmt, 1) ?? fail bad
         if id == 0 {
             q.prefs = std.json.decode<Prefs>(json) ?? fail bad
+            q.prefs.mega_after = db.clock.restore(q.prefs.mega_after, q.prefs.wait_stamp)
+            q.prefs.wait_stamp = .None
         } else {
             let record = std.json.decode<Job>(json) ?? fail bad
             if id < 0 || record.id != id.to_u64() { fail bad }
+            record.after = db.clock.restore(record.after, record.wait_stamp)
+            record.wait_stamp = .None
             // A deferred extraction can still name a member removed from
             // history. Do not assign its ID to an unrelated job after restart.
             if record.expansion is .Some(run) {

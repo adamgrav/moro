@@ -5,11 +5,43 @@ bundle Library = { SQL, Keys, Crypto, Disk, Timer, std.sys.Fs, std.sys.Clock, st
 // Epoch seconds stay comparable with saved queue rows. Within this process
 // only elapsed time advances deadlines, including time spent asleep.
 pub shareable extern service Timer {
+    fn boot() -> u64 = "moro_timer_boot";
     fn sample(mut epoch: u64, mut start: u64) -> u64 = "moro_timer";
 }
 
+// Convert between the queue's epoch seconds and a sleep-inclusive offset
+// on this boot. Keep both deadlines on disk. A reboot or missing clock
+// source uses the calendar deadline. A same-boot relaunch uses elapsed time.
+@derive(std.Json, Copy)
+struct WaitStamp { boot: u64, offset: u64 }
+
+@derive(Copy)
+struct WaitClock { boot: u64, base: u64 }
+
+fn WaitClock.read() -> WaitClock needs { Timer } {
+    let epoch: u64 = 0
+    let start: u64 = 0
+    let _ = Timer.sample(mut epoch, mut start)
+    if start >= epoch { return WaitClock { boot: 0, base: 0 } }
+    WaitClock { boot: Timer.boot(), base: (epoch - start) / 1000000000 }
+}
+
+fn WaitClock.stamp(clock: WaitClock, after: u64) -> Option<WaitStamp> {
+    if clock.boot == 0 || after <= clock.base { return .None }
+    .Some(WaitStamp { boot: clock.boot, offset: after - clock.base })
+}
+
+fn WaitClock.restore(clock: WaitClock, after: u64, stamp: Option<WaitStamp>) -> u64 {
+    let .Some(saved) = stamp else { return after }
+    if after == 0 || clock.boot == 0 || clock.boot != saved.boot || saved.offset > std.u64.MAX - clock.base { return after }
+    clock.base + saved.offset
+}
+
 fn projected_seconds(epoch: u64, start: u64, current: u64) -> u64 {
-    (epoch + (current - start)) / 1000000000
+    if start >= epoch { return (epoch + (current - start)) / 1000000000 }
+    // A scheduled second is a boundary of the continuous clock. Keeping
+    // the fractional wall-clock offset would move it across launches.
+    (epoch - start) / 1000000000 + current / 1000000000
 }
 
 fn seconds() -> u64 needs { Timer } {
