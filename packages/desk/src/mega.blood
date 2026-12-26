@@ -1,0 +1,176 @@
+namespace desk
+
+const MEGA_API: str = "https://g.api.mega.co.nz"
+const MAX_ROWS: u64 = 20000
+
+// Persist the durable file reference, never a temporary storage URL.
+@derive(std.Json)
+struct Source {
+    url: str = ""
+    id: str = ""
+    folder: str = ""
+    key: str = ""
+}
+
+struct Item {
+    source: Source
+    name: str
+    host: str
+    path: str = ""
+    size: u64 = 0
+}
+
+struct Ticket {
+    name: str
+    size: u64
+    storage: str
+}
+
+fn Wire.body(w: Wire, limit: u64, stopped: () -> bool) -> std.bytes.Bytes needs { Curl } fails { Fault } {
+    let buf = std.bytes.Bytes.zeroed(WINDOW)
+    let out = std.bytes.Bytes.new()
+    loop {
+        let n = w.read(mut buf, stopped)?
+        if n == 0 { return out }
+        if n > limit - out.len() { fail fault("Server response is too large") }
+        out.push_bytes(buf.view_range(0, n))
+    }
+}
+
+fn quota(seconds: u64) -> Fault {
+    // When the server omits its reset time, wait conservatively and check again.
+    let wait = if seconds == 0 { 3600 } else { std.num.min(seconds, 604800) }
+    Fault { message: "MEGA transfer quota reached", wait, retry: true, quota: true }
+}
+
+fn mega_error(w: Wire, code: i64) -> Fault needs { Curl } {
+    if code == 509 {
+        return quota(std.num.parse_u64(w.header(c"X-MEGA-Time-Left")) ?? (std.num.parse_u64(w.header(c"Retry-After")) ?? 0))
+    }
+    server_error(w, code)
+}
+
+fn invalid_reply() -> Fault { fault("Unexpected MEGA response") }
+
+fn reply(body: [u8]) -> std.json.Cursor from { body } fails { Fault } {
+    let root = std.json.Cursor.new(body)
+    let obj = root.index(0) ?? root
+    let error = obj.as_i64() ?? (obj.i64_or("e", 0) ?? 0)
+    if error == -17 { fail quota(obj.u64_or("tl", 0) ?? 0) }
+    if error == -9 || error == -16 { fail fault("MEGA link no longer available") }
+    if error == -11 { fail fault("MEGA denied access") }
+    if error == -3 || error == -4 || error == -18 || error == -19 {
+        fail Fault { message: "MEGA is busy", retry: true }
+    }
+    if error != 0 { fail fault("MEGA returned error $error") }
+    obj
+}
+
+fn command(w: Wire, api: str, folder: str, post: str, stopped: () -> bool) -> std.bytes.Bytes needs { Curl, std.sys.Clock } fails { Fault } {
+    let url = "$api/cs?id=${std.sys.Clock.now()}"
+    if !folder.is_empty() { url.push("&n=$folder") }
+    w.start(Request { url, post: post.clone(), header: "Content-Type: application/json" })?
+    let body = w.body(33554432, stopped)?
+    if w.status() != 200 { fail mega_error(w, w.status()) }
+    body
+}
+
+fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped: () -> bool) -> Ticket needs { Curl, AES, std.sys.Clock } fails { Fault } {
+    let field = if src.folder.is_empty() { "p" } else { "n" }
+    let ask = if download { ",\"g\":1,\"ssl\":2" } else { "" }
+    let post = "[{\"a\":\"g\",\"$field\":${std.json.encode(src.id)}$ask}]"
+    let bytes = command(w, api, src.folder, post, stopped)?
+    let obj = reply(bytes.view_of())?
+    let count = obj.field("s") ?? fail invalid_reply()
+    let size = count.as_u64() ?? fail invalid_reply()
+    if size > 9223372036854775807 { fail invalid_reply() }
+    let field_at = obj.field("at") ?? fail invalid_reply()
+    let attrs = field_at.as_str() ?? fail invalid_reply()
+    let name = attribute_name(key.aes.view_of(), attrs)?
+    let storage = obj.str_or("g", "") ?? fail invalid_reply()
+    if download && size > 0 {
+        let .Some(addr) = moro.address(storage) else { fail invalid_reply() }
+        if api == MEGA_API {
+            if !addr.secure() { fail fault("MEGA returned an insecure storage link") }
+        } else if addr.origin != api { fail invalid_reply() }
+    }
+    Ticket { name, size, storage }
+}
+
+fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer, AES } fails { Fault } {
+    let raw = unpack(source.key)?
+    let key = FileKey.open(raw.view_of())?
+    let w = Wire.open()?
+    defer Wire.close(move w)
+    let info = ticket(w, api, source, key, true, stopped)?
+    let fd = stage.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let existing = io(try std.sys.Fs.stat_fd(fd))?.len
+    let state = Integrity.new()
+    let part = std.bytes.Bytes.with_capacity(CHUNK)
+    let pos: u64 = 0
+    let step: u64 = 131072
+    let size = info.size
+    let target = std.num.min(step, size)
+    let reported = std.sys.Clock.now()
+    // Rebuild the tag from disk. No untrusted saved cryptographic state.
+    while pos < size && pos + target <= existing && existing <= size {
+        if stopped() { fail fault("Stopped") }
+        part.clear()
+        if io(try std.sys.Fs.read_at(fd, pos, target, mut part))? != target || part.len() != target {
+            fail fault("Couldn't check the partial file")
+        }
+        part.resize((target + 15) / 16 * 16, 0)
+        state.absorb(key, part.view_of())?
+        pos += target
+        step = std.num.min(step + 131072, CHUNK)
+        target = std.num.min(step, size - pos)
+    }
+    if existing != pos { io(try std.sys.Fs.truncate(fd, pos))? }
+    progress(pos, size)
+    if pos < size {
+        let stream = key.stream(pos)?
+        defer { let _ = AES.release(stream) }
+        w.start(Request { url: "${info.storage}/$pos-${size - 1}" })?
+        let buf = std.bytes.Bytes.zeroed(WINDOW)
+        let n = w.read(mut buf, stopped)?
+        let status = w.status()
+        if status != 200 && status != 206 { fail mega_error(w, status) }
+        part.resize(CHUNK, 0)
+        let fill: u64 = 0
+        while n > 0 {
+            if n > size - pos - fill { fail invalid_reply() }
+            let at: u64 = 0
+            while at < n {
+                let take = std.num.min(target - fill, n - at)
+                let used: u64 = 0
+                if AES.update(stream, buf.view_range(at, at + take), mut part.slice_mut(fill, fill + take), mut used) != 0 || used != take { fail bad_key() }
+                at += take
+                fill += take
+                if fill == target {
+                    let end = (target + 15) / 16 * 16
+                    for i in target..end { part.set(i, 0) }
+                    state.absorb(key, part.view_range(0, end))?
+                    write_block(fd, pos, part.view_range(0, target))?
+                    pos += target
+                    step = std.num.min(step + 131072, CHUNK)
+                    target = std.num.min(step, size - pos)
+                    fill = 0
+                }
+            }
+            let now = std.sys.Clock.now()
+            if now - reported >= 125000000 {
+                progress(pos + fill, size)
+                reported = now
+            }
+            n = w.read(mut buf, stopped)?
+        }
+        if pos != size { fail temporary() }
+    }
+    if !state.matches(key) {
+        io(try std.sys.Fs.truncate(fd, 0))?
+        fail fault("MEGA integrity check failed. Retry to start over.")
+    }
+    io(try std.sys.Fs.sync(fd, .Ordered))?
+    Receipt { name: info.name, size }
+}

@@ -1,7 +1,7 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()
@@ -10,6 +10,16 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
         let folder = io(try std.sys.Fs.resolve(args[1]))?
         let stage = Stage.make(folder)?
         defer stage.discard()
+        if args[2] == "mega" {
+            let source = Source { id: "xxxxxxxx", key: std.sys.Fs.read_text("$folder/key") ?? fail bad_key() }
+            let receipt = mega(args[0], source, stage, { => false }, { _, _ => () }) catch {
+                Fault { quota: true, wait, .. } => fail fault("Quota $wait")
+                Fault { retry: true, .. } => mega(args[0], source, stage, { => false }, { _, _ => () })?
+                _ => ?
+            }
+            if stage.publish("$folder/${receipt.name}", receipt.size)? { return 0 }
+            return 2
+        }
         if !args[2].is_empty() {
             let fd = stage.open()?
             defer std.sys.Fs.close_quiet(move fd)

@@ -6,7 +6,7 @@ Package {
     caps: [.Fs, .Env, .Process, .Stdio, .Scheduler, .Clock, .Random, .Net]
     deps: [Dep { name: "moro" }]
     ffi: Ffi {
-        symbols: ["moro_*", "renamex_np", "fsetxattr"]
+        symbols: ["moro_*", "renamex_np", "fsetxattr", "CCCrypt*"]
         macos: Link {
             c_sources: ["native/curl.c"]
             libs: ["curl", "sqlite3"]

@@ -1,0 +1,106 @@
+namespace desk
+
+// AES on Apple silicon. CommonCrypto uses 0 for AES and 1 for decrypt.
+// The only supported key types here are public share and node keys.
+pub shareable extern service AES {
+    fn blocks(op: u32, alg: u32, options: u32, key: [u8], @ptr iv: [u8], input: [u8], mut out: [u8], mut used: u64) -> i32 = "CCCrypt";
+    fn stream(op: u32, mode: u32, alg: u32, padding: u32, @ptr iv: [u8], key: [u8], tweak: u64, len: u64, rounds: i32, flags: u32, mut handle: u64) -> i32 = "CCCryptorCreateWithMode";
+    fn update(handle: u64, data: [u8], mut out: [u8], mut used: u64) -> i32 = "CCCryptorUpdate";
+    fn release(handle: u64) -> i32 = "CCCryptorRelease";
+}
+
+fn bad_key() -> Fault { fault("Check the MEGA link and its key") }
+
+fn unpack(raw: str) -> std.bytes.Bytes fails { Fault } {
+    let v = std.enc.base64_decode_vec(std.bytes.of_str(raw), .UrlNoPad) ?? fail bad_key()
+    std.bytes.Bytes.from_vec(move v)
+}
+
+fn decode_blocks(key: [u8], input: [u8], ecb: bool) -> std.bytes.Bytes needs { AES } fails { Fault } {
+    if key.len() != 16 || input.len() == 0 || input.len() % 16 != 0 { fail bad_key() }
+    let iv = std.bytes.Bytes.zeroed(16)
+    let out = std.bytes.Bytes.zeroed(input.len())
+    let used: u64 = 0
+    let rc = AES.blocks(1, 0, if ecb { 2 } else { 0 }, key, iv.view_of(), input, mut out.slice_mut(0, input.len()), mut used)
+    if rc != 0 || used != input.len() { fail bad_key() }
+    out
+}
+
+struct FileKey {
+    aes: std.bytes.Bytes
+    iv: std.bytes.Bytes
+    expected: std.bytes.Bytes
+}
+
+fn FileKey.open(raw: [u8]) -> FileKey fails { Fault } {
+    if raw.len() != 32 { fail bad_key() }
+    let aes = std.bytes.Bytes.zeroed(16)
+    let iv = std.bytes.Bytes.zeroed(16)
+    let expected = std.bytes.Bytes.zeroed(8)
+    for i in 0..16 {
+        aes.set(i, raw[i] ^ raw[16 + i])
+        iv.set(i, raw[16 + i % 8])
+    }
+    expected.copy_from_slice(0, raw, 24, 8)
+    FileKey { aes, iv, expected }
+}
+
+fn FileKey.stream(key: FileKey, offset: u64) -> u64 needs { AES } fails { Fault } {
+    let iv = std.bytes.Bytes.zeroed(16)
+    iv.copy_from_slice(0, key.iv.view_of(), 0, 8)
+    iv.put_u64_be(8, offset / 16)
+    let raw: u64 = 0
+    // kCCModeCTR, kCCModeOptionCTR_BE
+    if AES.stream(0, 4, 0, 0, iv.view_of(), key.aes.view_of(), 0, 0, 0, 2, mut raw) != 0 { fail bad_key() }
+    raw
+}
+
+const CHUNK: u64 = 1048576
+
+// CBC-MAC each chunk, then fold the MACs in chunk order. The protocol
+// truncates the final tag to two pairwise XORs of 32-bit words.
+struct Integrity {
+    tag: std.bytes.Bytes
+    work: std.bytes.Bytes
+}
+
+fn Integrity.new() -> Integrity {
+    Integrity { tag: std.bytes.Bytes.zeroed(16), work: std.bytes.Bytes.zeroed(CHUNK) }
+}
+
+fn Integrity.absorb(mut state: Integrity, key: FileKey, data: [u8]) needs { AES } fails { Fault }
+{
+    if data.is_empty() || data.len() > CHUNK || data.len() % 16 != 0 { fail bad_key() }
+    let n: u64 = 0
+    let size = data.len()
+    let k = key.aes.view_of()
+    if AES.blocks(0, 0, 0, k, key.iv.view_of(), data, mut state.work.slice_mut(0, size), mut n) != 0 || n != size {
+        fail bad_key()
+    }
+    let block = std.bytes.Bytes.zeroed(16)
+    if AES.blocks(0, 0, 0, k, state.tag.view_of(), state.work.view_range(n - 16, n), mut block.slice_mut(0, 16), mut n) != 0 || n != 16 {
+        fail bad_key()
+    }
+    state.tag = move block
+}
+
+fn Integrity.matches(state: Integrity, key: FileKey) -> bool {
+    let mac = std.bytes.Bytes.zeroed(8)
+    for i in 0..8 {
+        let j = if i < 4 { i } else { i + 4 }
+        mac.set(i, state.tag.byte(j) ^ state.tag.byte(j + 4))
+    }
+    std.crypto.ct_eq(mac.view_of(), key.expected.view_of())
+}
+
+fn attribute_name(key: [u8], attr: str) -> str needs { AES } fails { Fault } {
+    let raw = unpack(attr)?
+    let plain = decode_blocks(key, raw.view_of(), false)?
+    let end = plain.len()
+    while end > 0 && plain.byte(end - 1) == 0 { end -= 1 }
+    if end <= 4 || !std.bytes.eq(plain.view_range(0, 4), std.bytes.of_str("MEGA")) { fail bad_key() }
+    let json = std.json.Cursor.new(plain.view_range(4, end))
+    let field = json.field("n") ?? fail bad_key()
+    let name = field.as_str() ?? fail bad_key()
+    moro.save_name(name, 0)
+}
