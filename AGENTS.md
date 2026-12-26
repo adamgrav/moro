@@ -1,13 +1,10 @@
 # Moro
 
-Moro is a native download manager. Write product logic in Blood 0.0.23.
-Keep the portable model in packages/moro pure, deterministic, and independent
-of native integration. Use narrow adapters for OS and library calls.
+Moro is a native macOS download manager. Read [the design](docs/design.md) and [validation record](docs/validation.md) before touching transfers or recovery.
 
-- Enter with `nix develop`. Use `blood guide` and the skill next to the compiler.
-- Run `blood test packages/moro` in the inner loop. Check and lint changed packages.
-- Prefer the smallest design that meets the public contract. No compatibility paths.
-- Tests use synthetic inputs, temporary files, and loopback HTTP only.
-- Keep secrets out of logs, errors, tests, process arguments, and commits.
-- Never overwrite, delete, or adopt files based only on name or size.
-- Preserve user work. No publishing or changes to remote settings.
+- Enter with `nix develop`. Use `blood guide` and the skill next to the pinned compiler. `just native` prepares the Apple CryptoKit adapter before direct desktop builds. The desktop recipes run it automatically.
+- Use Blood for product logic. Keep `packages/moro` pure, deterministic and portable. Keep platform adapters narrowly scoped. Avoid compatibility layers.
+- Run `just test-core` in the inner loop. Run `just test` for desktop changes, `just test-rar` after archive changes, `just test-sanitizers` for native or concurrency changes and `just package` before delivering a local bundle. Use `just preview` to inspect native views in both appearances.
+- The portable tests and normal desktop suite use synthetic inputs, disposable files and loopback origins. Only the optional RAR fixture fetch contacts public source hosts. Keep real credentials and personal links out of logs, errors, tests, process arguments and commits.
+- Preserve user work. Never overwrite, delete or adopt files based only on name or size. Test all recovery changes across both sides of publication.
+- Ask before creating a GitHub repository, publishing or changing visibility. Any new GitHub repository must be private.
