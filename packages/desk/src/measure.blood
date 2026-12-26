@@ -1,7 +1,39 @@
 namespace desk
 
+fn measure_stash(path: str, count: u64) needs { Library, std.sys.Stdio } fails { Fault } {
+    let v = Vault { temporary: true }
+    defer Vault.close(move v)
+    let db = Store.open("$path/stash-stats.db")?
+    defer Store.close(move db)
+    let decoder = Decoder { bin: "", profile: "" }
+    let s = Session.new(db.load(path)?, decoder.clone())
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let items: Vec<Item> = Vec.new()
+    for i in 0..count {
+        let source = Source { id: "$i", folder: "fakebulk", key: "dummy" }
+        items.push(Item { host: "mega.nz", source, path: "Example/Raw/Set ${i / 100}", name: "Library ${i + 1}.dng", size: 120000000 })
+    }
+    let start = std.sys.Clock.now()
+    fixture_listing(mut s, bus, db, mut v, "https://mega.nz/folder/fakebulk#AAAAAAAAAAAAAAAAAAAAAA", move items)?
+    let saved = std.sys.Clock.now()
+    assert s.q.stash.len() == count && s.q.jobs.is_empty()
+    let fresh = Session.new(db.load(path)?, decoder)
+    let loaded = std.sys.Clock.now()
+    let ids: Set<u64> = Set.new()
+    for i in 0..count { if i % 2 == 0 { let _ = ids.insert(fresh.q.stash[i].id) } }
+    let chosen = std.sys.Clock.now()
+    fresh.start_saved(db, mut v, ids, path)?
+    let moved = std.sys.Clock.now()
+    assert fresh.q.stash.len() == count / 2 && fresh.q.jobs.len() == count / 2
+    let final = db.load(path)?
+    assert final.jobs.len() == count / 2 && final.stash.len() == count / 2 && bus.jobs.len() == 0
+    std.sys.Stdio.eprintln("$count saved files, seal + commit ${(saved-start)/1000000}ms, load ${(loaded-saved)/1000000}ms, promote half ${(moved-chosen)/1000000}ms")
+}
+
 fn measure_queue(path: str, count: u64) needs { Library, std.sys.Stdio } fails { Fault } {
     if count == 0 || count > MAX_ROWS || count % 2 != 0 { fail fault("Choose an even queue size up to 20,000") }
+    measure_stash(path, count)?
     let v = Vault { temporary: true }
     defer Vault.close(move v)
     let db = Store.open("$path/stats.db")?
