@@ -1,7 +1,7 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-fn test_decoder(path: str) -> Decoder needs { std.sys.Fs } fails { Fault } {
+fn test_decoder(path: str) -> Decoder needs { Disk, std.sys.Fs } fails { Fault } {
     let bundle = ".app/Contents/Resources/bin/7zz"
     let profile = if path.ends_with(bundle) { "${path[..path.len() - "bin/7zz".len()]}extract.sb" } else { "resources/extract.sb" }
     Decoder { bin: io(try std.sys.Fs.resolve(path))?, profile: io(try std.sys.Fs.resolve(profile))? }
@@ -22,6 +22,8 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             check_session(folder, args[0], Decoder { bin: "", profile: "" }, args[2])?
             return 0
         }
+        if args[2].starts_with("volume-") { volume_checks(folder, args[2])?; return 0 }
+        if args[2].starts_with("space-") { storage_checks(folder, args[2])?; return 0 }
         if args[2].ends_with("-archive") { archive_checkpoint(folder, args[2], args[3])?; return 0 }
         if args[2] == "restart" { restart_check(folder, args[0])?; return 0 }
         if args[2] == "journal" { journal_checks(folder)?; stash_checks(folder)?; return 0; }

@@ -44,9 +44,10 @@ fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: 
         else if decision != 1001 { return }
     }
     let path = ui.list.destination(s.q)
-    s.start_saved(db, mut vault, chosen, path)?
+    s.start_saved(db, mut vault, chosen, path, ui.list.root)?
     for id in chosen.items_view() { let _ = ui.list.checked.remove(id) }
     ui.list.save_to = ""
+    ui.list.root = Location {}
     ui.page(false)
 }
 
@@ -80,7 +81,7 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
 
 // Stop all affected writers only after their removal intent is durable.
 // A busy job keeps its lane and its stage until acknowledge() runs.
-fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { SQL, std.sys.Fs } fails { Fault } {
+fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
     let pending: Set<u64> = Set.new()
     let done: Set<u64> = Set.new()
     db.run(c"BEGIN IMMEDIATE")?
@@ -107,7 +108,7 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
         if !pending.contains(j.id) { continue }
         if j.phase == .Busy { bus.interrupt(j.id) }
         else {
-            if !j.stage.remove_owned() { s.notice = KEPT_PARTIAL }
+            if !j.clean() { s.notice = KEPT_PARTIAL }
             let _ = done.insert(j.id)
         }
         s.q.jobs[i].removing = true
@@ -204,7 +205,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     } else { ui.file_action(mut s, bus, db, i, action)? }
 }
 
-fn browse_folder(path: str) needs { Mac, std.sys.Fs } fails { Fault } {
+fn browse_folder(path: str) needs { Disk, Mac, std.sys.Fs } fails { Fault } {
     if io(try std.sys.Fs.lstat(path))?.kind != .Dir || io(try std.sys.Fs.resolve(path))? != path {
         fail fault("This download folder is unavailable or has changed.")
     }

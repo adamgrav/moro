@@ -1,5 +1,6 @@
 """Interrupt real workers via synthetic environment events. Only loopback is used."""
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -55,5 +56,44 @@ def reconnect(binary):
     print("Network loss, suspension and two conditional range resumes passed")
 
 
+def phase(binary, parent, name):
+    run = subprocess.run([binary, "http://127.0.0.1:1", parent, name], capture_output=True, timeout=16)
+    assert run.returncode == 0, (name, run.stderr[-1200:])
+
+
+def select_root(parent, folder):
+    (parent / "test-key").write_bytes(secrets.token_bytes(32))
+    (parent / "root").write_text(str(folder))
+
+
+def check_outputs(folder):
+    assert not list(folder.rglob(".moro-*"))
+    assert sorted(p.name for p in (folder / "Saved").iterdir()) == [f"{i}.bin" for i in range(4)]
+    for i in range(4):
+        assert (folder / "Saved" / f"{i}.bin").read_bytes() == b"abc"
+
+
+def replacement(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = Path(tmp).resolve()
+        folder = parent / "destination"
+        folder.mkdir()
+        select_root(parent, folder)
+        phase(binary, parent, "volume-seed")
+        saved = parent / "original"
+        folder.rename(saved)
+        phase(binary, parent, "volume-missing")
+        assert not folder.exists()
+        folder.mkdir()
+        phase(binary, parent, "volume-missing")
+        assert not list(folder.iterdir())
+        folder.rmdir()
+        saved.rename(folder)
+        phase(binary, parent, "volume-restore")
+        check_outputs(folder)
+    print("Missing destination, same-path replacement, partial and rename recovery passed")
+
+
 if __name__ == "__main__":
     reconnect(sys.argv[1])
+    replacement(sys.argv[1])

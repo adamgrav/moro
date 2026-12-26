@@ -47,6 +47,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     if action == PICK_DIR {
         if choose_folder(ui.sheet.destination) is .Some(path) {
             let folder = io(try std.sys.Fs.resolve(path))?
+            ui.sheet.root = Location.read(folder)?
             set(ui.sheet.dir, c"setStringValue:", ns(folder))
             ui.sheet.destination = move folder
         }
@@ -67,6 +68,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
+        if ui.sheet.root.inode != 0 { prefs.root = ui.sheet.root.clone() }
+        else if prefs.root.inode == 0 { prefs.root = Location.read(prefs.destination)? }
         prefs.automatic = get(ui.sheet.automatic, c"state") == 1
         prefs.notifications = get(ui.sheet.notifications, c"state") == 1
         prefs.stay_awake = get(ui.sheet.stay_awake, c"state") == 1
@@ -85,7 +88,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
             if items.is_empty() { return }
             let secret = if ui.sheet.secret == 0 { "" } else { label_value(ui.sheet.secret) }
             if !valid_password(secret) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
-            let added = s.q.add_to(db, mut vault, items, ui.sheet.destination)?
+            let added = s.q.add_to(db, mut vault, items, ui.sheet.destination, ui.sheet.root)?
             s.remember(added, secret)
             if added == 0 { s.notice = "Those files are already in your list." }
             s.schedule = true
@@ -194,7 +197,9 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         ui.remove_saved(mut s, bus, db, ids)?
     } else if action == SAVE_TO {
         if choose_folder(ui.list.destination(s.q)) is .Some(path) {
-            ui.list.save_to = io(try std.sys.Fs.resolve(path))?
+            let folder = io(try std.sys.Fs.resolve(path))?
+            ui.list.root = Location.read(folder)?
+            ui.list.save_to = move folder
         }
     } else if action == START_SAVED && ui.list.stash {
         let ids = ui.list.checked.clone()

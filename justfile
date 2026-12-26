@@ -29,6 +29,12 @@ test: test-core native
 test-rar: native
     bash scripts/rar-tests.sh
 
+# Optional. Create, mount and release two throwaway 512 MiB APFS images.
+test-volumes: native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/volume-test
+    python3 -Bu tests/volumes.py .work/volume-test
+
 # A private queue, three new transfers every 150 seconds for roughly one day.
 endurance cycles="576" interval="150": native
     mkdir -p .work

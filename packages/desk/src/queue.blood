@@ -15,10 +15,13 @@ fn Queue.find(q: Queue, id: u64) -> Option<u64> {
 
 fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 needs { Library } fails { Fault } {
     let folder = q.prefs.destination.clone()
-    q.add_to(db, mut vault, items, folder)?
+    q.add_to(db, mut vault, items, folder, Location {})?
 }
 
-fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destination: str) -> u64 needs { Library } fails { Fault } {
+fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destination: str, selected: Location) -> u64 needs { Library } fails { Fault } {
+    let root = if selected.inode != 0 { selected.clone() }
+        else if destination == q.prefs.destination && q.prefs.root.inode != 0 { q.prefs.root.clone() }
+        else { Location.read(destination)? }
     let seen: Set<str> = Set.new()
     for job in q.jobs {
         let _ = seen.insert_str_view(job.fingerprint)
@@ -41,7 +44,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
             else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
         fresh.push(Job { id, sealed, collection, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
-            size: item.size, group: item.path.clone(), folder: destination.clone() })
+            size: item.size, group: item.path.clone(), folder: destination.clone(), root: root.clone() })
         id += 1
     }
     let count = fresh.len()
@@ -58,17 +61,18 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
 
 // A package path consists only of sanitized components. Never follow a
 // pre-existing symlink when expanding a shared folder.
-fn Job.destination(job: Job) -> str needs { std.sys.Fs } fails { Fault } {
-    let path = io(try std.sys.Fs.resolve(job.folder))?
-    if path != job.folder || io(try std.sys.Fs.lstat(path))?.kind != .Dir {
-        fail fault("The download folder changed. Choose it again.")
-    }
+fn Job.destination(mut job: Job) -> str needs { std.sys.Fs, Disk } fails { Fault } {
+    job.mount()?
+    let path = job.folder.clone()
+    if io(try std.sys.Fs.resolve(path))? != path { fail fault("Choose a folder without symbolic links") }
     if job.group.is_empty() { return path }
     for component in std.text.split(job.group, "/") {
         if component != moro.save_name(component, 0) { fail fault("Invalid folder name") }
         path.push("/$component")
         if present(path).is_none() { io(try std.sys.Fs.create_dir_mode(path, 448))? }
-        if io(try std.sys.Fs.lstat(path))?.kind != .Dir || io(try std.sys.Fs.resolve(path))? != path {
+        let info = io(try std.sys.Fs.lstat(path))?
+        if info.dev != job.root.device { fail fault("A subfolder is on another disk. Choose it directly.") }
+        if info.kind != .Dir || io(try std.sys.Fs.resolve(path))? != path {
             fail fault("A folder in this path is a link or file")
         }
     }
@@ -76,8 +80,8 @@ fn Job.destination(job: Job) -> str needs { std.sys.Fs } fails { Fault } {
 }
 
 fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Library } fails { Fault } {
-    let source = vault.open(job.id, job.sealed)?
     let dest = job.destination()?
+    let source = vault.open(job.id, job.sealed)?
     if job.stage.dir.is_empty() {
         job.stage = Stage.make(dest)?
     } else {
@@ -86,6 +90,8 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
         defer std.sys.Fs.close_quiet(move fd)
         job.bytes = io(try std.sys.Fs.stat_fd(fd))?.len
     }
+    if job.stage.dev != job.root.device { fail missing_volume() }
+    if job.wait_reason == .Storage { job.stage.check_space(job.size, job.bytes)? }
     job.phase = .Busy
     job.issue = ""
     job.wait_reason = .Other
@@ -102,12 +108,15 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     job.finished = seconds()
     job.issue = ""
     job.failures = 0
+    job.wait_reason = .Other
+    job.after = 0
     job.stage.discard()
     db.save(job)?
 }
 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {
     let dir = job.destination()?
+    if (std.path.parent(job.stage.dir) ?? "") != dir { fail fault("The partial file moved") }
     if !receipt.name.is_empty() { job.name = moro.save_name(receipt.name, 0) }
     job.size = receipt.size
     job.pending = job.pending && moro.volume(job.name).is_some()
@@ -130,7 +139,7 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
 fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
     for i in 0..q.jobs.len() {
         if q.jobs[i].removing {
-            if !q.jobs[i].stage.remove_owned() { q.kept_partial = true }
+            if !q.jobs[i].clean() { q.kept_partial = true }
             db.write(q.jobs[i].id, "")?
             let _ = q.group_pauses.remove(q.jobs[i].id)
             continue
@@ -139,27 +148,41 @@ fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
             if q.jobs[i].expansion.is_some() { q.recover_archive(db, i)? }
             continue
         }
-        let job = q.jobs[i].clone()
-        if job.phase == .Publishing && job.stage.done(job.target, job.size) {
-            job.finish(db)?
-        } else if job.phase == .Busy || job.phase == .Publishing {
-            job.phase = .Queued
-            job.target = ""
-            if present("${job.stage.dir}/partial") is .Some(stat) && job.stage.same(stat) {
-                job.bytes = stat.len
-            } else {
-                job.phase = .Failed
-                job.issue = "The partial file is missing or changed"
-            }
-            db.save(job)?
-        } else { continue }
-        q.jobs[i] = move job
+        let phase = q.jobs[i].phase
+        if phase == .Busy || phase == .Publishing { q.restore_transfer(db, i)? }
     }
     q.jobs.retain({ j => !j.removing })
 }
 
+// Do not lose rename intent just because the destination is absent at
+// launch. When the original disk returns, reconcile before another GET.
+fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fails { Fault } {
+    let job = q.jobs[i].clone()
+    if move (try job.mount()) is .Err(reason) {
+        job.problem(reason, seconds())
+        db.save(job)?
+    } else if !job.target.is_empty() && job.stage.done(job.target, job.size) {
+        job.finish(db)?
+    } else {
+        job.phase = .Queued
+        job.target = ""
+        job.issue = ""
+        job.after = 0
+        job.wait_reason = .Other
+        if job.stage.owned() && present("${job.stage.dir}/partial") is .Some(stat) && job.stage.same(stat) {
+            job.bytes = stat.len
+        } else {
+            job.phase = .Failed
+            job.issue = "The partial file is missing or changed"
+        }
+        db.save(job)?
+    }
+    q.jobs[i] = move job
+}
+
 fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     job.issue = problem.message.clone()
+    if problem.required != 0 { job.size = problem.required }
     job.phase = .Failed
     job.after = 0
     job.wait_reason = .Other

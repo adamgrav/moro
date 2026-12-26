@@ -1,0 +1,96 @@
+namespace desk
+
+// Paths are for display. Pin the selected directory itself when the user
+// chooses it, before creating any subfolders or moving items out of Stash.
+@derive(std.Json)
+struct Location {
+    inode: u64 = 0
+    device: u64 = 0
+    uuid: str = ""
+}
+
+fn missing_volume() -> Fault {
+    Fault { message: "Reconnect the original download folder", retry: true, reason: .Volume, wait: 60 }
+}
+
+fn low_space(message: str) -> Fault {
+    Fault { message: message.clone(), retry: true, reason: .Storage, wait: 60 }
+}
+
+fn disk_error(code: i32) -> Fault needs { Disk } {
+    let kind = Disk.issue(code)
+    match kind {
+        1 => low_space("Disk full. Free space to continue.")
+        2 => missing_volume()
+        _ => Fault { message: std.os.Errno { code }.message(), reason: .Storage }
+    }
+}
+
+fn Location.read(path: str) -> Location needs { Disk } fails { Fault } {
+    let inode: u64 = 0
+    let device: u64 = 0
+    let token = std.bytes.Bytes.zeroed(16)
+    provide { std.mem.Arena } {
+        let dir = std.ffi.CStr.from_str(path) ?? fail fault("Invalid destination")
+        let rc = Disk.identify(dir, mut device, mut inode, mut token.slice_mut(0, 16))
+        if rc != 0 {
+            if rc == std.os.ENOENT { fail missing_volume() }
+            fail disk_error(rc)
+        }
+    }
+    let uuid = ""
+    for byte in token.view_of() { uuid.push_hex_u64(byte.to_u64(), 2) }
+    if uuid == "00000000000000000000000000000000" { uuid = "" }
+    Location { inode, device, uuid }
+}
+
+fn Location.same(place: Location, current: Location) -> bool {
+    place.inode == current.inode && (if place.uuid.is_empty() {
+        place.device == current.device
+    } else { place.uuid == current.uuid })
+}
+
+fn Location.check(place: Location, path: str) -> Location needs { Disk } fails { Fault } {
+    let current = Location.read(path)?
+    if place.inode != 0 && !place.same(current) { fail missing_volume() }
+    current
+}
+
+// Device numbers can change after a volume is remounted. Rebind only on a
+// positive UUID and directory match. Stage checks still require the original
+// inode of each directory and file and a single link for regular files.
+fn Job.mount(mut j: Job) needs { Disk } fails { Fault } {
+    let current = j.root.check(j.folder)?
+    if !j.stage.dir.is_empty() && current.device != j.stage.dev {
+        if j.root.uuid.is_empty() || j.stage.dev != j.root.device { fail missing_volume() }
+        j.stage.dev = current.device
+    }
+    if j.expansion is .Some(run) && run.stage.dev != current.device {
+        if j.root.uuid.is_empty() || run.stage.dev != j.root.device { fail missing_volume() }
+        let restored = run.clone()
+        restored.stage.dev = current.device
+        j.expansion = .Some(move restored)
+    }
+    j.root = move current
+}
+
+fn Job.clean(j: Job) -> bool needs { Disk, std.sys.Fs } {
+    if j.stage.dir.is_empty() { return true }
+    let copy = j.clone()
+    if (try copy.mount()).is_err() { return false }
+    copy.stage.remove_owned()
+}
+
+fn Job.local_wait(j: Job) -> bool {
+    j.wait_reason == .Volume || j.wait_reason == .Storage
+}
+
+fn Session.recheck_disks(mut s: Session) {
+    if !s.volumes_changed { return }
+    s.volumes_changed = false
+    for j in mut s.q.jobs {
+        if j.phase == .Waiting && j.wait_reason == .Volume { j.after = 0 }
+    }
+    s.schedule = true
+    s.changed = true
+}

@@ -1,21 +1,23 @@
 namespace desk
 
 pub shareable extern service Disk {
+    fn identify(dir: std.ffi.CStr, mut dev: u64, mut inode: u64, mut token: [u8]) -> i32 = "moro_root";
+    fn issue(code: i32) -> i32 = "moro_disk_issue";
     fn space(dir: std.ffi.CStr) -> u64 = "moro_available";
     fn rename(old: std.ffi.CStr, new: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np";
     fn quarantine(fd: i32, key: std.ffi.CStr, value: [u8], offset: u32, flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr";
 }
 
-fn io<T: ?Discard>(move result: Result<T, std.sys.IoError>) -> T fails { Fault } {
+fn io<T: ?Discard>(move result: Result<T, std.sys.IoError>) -> T needs { Disk } fails { Fault } {
     match move result {
         .Ok(v) => v
-        .Err(e) => fail fault(match e.kind {
-            .Denied => "No permission to use this folder"
-            .NotFound => "File or folder missing"
-            .Exists => "File already exists"
-            .Other { code } => std.os.Errno { code }.message()
-            _ => "Couldn't access the file"
-        })
+        .Err(e) => fail match e.kind {
+            .Other { code } => disk_error(code)
+            .NotFound => Fault { message: "File or folder missing", reason: .Storage }
+            .Denied => fault("No permission to use this folder")
+            .Exists => fault("File already exists")
+            _ => fault("Couldn't access the file")
+        }
     }
 }
 
@@ -39,7 +41,7 @@ fn move_exclusive(old: str, new: str) -> bool needs { Disk } fails { Fault } {
             true
         } catch {
             std.os.Errno { code } if code == std.os.EEXIST => false
-            std.os.Errno { code } => fail fault(std.os.Errno { code }.message())
+            std.os.Errno { code } => fail disk_error(code)
             std.Malformed { .. } => fail fault("Invalid destination")
         }
     }
@@ -57,16 +59,21 @@ fn Stage.check_space(s: Stage, total: u64, saved: u64) needs { Disk } fails { Fa
     if total <= saved { return }
     provide { std.mem.Arena } {
         let path = std.ffi.CStr.from_str(s.dir) ?? fail fault("Invalid destination")
-        let available = Disk.space(path)
+        // Leave headroom for the journal and filesystem metadata, even on
+        // small volumes. Concurrent writes can still fail after this check.
+        let free = Disk.space(path)
+        let available = free - std.num.min(free, 16777216)
         let remaining = total - saved
         if remaining > available {
             let shortfall = moro.size_text(remaining - available)
-            fail fault("Free $shortfall more disk space, then retry")
+            let issue = low_space("Free $shortfall more disk space to continue")
+            issue.required = total
+            fail issue
         }
     }
 }
 
-fn Stage.make(destination: str) -> Stage needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+fn Stage.make(destination: str) -> Stage needs { Disk, std.sys.Fs, std.sys.Random } fails { Fault } {
     let dir = "$destination/.moro-${unique()?}"
     io(try std.sys.Fs.create_dir_mode(dir, 448))?
     errdefer { std.sys.Fs.remove(dir) ?? () }
@@ -90,7 +97,7 @@ fn Stage.same(s: Stage, info: std.sys.Stat) -> bool {
     info.kind == .File && info.dev == s.dev && info.inode == s.file && info.nlink == 1
 }
 
-fn Stage.open(s: Stage) -> std.os.Fd needs { std.sys.Fs } fails { Fault } {
+fn Stage.open(s: Stage) -> std.os.Fd needs { Disk, std.sys.Fs } fails { Fault } {
     if !s.owned() { fail fault("The staging folder changed") }
     let fd = io(try std.sys.Fs.open("${s.dir}/partial", .ReadWriteNoFollow))?
     errdefer std.sys.Fs.close_quiet(move fd)
@@ -117,7 +124,9 @@ fn quarantine(fd: std.os.Fd) needs { Disk, std.sys.Clock } fails { Fault } {
     let tag = "0081;"
     tag.push_hex_u64((std.sys.Clock.wall().ns / 1000000000).to_u64(), 8)
     tag.push(";Moro;")
-    let _ = Disk.quarantine(fd.borrow().raw_fd(), c"com.apple.quarantine", tag, 0, 0) ?? fail fault("Couldn't mark this file as downloaded")
+    let _ = Disk.quarantine(fd.borrow().raw_fd(), c"com.apple.quarantine", tag, 0, 0) catch {
+        std.os.Errno { code } => fail disk_error(code)
+    }
 }
 
 const KEPT_PARTIAL: str = "Moro left a staging folder alone because it changed or couldn’t be removed. Completed files are untouched."

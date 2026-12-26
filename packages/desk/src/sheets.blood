@@ -26,6 +26,7 @@ struct Sheet {
     submit: u64 = 0
     dir: u64 = 0
     destination: str = ""
+    root: Location = Location {}
     parallel: u64 = 0
     per_host: u64 = 0
     automatic: u64 = 0

@@ -23,7 +23,7 @@ pub fn main() -> u8 {
 
 // A deliberate, read-only connectivity check. Never expose a share in
 // process arguments, console output, preferences, or download history.
-fn check_mega() -> u8 needs { Curl, Crypto, std.sys.Clock, std.sys.Stdio } {
+fn check_mega() -> u8 needs { Disk, Curl, Crypto, std.sys.Clock, std.sys.Stdio } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     try {

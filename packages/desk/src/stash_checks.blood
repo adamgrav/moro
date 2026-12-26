@@ -94,7 +94,7 @@ fn check_import_feedback(path: str) needs { Library, Work } fails { Fault } {
     assert s.toast.detail == "1 link · 1 file already listed"
     let ids: Set<u64> = Set.new()
     let _ = ids.insert(s.locate)
-    s.start_saved(db, mut vault, ids, path)?
+    s.start_saved(db, mut vault, ids, path, Location {})?
     s.inspect(bus, db, mut vault, a, false, 0)?
     s.scan_done(bus, db, mut vault, mock_listing(bus)?)
     assert s.toast.title == "Already in Downloads" && !s.locate_stash && s.locate == s.q.jobs[0].id
@@ -222,11 +222,11 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     assert db.load(path)?.stash.len() == 3 && s.q.stash[0].item(mut vault)?.source.url == link
     // INSERT succeeds, then the second half of the transfer fails.
     db.run(c"CREATE TRIGGER stop_delete BEFORE DELETE ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
-    assert (try s.start_saved(db, mut vault, ids, path)).is_err()
+    assert (try s.start_saved(db, mut vault, ids, path, Location {})).is_err()
     assert db.load(path)?.jobs.is_empty() && db.load(path)?.stash.len() == 3
     assert s.q.jobs.is_empty() && s.q.stash.len() == 3
     db.run(c"DROP TRIGGER stop_delete")?
-    s.start_saved(db, mut vault, ids, path)?
+    s.start_saved(db, mut vault, ids, path, Location {})?
     let q = db.load(path)?
     assert q.jobs.len() == 1 && q.stash.len() == 2 && q.jobs[0].known_parts == 2
     let part = q.stash[0].item(mut vault)?

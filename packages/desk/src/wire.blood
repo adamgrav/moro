@@ -22,6 +22,7 @@ struct Fault {
     reason: WaitReason = .Other
     canceled: bool = false
     journal: bool = false
+    required: u64 = 0
 }
 
 fn canceled() -> Fault { Fault { message: "Stopped", canceled: true } }

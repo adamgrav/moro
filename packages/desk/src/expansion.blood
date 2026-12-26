@@ -10,7 +10,7 @@ struct Expansion {
     target: str = ""
 }
 
-fn Expansion.begin(dir: str) -> Expansion needs { std.sys.Random, std.sys.Fs } fails { Fault } {
+fn Expansion.begin(dir: str) -> Expansion needs { Disk, std.sys.Random, std.sys.Fs } fails { Fault } {
     if io(try std.sys.Fs.resolve(dir))? != dir { fail fault("The archive folder changed") }
     let work = "$dir/.moro-${unique()?}"
     io(try std.sys.Fs.create_dir_mode(work, 448))?

@@ -28,6 +28,7 @@ struct Job {
     collection: str = ""
     known_parts: u64 = 0
     folder: str
+    root: Location = Location {}
     fingerprint: str
     sealed: str
     phase: Phase = .Queued
@@ -50,6 +51,7 @@ struct Job {
 @derive(std.Json)
 struct Prefs {
     destination: str
+    root: Location = Location {}
     parallel: u64 = 3
     per_host: u64 = 2
     automatic: bool = true

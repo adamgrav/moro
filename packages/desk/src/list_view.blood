@@ -60,6 +60,7 @@ struct List {
     stash_roots: Set<str> = Set.new()
     search_folded: Set<str> = Set.new()
     save_to: str = ""
+    root: Location = Location {}
     titles: Vec<Title> = Vec.new()
     alphabetic: Vec<u64> = Vec.new()
     scroll: u64
@@ -396,6 +397,9 @@ fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
 fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if s.extracting(j) { return "Extracting…" }
     let after = if j.host == "mega.nz" { std.num.max(s.q.prefs.mega_after, j.after) } else { j.after }
+    if (j.phase == .Waiting || j.phase == .Queued) && j.local_wait() {
+        return if j.wait_reason == .Volume { "Reconnect folder" } else { "Disk full" }
+    }
     if after > now && (j.phase == .Waiting || j.phase == .Queued) {
         let interval = moro.interval(after - now)
         if j.host == "mega.nz" && s.q.prefs.mega_after > now { return "Quota · $interval" }
@@ -409,7 +413,7 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
             if j.bytes == 0 { "Connecting…" } else { "Downloading" }
         }
         .Publishing => "Finishing…"
-        .Queued | .Waiting => if j.priority > 0 { "Up next" } else { "Queued" }
+        .Queued | .Waiting => if s.offline() { "Offline" } else if j.priority > 0 { "Up next" } else { "Queued" }
         .Failed => "Needs attention"
         .Paused => "Paused"
         .Done => if j.issue == WAIT_PARTS { "Waiting for parts" }

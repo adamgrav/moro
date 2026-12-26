@@ -1,0 +1,125 @@
+namespace desk
+
+// Fabricate the journal states around a real publication. No network worker
+// is attached to the bus, so a request that escaped admission is detectable.
+fn volume_checks(path: str, mode: str) needs { Library } fails { Fault } {
+    let dir = std.sys.Fs.read_text("$path/root") ?? fail fault("Missing fixture root")
+    let db = Store.open("$path/volume.db")?
+    defer Store.close(move db)
+    let secret = io(try std.sys.Fs.read_regular_bounded_nofollow("$path/test-key", 32))?
+    assert secret.len() == 32
+    let vault = Vault { key: secret, temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(dir)?
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    if mode == "volume-seed" {
+        q.prefs.parallel = 4
+        q.prefs.per_host = 4
+        q.prefs.root = Location.read(dir)?
+        db.settings(q.prefs)?
+        let entries: Vec<Item> = Vec.new()
+        for i in 0..5 {
+            entries.push(Item { source: Source { url: "https://example.net/$i" }, host: "example.net", name: "$i.bin", path: "Saved", size: 3 })
+        }
+        assert q.add(db, mut vault, entries)? == 5
+        for i in 1..5 {
+            let _ = q.jobs[i].prepare(db, mut vault)?
+            let j = q.jobs[i].clone()
+            if true {
+                let fd = j.stage.open()?
+                defer std.sys.Fs.close_quiet(move fd)
+                write_block(fd, 0, std.bytes.of_str("abc"))?
+            }
+            if i == 1 { continue }
+            if i == 4 { j.phase = .Paused; db.save(j)?; continue }
+            j.phase = .Publishing
+            j.target = "$dir/Saved/$i.bin"
+            db.save(j)?
+            if i == 3 { assert j.stage.publish(j.target, 3)? }
+        }
+        return
+    }
+    q.recover(db)?
+    assert q.jobs.len() == 5 && q.jobs[4].phase == .Paused
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    s.volumes_changed = true
+    s.tick(bus, db, mut vault)?
+    if mode == "volume-missing" {
+        assert bus.jobs.len() == 0
+        for i in 0..4 {
+            let j = s.q.jobs[i]
+            assert j.phase == .Waiting && j.failures == 0 && j.wait_reason == .Volume
+        }
+        assert !s.q.jobs[3].target.is_empty() && s.wake > seconds()
+        return
+    }
+    assert mode == "volume-restore" && bus.jobs.len() == 3
+    assert s.q.jobs[3].phase == .Done && s.q.jobs[3].sealed.is_empty()
+    assert s.q.jobs[4].phase == .Paused
+    for i in 0..3 {
+        assert s.q.jobs[i].phase == .Busy
+        if i == 0 {
+            let fd = s.q.jobs[i].stage.open()?
+            defer std.sys.Fs.close_quiet(move fd)
+            write_block(fd, 0, std.bytes.of_str("abc"))?
+        } else { assert s.q.jobs[i].bytes == 3 }
+        let id = s.q.jobs[i].id
+        s.apply(bus, db, mut vault, .Ready { id, receipt: Receipt { name: "", size: 3 } })?
+        assert s.q.jobs[i].phase == .Done
+    }
+    s.forget(bus, db, 4)?
+    assert db.load("")?.jobs.len() == 4
+}
+
+// Only the optional, bounded disposable volume fixture invokes this mode.
+fn storage_checks(path: str, mode: str) needs { Library } fails { Fault } {
+    let dir = std.sys.Fs.read_text("$path/root") ?? fail fault("Missing fixture root")
+    let db = Store.open("$path/space.db")?
+    defer Store.close(move db)
+    let secret = io(try std.sys.Fs.read_regular_bounded_nofollow("$path/test-key", 32))?
+    assert secret.len() == 32
+    let vault = Vault { key: secret, temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(dir)?
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    if mode == "space-seed" {
+        let item = Item { name: "space.bin", host: "example.net", source: Source { url: "https://example.net/blob" }, size: 8388608 }
+        assert q.add(db, mut vault, [item])? == 1
+        let _ = q.jobs[0].prepare(db, mut vault)?
+        let fd = q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("old"))?
+        io(try std.sys.Fs.sync(fd, .Ordered))?
+        return
+    }
+    let id = q.jobs[0].id
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    if mode == "space-write" {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        let block = std.bytes.Bytes.zeroed(8388608)
+        let issue = match move (try write_block(fd, 3, block.view_of())) {
+            .Err(e) => e
+            .Ok(_) => fail fault("Expected a full fixture disk")
+        }
+        assert issue.retry && issue.reason == .Storage
+        s.apply(bus, db, mut vault, .Problem { id, issue })?
+        assert s.q.jobs[0].phase == .Waiting && s.q.jobs[0].failures == 0
+    }
+    s.q.jobs[0].after = 0
+    s.tick(bus, db, mut vault)?
+    if mode == "space-write" {
+        assert s.q.jobs[0].phase == .Waiting && s.q.jobs[0].failures == 0
+        assert bus.jobs.len() == 0 && db.load(dir)?.jobs[0].wait_reason == .Storage
+        return
+    }
+    assert mode == "space-free" && bus.jobs.len() == 1 && s.q.jobs[0].phase == .Busy
+    let fd = s.q.jobs[0].stage.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let first = io(try std.sys.Fs.read_exact_at(fd, 0, 3))?
+    assert (first.to_str() ?? "") == "old"
+    s.forget(bus, db, 0)?
+    assert s.acknowledge(bus, db, id)?.is_none()
+}

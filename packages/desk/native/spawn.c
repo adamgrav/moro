@@ -9,7 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
-#include <sys/mount.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -18,12 +17,6 @@ typedef struct {
     int err;
     int waited;
 } Child;
-
-uint64_t moro_available(const char *dir) {
-    struct statfs f;
-    if (statfs(dir, &f) != 0) return 0;
-    return f.f_bavail * f.f_bsize;
-}
 
 static void reap(Child *c) {
     if (!c->waited && c->pid > 0) {

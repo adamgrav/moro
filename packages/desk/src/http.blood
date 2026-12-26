@@ -68,7 +68,7 @@ fn read_result(count: i32) -> u64 fails { Fault } {
     count.to_u64()
 }
 
-fn write_block(fd: std.os.Fd, offset: u64, block: [u8]) needs { std.sys.Fs } fails { Fault } {
+fn write_block(fd: std.os.Fd, offset: u64, block: [u8]) needs { Disk, std.sys.Fs } fails { Fault } {
     let sent: u64 = 0
     while sent < block.len() {
         let n = io(try std.sys.Fs.write_at(fd, offset + sent, block[sent..]))?

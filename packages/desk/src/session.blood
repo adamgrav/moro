@@ -163,7 +163,7 @@ fn Session.all(mut s: Session, bus: Bus, db: Store, pause: bool) needs { SQL } f
     s.control(bus, db, indices, if pause { .Pause } else { .Resume })?
 }
 
-fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.sys.Fs } fails { Fault } {
+fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
     let id = s.q.jobs[i].id
     if s.q.jobs[i].phase != .Done && !s.q.jobs[i].stage.dir.is_empty() {
         // Record removal before interrupting the writer. Relaunch can finish
@@ -179,7 +179,7 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
             s.changed = true
             return
         }
-        if !s.q.jobs[i].stage.remove_owned() { s.notice = KEPT_PARTIAL }
+        if !s.q.jobs[i].clean() { s.notice = KEPT_PARTIAL }
     }
     db.write(id, "")?
     if s.unpacking == id { bus.interrupt(id) }
@@ -215,6 +215,11 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
     for _ in 0..LANES {
         let .Some(i) = s.q.choose(now) else { break }
         s.changed = true
+        if !s.q.jobs[i].target.is_empty() {
+            s.q.restore_transfer(db, i)?
+            if s.q.jobs[i].phase == .Done && s.q.jobs[i].pending { s.pending.push(s.q.jobs[i].id) }
+            if s.q.jobs[i].phase != .Queued { s.schedule = true; continue }
+        }
         let source = match move (try s.q.jobs[i].prepare(db, mut vault)) {
             .Ok(value) => value
             .Err(issue) => {
@@ -329,6 +334,7 @@ fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { L
         s.inspection_blocked = true
         s.notice = message.clone()
     } }
+    s.recheck_disks()
     s.dispatch(bus, db, mut vault)?
     if !s.sleeping && s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
         while !s.pending.is_empty() {

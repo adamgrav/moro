@@ -568,13 +568,13 @@ fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {
     extra
 }
 
-fn Session.start_saved(mut s: Session, db: Store, mut vault: Vault, ids: Set<u64>, path: str) needs { Library } fails { Fault } {
+fn Session.start_saved(mut s: Session, db: Store, mut vault: Vault, ids: Set<u64>, path: str, root: Location) needs { Library } fails { Fault } {
     let items: Vec<Item> = Vec.new()
     for entry in s.q.stash {
         if ids.contains(entry.id) { items.push(entry.item(mut vault)?) }
     }
     if items.is_empty() { fail fault("Select files in Stash first") }
-    let count = s.q.add_to(db, mut vault, items, path)?
+    let count = s.q.add_to(db, mut vault, items, path, root)?
     s.schedule = true
     s.changed = true
     if count == 0 { s.feedback("Already in Downloads", 0, false) }
