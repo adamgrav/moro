@@ -20,6 +20,7 @@ def verify(binary, decoder):
     with zipfile.ZipFile(other, "w") as archive:
         archive.writestr("Notes/readme.txt", "Second")
     offsets = []
+    release = threading.Event()
 
     class Handler(_Handler):
         def handle(self):
@@ -29,6 +30,13 @@ def verify(binary, decoder):
                 pass
 
         def do_GET(self):
+            if self.path == "/challenge":
+                return self._send(200, {}, b'<div id="content"><input name=Pass1></div>')
+            if self.path == "/silent":
+                (folder / "accepted").touch()
+                release.wait(timeout=8)
+                self.close_connection = True
+                return
             if self.path == "/a.bin":
                 return self._send(200, {}, data[:1024])
             if self.path == "/Pack.zip":
@@ -61,6 +69,16 @@ def verify(binary, decoder):
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
         try:
+            for mode in ("silent-pause", "silent-quit"):
+                release = threading.Event()
+                with tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp).resolve()
+                    try:
+                        result = subprocess.run([binary, base, tmp, mode, decoder],
+                                                capture_output=True, timeout=4)
+                        assert result.returncode == 0 and (folder / "accepted").exists(), result
+                    finally:
+                        release.set()
             for mode in ("session", "quit", "remove"):
                 offsets.clear()
                 with tempfile.TemporaryDirectory() as tmp:
@@ -85,7 +103,7 @@ def verify(binary, decoder):
         finally:
             server.shutdown()
             thread.join()
-    print("Queue, concurrent worker, pause, auto-extract, remove and quit checks passed")
+    print("Queue, concurrent worker, pause, auto-extract, remove, silent response and quit checks passed")
 
 
 if __name__ == "__main__":

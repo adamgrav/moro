@@ -13,7 +13,10 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
-    if mode.starts_with("parts") {
+    if mode.starts_with("silent-") {
+        assert fresh.jobs.len() == 1
+        assert fresh.jobs[0].phase == (if mode == "silent-pause" { .Paused } else { .Queued })
+    } else if mode.starts_with("parts") {
         for j in fresh.jobs { assert j.phase == .Done && j.extracted.ends_with("/Film") && j.issue.is_empty() }
     } else if mode == "remove" {
         assert !victim.is_empty() && present(victim).is_none()
@@ -22,7 +25,25 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     else { assert fresh.jobs[0].phase == .Done && fresh.jobs[2].phase == .Done }
 }
 
+// An idle TCP response and unanswered protected-page sheet coincide.
+fn exercise_silent(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, pause: bool) needs { Library } fails { Fault } {
+    let candidate = Item { name: "silent", source: Source { url: "$base/silent" }, host: "127.0.0.1" }
+    assert s.q.add(db, mut vault, [candidate])? == 1
+    s.inspect(bus, "https://lnk.snahp.eu/challenge")
+    let start = std.sys.Clock.now()
+    loop {
+        if std.sys.Clock.now() - start > 2000000000 { fail fault("Silent server blocked pause") }
+        s.tick(bus, db, mut vault)?
+        if s.prompt.is_some() && present("${s.q.prefs.destination}/accepted").is_some() {
+            if !pause || s.q.jobs[0].phase == .Paused { return }
+            if !bus.stopped(s.q.jobs[0].id) { s.control(bus, db, [0], .Pause)? }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
     s.inspect(bus, input)
@@ -105,7 +126,7 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
 fn exercise_workers(origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
-    supervise(Origins {}, jobs, tools, updates, answers, cancel) {
+    supervise(Origins { snahp: origin.clone(), mega: origin.clone() }, jobs, tools, updates, answers, cancel) {
         try exercise(mut s, bus, db, mut vault, origin, mode)
     }?
 }
