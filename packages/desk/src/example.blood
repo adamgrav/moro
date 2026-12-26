@@ -96,10 +96,10 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     later.choose(volumes, SELECT_ALL, t)
     assert !later.keep[0] && later.chosen(volumes).len() == 3 && later.extra.is_empty()
     if !capture(later.pane, "$out/remaining.png") { return 1 }
-    for i in 0..volumes.items.len() { volumes.items[i].listed = true }
+    for item in mut volumes.items { item.listed = true }
     let again = review_sheet(t, volumes, s.q.prefs.destination)
     assert again.chosen(volumes).is_empty() && get(again.submit, c"isEnabled") == 0
-    for i in 0..volumes.items.len() { volumes.items[i].listed = false }
+    for item in mut volumes.items { item.listed = false }
     let adjacent = volumes.items[1].clone()
     adjacent.path = "Another folder"
     volumes.items.push(move adjacent)

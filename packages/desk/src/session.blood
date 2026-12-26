@@ -52,9 +52,7 @@ fn Session.scan_done(mut s: Session, bus: Bus, move batch: Batch) needs { Crypto
     if !s.q.jobs.is_empty() {
         let known: Set<str> = Set.new()
         for job in s.q.jobs { let _ = known.insert_str_view(job.fingerprint) }
-        for i in 0..batch.items.len() {
-            batch.items[i].listed = known.contains(fingerprint(batch.items[i].source))
-        }
+        for item in mut batch.items { item.listed = known.contains(fingerprint(item.source)) }
     }
     s.result = .Some(move batch)
 }
@@ -212,7 +210,14 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, move event: Update) needs 
     }
     match move event {
         .Speed { id, bytes, size } => {
-            if s.q.find(id) is .Some(i) { s.progress(i, bytes, size) }
+            if s.q.find(id) is .Some(i) {
+                s.progress(i, bytes, size)
+                if s.q.prefs.mega_after != 0 && s.q.jobs[i].host == "mega.nz" && seconds() >= s.q.prefs.mega_after {
+                    s.q.prefs.mega_after = 0
+                    db.settings(s.q.prefs)?
+                    s.schedule = true
+                }
+            }
         }
         .Ready { id, receipt } => {
             let .Some(i) = s.acknowledge(bus, db, id)? else { return }

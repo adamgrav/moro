@@ -271,7 +271,79 @@ def process_restart(binary):
         assert not list(nested.glob(".moro-*"))
 
 
+def quota_restart(binary):
+    """A shared wait must survive a restart and leave web downloads free."""
+    files = {f"node{i:04d}": File(65536 + i, f"Part {i}.bin", index=i) for i in range(3)}
+    events = []
+    first = next(iter(files))
+    tickets = []
+
+    class Handler(_Handler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            reply = []
+            for item in request:
+                key = item["p"]
+                f = files[key]
+                info = {"s": len(f.data), "at": f.attr}
+                if "g" in item:
+                    events.append((key, time.monotonic()))
+                    tickets.append(key)
+                    if len(tickets) == 1:
+                        info = {"e": -17, "tl": 2}
+                    else:
+                        info["g"] = base + "/blob/" + key
+                reply.append(info)
+            self._send(200, {}, json.dumps(reply).encode())
+
+        def do_GET(self):
+            if self.path == "/web.bin":
+                events.append(("web", time.monotonic()))
+                return self._send(200, {}, b"web")
+            _, _, key, span = self.path.split("/")
+            f = files[key]
+            assert span == f"0-{len(f.data) - 1}"
+            if key == first:
+                # A 509 can arrive after a successful API ticket. Other
+                # transfers must wait until the actual storage response.
+                time.sleep(.10)
+                if tickets.count(first) == 2:
+                    events.append(("509", time.monotonic()))
+                    return self._send(509, {"X-MEGA-Time-Left": "1"})
+                events.append(("ready", time.monotonic()))
+            self._send(200, {}, f.content)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        thread.start()
+        folder = Path(tmp)
+        (folder / "test-key").write_bytes(secrets.token_bytes(32))
+        links = [f"https://mega.nz/file/{k}#{f.key}" for k, f in files.items()] + [base + "/web.bin"]
+        (folder / "links").write_text("\n".join(links))
+        try:
+            cmd = [binary, base, tmp, "quota-session"]
+            for attempt in range(2):
+                result = subprocess.run(cmd, capture_output=True, timeout=16)
+                assert result.returncode == 0, (result, events)
+                if attempt == 0:
+                    assert [e[0] for e in events] == [first, "web"]
+                    assert (folder / "web.bin").read_bytes() == b"web"
+                    (folder / "links").unlink()
+            assert [e[0] for e in events[:6]] == [first, "web", first, "509", first, "ready"], events
+            assert len(events) == 8 and sorted(tickets[3:]) == list(files)[1:], events
+            assert events[2][1] - events[0][1] >= 2 and events[4][1] - events[3][1] >= 1, events
+            for f in files.values():
+                assert (folder / f.name).read_bytes() == f.data
+            assert not list(folder.glob(".moro-*"))
+        finally:
+            server.shutdown()
+            thread.join()
+    print("MEGA shared wait, web traffic, restart and storage retry checks passed")
+
+
 def verify(binary):
+    quota_restart(binary)
     check(binary, File(50), "oversize", b"disk space")
     process_restart(binary)
     inspect(binary)

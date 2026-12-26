@@ -162,6 +162,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
     let second = false
     let retry = false
     let pump = EventPump {}
+    let waited = false
     let answered: u64 = 0
     let selected: u64 = 0
     loop {
@@ -214,6 +215,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             ui.click(mut s, bus, db, mut vault, ACCEPT)?
             retry = true
         }
+        if s.q.prefs.mega_after != 0 { waited = true }
         if selected == 0 { continue }
         if split && !second && s.q.jobs[0].phase == .Done {
             assert s.q.jobs[0].issue == WAIT_PARTS && s.passwords.len() == 1 && s.unpacking == 0
@@ -236,7 +238,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             }
         }
         if count == selected {
-            assert s.passwords.is_empty() && s.unpacking == 0 && s.q.prefs.mega_after > 0
+            assert s.passwords.is_empty() && s.unpacking == 0 && waited && s.q.prefs.mega_after == 0
             assert retry == (mode == "conflict")
             let saved = db.load("")?
             for j in saved.jobs { assert j.phase == .Done && j.sealed.is_empty() && j.extracted.ends_with("/Set/Film-1") }

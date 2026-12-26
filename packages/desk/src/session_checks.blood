@@ -6,10 +6,16 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
+    if mode == "quota-session" {
+        vault.key = io(try std.sys.Fs.read_regular_bounded_nofollow("$folder/test-key", 32))?
+        assert vault.key.len() == 32
+        q.recover(db)?
+    }
     let s = Session.new(move q, move decoder)
     let bus = Bus.new()
     defer Bus.free(move bus)
     exercise_workers(origin, mode, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    if mode == "quota-session" { return }
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
@@ -42,7 +48,43 @@ fn exercise_silent(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
     }
 }
 
+// Run twice against the same SQLite queue. Only the first run gets links.
+fn exercise_quota(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    let first = s.q.jobs.is_empty()
+    if first {
+        s.q.prefs.parallel = 1
+        s.inspect(bus, std.sys.Fs.read_text("${s.q.prefs.destination}/links") ?? fail fault("Missing links"))
+    } else {
+        assert s.q.jobs.len() == 4 && s.q.jobs[0].phase == .Waiting && s.q.prefs.mega_after > 0
+        s.q.prefs.parallel = 4
+        s.q.prefs.per_host = 4
+    }
+    let start = std.sys.Clock.now()
+    loop {
+        if std.sys.Clock.now() - start > 12000000000 { fail fault("Quota retry stalled") }
+        s.tick(bus, db, mut vault)?
+        if s.result is .Some(batch) {
+            assert batch.errors.is_empty() && s.q.add(db, mut vault, batch.items)? == 4
+            s.schedule = true
+            s.result = .None
+        }
+        let completed: u64 = 0
+        for j in s.q.jobs {
+            if j.phase == .Failed { fail fault(j.issue) }
+            if j.phase == .Done { completed += 1 }
+        }
+        if first && completed > 0 {
+            assert s.q.jobs[3].phase == .Done && s.q.jobs[0].phase == .Waiting
+            assert completed == 1 && s.q.jobs[0].failures == 0
+            return
+        }
+        if completed == 4 { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    if mode == "quota-session" { exercise_quota(mut s, bus, db, mut vault)?; return }
     if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"

@@ -145,7 +145,6 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
     let fill: u64 = if existing <= size { (existing - pos) / 16 * 16 } else { 0 }
     let start = pos + fill
     if existing != start { io(try std.sys.Fs.truncate(fd, start))? }
-    progress(start, size)
     if pos < size {
         part.clear()
         if fill > 0 && (io(try std.sys.Fs.read_at(fd, pos, fill, mut part))? != fill || part.len() != fill) {
@@ -158,6 +157,9 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
         let n = w.read(mut buf, stopped)?
         let status = w.status()
         if status != 200 && status != 206 { fail mega_error(w, status) }
+        if n == 0 { fail temporary() }
+        // The first progress event also confirms storage has accepted this transfer.
+        progress(start, size)
         part.resize(CHUNK, 0)
         while n > 0 {
             if n > size - pos - fill { fail invalid_reply() }
