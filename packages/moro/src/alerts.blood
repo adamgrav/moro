@@ -31,6 +31,18 @@ pub fn Alerts.add(mut a: Alerts, result: Outcome, now: u64) {
     a.due = std.num.min(now + 2000000000, a.limit)
 }
 
+// Combine unsent count summaries without retaining message strings.
+// The earliest deadline still wins if the merged alert is scheduled.
+pub fn Alerts.merge(mut a: Alerts, more: Alerts) {
+    if more.due == 0 { return }
+    a.password = a.password || more.password
+    a.saved += more.saved
+    a.extracted += more.extracted
+    a.failed += more.failed
+    if a.due == 0 || a.due > more.due { a.due = more.due }
+    if a.limit == 0 || a.limit > more.limit { a.limit = more.limit }
+}
+
 // Quiet successes wait for the queue to settle. Report actionable issues
 // even while other files run. A burst of changes emits one summary.
 pub fn Alerts.take(mut a: Alerts, now: u64, busy: bool) -> Option<Notice> {

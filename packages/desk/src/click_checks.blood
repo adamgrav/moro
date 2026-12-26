@@ -64,14 +64,20 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert s.next_notice(60000000000, false).is_none() && s.alerts.due > 0
     pump.environment(mut s, bus, db, 64)?
     let .Some(first) = s.next_notice(60000000000, false) else { fail fault("Missing first summary") }
-    assert first.body == "1 file saved" && s.posting == first.body
+    assert first.body == "1 file saved" && s.posting.due != 0
     s.alerts.add(.Extracted, 1)
     assert s.next_notice(60000000001, false).is_none()
     pump.environment(mut s, bus, db, 256)?
-    assert s.posting.is_empty() && s.alert_hint.is_empty()
+    assert s.posting.due == 0 && s.alert_hint.is_empty()
     assert s.next_notice(60000000002, false).is_some()
     pump.environment(mut s, bus, db, 512)?
-    assert s.alert_hint.contains("1 archive extracted") && s.posting.is_empty() && s.q.prefs.notifications
+    assert s.alert_hint.contains("1 archive extracted") && s.posting.due == 0 && s.q.prefs.notifications
+    for _ in 0..2 {
+        s.alerts.add(.Failed, 1)
+        assert s.next_notice(60000000002, true).is_some()
+        pump.environment(mut s, bus, db, 512)?
+    }
+    assert s.alert_hint == "Couldn’t send notification · 2 items failed · 1 archive extracted"
     ui.show(mut s)
     ui.click(mut s, bus, db, mut vault, HIDE_BANNER)?
     assert s.alert_hint.is_empty()
@@ -81,7 +87,7 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     s.alerts.add(.Failed, 1)
     pump.environment(mut s, bus, db, 32)?
     assert s.alert_hint.contains("1 file saved") && s.alert_hint.contains("1 item failed")
-    assert s.posting.is_empty() && !db.load("")?.prefs.notifications && s.notice.is_empty()
+    assert s.posting.due == 0 && !db.load("")?.prefs.notifications && s.notice.is_empty()
     s.q.prefs.notifications = true
     db.settings(s.q.prefs)?
     s.request_alerts = true
@@ -90,7 +96,7 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     pump.environment(mut s, bus, db, 32)?
     assert !s.awaiting_alerts && s.alerts.due == 0 && s.next_notice(60000000000, false).is_none()
     assert s.alert_hint.contains("Notifications off") && !db.load("")?.prefs.notifications
-    s.alert_hint = ""
+    s.clear_hint()
     s.request_alerts = false
     s.freeze(bus, Fault { journal: true, reason: .Storage, message: "Disk full. Couldn't save the queue." })
     ui.show(mut s)
@@ -349,13 +355,13 @@ pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env,
     } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
 }
 
-fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, length: u64) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
     let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
     set(ui.id, c"orderFront:", 0)
     let start = std.sys.Clock.now()
-    while std.sys.Clock.now() - start < 36000000000 {
+    while std.sys.Clock.now() - start < length {
         if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
     }
 }
@@ -364,7 +370,9 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
-        if mode == "idle" { try idle_check(mut ui, mut s, bus, db, mut vault) }
+        if mode == "idle" || mode == "idle-long" {
+            try idle_check(mut ui, mut s, bus, db, mut vault, if mode == "idle" { 36000000000 } else { 190000000000 })
+        }
         else if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }
         else if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }
         else { try workflow(mut ui, mut s, db, mut vault, bus, mode) }

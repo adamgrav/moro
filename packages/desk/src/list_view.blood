@@ -462,12 +462,11 @@ fn row_button(j: Job, extracting: bool) -> (str, str) {
     if extracting { return ("stop.fill", "Stop extraction") }
     if j.archive_wait() { return ("arrow.clockwise", "Check Again") }
     if j.damaged() { return ("arrow.clockwise", "Retry or Start Over…") }
-    match j.phase {
-        .Done => if !j.issue.is_empty() { ("shippingbox", "Extract archive") }
-            else if !j.extracted.is_empty() { ("folder", "Reveal Extracted Folder") }
-            else { ("folder", "Reveal in Finder") }
-        .Busy | .Publishing | .Queued => ("pause.fill", "Pause")
-        .Paused => ("play.fill", "Resume")
-        .Waiting | .Failed => ("arrow.clockwise", "Retry")
+    if j.phase == .Done {
+        if !j.issue.is_empty() { return ("shippingbox", "Extract archive") }
+        if !j.extracted.is_empty() { return ("folder", "Reveal Extracted Folder") }
+        return ("folder", "Reveal in Finder")
     }
+    if j.primary_control() == .Pause { return ("pause.fill", "Pause") }
+    if j.phase == .Paused { ("play.fill", "Resume") } else { ("arrow.clockwise", "Retry") }
 }

@@ -16,22 +16,41 @@ fn Session.prevent_sleep(s: Session, active: u64) -> bool {
     s.q.prefs.stay_awake && !s.blocked() && !s.sleeping && (s.unpacking != 0 || (active > 0 && !s.disconnected))
 }
 
+fn Session.clear_hint(mut s: Session) {
+    s.missed = moro.Alerts {}
+    s.alert_hint = ""
+}
+
+fn Session.undelivered(mut s: Session, denied: bool) {
+    s.missed.merge(s.posting)
+    if denied {
+        s.missed.merge(s.alerts)
+        s.alerts = moro.Alerts {}
+    }
+    let counts = s.missed
+    if counts.take(std.u64.MAX, false) is .Some(summary) {
+        let prefix = if denied { "Notifications off" } else { "Couldn’t send notification" }
+        s.alert_hint = "$prefix · ${summary.body}"
+    } else if denied { s.alert_hint = "Notifications off · Allow Moro in System Settings" }
+}
+
 // Keep the first summary until the asynchronous permission sheet resolves.
 fn Session.begin_alerts(mut s: Session) -> bool {
     if !s.request_alerts { return false }
     s.request_alerts = false
     if !s.q.prefs.notifications || s.awaiting_alerts { return false }
     s.awaiting_alerts = true
-    s.alert_hint = ""
+    s.clear_hint()
     true
 }
 
 fn Session.next_notice(mut s: Session, now: u64, busy: bool) -> Option<moro.Notice> {
-    if s.awaiting_alerts || !s.q.prefs.notifications || !s.posting.is_empty() { return .None }
+    if s.awaiting_alerts || !s.q.prefs.notifications || s.posting.due != 0 { return .None }
+    let counts = s.alerts
     let .Some(summary) = s.alerts.take(now, busy) else { return .None }
     // Only one callback is outstanding. Keep its non-sensitive summary
     // in case the notification center declines to enqueue it.
-    s.posting = summary.body.clone()
+    s.posting = counts
     .Some(move summary)
 }
 
@@ -57,22 +76,13 @@ fn EventPump.environment(mut pump: EventPump, mut s: Session, bus: Bus, db: Stor
     s.network(bus, Connection { disconnected: down, sleeping: asleep, changed_route: bits & 4 != 0 })
     if bits & 8 != 0 { s.volumes_changed = true }
     if bits & 96 != 0 { s.awaiting_alerts = false }
-    if bits & 512 != 0 && !s.posting.is_empty() && s.q.prefs.notifications {
-        s.alert_hint = "Couldn’t send notification · ${s.posting}"
-    }
+    if bits & (32 + 512) != 0 && s.q.prefs.notifications { s.undelivered(bits & 32 != 0) }
+    if bits & (32 + 256 + 512) != 0 { s.posting = moro.Alerts {} }
     if bits & 32 != 0 && s.q.prefs.notifications {
-        let summary = std.mem.replace(mut s.posting, "")
-        if s.alerts.take(std.u64.MAX, false) is .Some(more) {
-            if !summary.is_empty() { summary.push(" · ") }
-            summary.push(more.body)
-        }
-        s.alert_hint = if summary.is_empty() { "Notifications off · Allow Moro in System Settings" }
-            else { "Notifications off · $summary" }
         let prefs = s.q.prefs.clone()
         prefs.notifications = false
         db.settings(prefs)?
         s.q.prefs = move prefs
     }
-    if bits & (32 + 256 + 512) != 0 { s.posting = "" }
     if !unknown { pump.initial_until = 0 }
 }

@@ -143,14 +143,13 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
             if answer != 1000 { return }
         }
         match job.phase {
-            .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
                 if job.archive_wait() { s.check_archive(i); return }
                 if !job.issue.is_empty() {
                     if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
                 } else { reveal(job.reveal_path()) }
             }
-            .Failed | .Paused | .Waiting => s.control(bus, db, [i], .Resume)?
+            _ => s.control(bus, db, [i], job.primary_control())?
         }
     } else if action == PRIORITY {
         s.control(bus, db, [i], .Promote)?
@@ -203,7 +202,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == HIDE_TOAST {
         s.toast = ImportToast {}
     } else if action == HIDE_BANNER {
-        if s.banner.is_empty() { s.alert_hint = "" }
+        if s.banner.is_empty() { s.clear_hint() }
         s.banner = ""
     } else if action == UNDO_DROP {
         s.restore(db)?

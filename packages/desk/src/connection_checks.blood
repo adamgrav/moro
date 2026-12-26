@@ -62,7 +62,17 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.q.failed(db, 4, Fault { message: "Too many requests", retry: true, wait: 1800 })?
     let deadline = s.q.jobs[4].after
     assert deadline > seconds() && s.q.jobs[3].failures == 1
-    s.control(bus, db, [4], .Pause)?
+    let (_, retry) = row_button(s.q.jobs[3], false)
+    let (_, pause) = row_button(s.q.jobs[4], false)
+    assert retry == "Retry" && pause == "Pause"
+    let action = s.q.jobs[4].primary_control()
+    s.control(bus, db, [4], action)?
+    assert s.q.jobs[4].phase == .Paused && s.q.jobs[4].after == deadline
+    let (_, resume) = row_button(s.q.jobs[4], false)
+    assert resume == "Resume"
+    let restart = s.q.jobs[4].primary_control()
+    s.control(bus, db, [4], restart)?
+    assert s.q.jobs[4].phase == .Waiting && s.q.jobs[4].after == deadline
     s.control(bus, db, [4], .Promote)?
     s.network(bus, Connection { changed_route: true })
     assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 0

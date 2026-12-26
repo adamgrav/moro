@@ -44,7 +44,8 @@ struct Session {
     interrupted: Set<u64> = Set.new()
     request_alerts: bool = false
     awaiting_alerts: bool = false
-    posting: str = ""
+    posting: moro.Alerts = moro.Alerts {}
+    missed: moro.Alerts = moro.Alerts {}
     alert_hint: str = ""
     alerts: moro.Alerts = moro.Alerts {}
     volumes_changed: bool = false
@@ -85,6 +86,13 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.s
 
 @derive(Copy, Eq)
 enum Control { Pause, Resume, Promote, Clear }
+
+// Storage or network retries may be requested immediately. A provider
+// timer must run its course, so offer Pause until admission is allowed.
+fn Job.primary_control(j: Job) -> Control {
+    if j.phase == .Paused || j.phase == .Failed || (j.phase == .Waiting && j.wait_reason != .Provider) { .Resume }
+    else { .Pause }
+}
 
 fn Job.control(mut j: Job, action: Control) -> bool {
     if j.removing || j.phase == .Publishing { return false }

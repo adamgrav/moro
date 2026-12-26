@@ -28,3 +28,17 @@ test "continuous failures cannot starve the first alert" {
     assert a.take(7999999999, true).is_none()
     assert a.take(8000000000, true).is_some()
 }
+
+test "failed deliveries accumulate counts until the summary is dismissed" {
+    let a = moro.Alerts {}
+    a.add(.Saved, 1)
+    let b = moro.Alerts {}
+    b.add(.Failed, 10)
+    b.add(.Password, 11)
+    for _ in 0..100 { a.merge(b) }
+    a.merge(moro.Alerts {})
+    assert a.take(2000000000, true).is_none()
+    let msg = a.take(2000000001, true) ?? moro.Notice { title: "", body: "" }
+    assert msg.body == "Archive password needed · 100 items failed · 1 file saved"
+    assert a.due == 0
+}
