@@ -184,6 +184,22 @@ fn Queue.failed(mut q: Queue, db: Store, index: u64, problem: Fault) needs { SQL
     db.save(q.jobs[index])?
 }
 
+// Count only jobs that can share this admission wave. Manual pauses and
+// future retry deadlines should not slow down a single large file.
+fn Queue.sharing(q: Queue, now: u64) -> u64 {
+    let limit = std.num.min(q.prefs.parallel, q.prefs.per_host)
+    if limit <= 1 { return 1 }
+    let count: u64 = 0
+    for j in q.jobs {
+        if j.host != "mega.nz" { continue }
+        if j.phase == .Busy || ((j.phase == .Queued || j.phase == .Waiting) && j.after <= now) {
+            count += 1
+            if count == limit { break }
+        }
+    }
+    count
+}
+
 fn Queue.choose(q: Queue, now: u64) -> Option<u64> {
     let ready: Vec<moro.Candidate> = Vec.new()
     let map: Vec<u64> = Vec.new()

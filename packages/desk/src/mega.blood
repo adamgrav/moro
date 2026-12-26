@@ -117,6 +117,10 @@ fn read_ticket(obj: std.json.Cursor, key: FileKey) -> Ticket needs { Crypto } fa
 }
 
 fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+    transfer_mega(api, source, stage, RangePlan {}, stopped, progress)?
+}
+
+fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let raw = unpack(source.key)?
     let key = FileKey.open(raw.view_of())?
     let w = Wire.open()?
@@ -158,13 +162,15 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
         }
         let stream = key.stream(start)?
         defer { let _ = Crypto.release(stream) }
-        let split = size - start >= RANGE_COUNT * RANGE_BYTES
+        let ranges = plan.fixed ?? moro.storage_ranges(size - start, plan.files)
+        let split = ranges.count > 1 && size - start >= ranges.count * ranges.bytes
+        let capacity = if plan.capacity == 0 { ranges.bytes } else { plan.capacity }
         let streams = Vec.new_linear<Wire>()
         defer close_streams(move streams)
-        for _ in 0..(if split { RANGE_COUNT } else { 1 }) {
-            streams.push_linear(w.peer(if split { RANGE_BYTES } else { WINDOW })?)
+        for _ in 0..(if split { ranges.count } else { 1 }) {
+            streams.push_linear(w.peer(if split { capacity } else { WINDOW })?)
         }
-        let storage = Storage.open(streams.view_of(), info, start)?
+        let storage = Storage.open(streams.view_of(), info, start, ranges.bytes)?
         let buf = std.bytes.Bytes.zeroed(WINDOW)
         let n = storage.read(streams.view_of(), mut buf, stopped)?
         if n == 0 { fail temporary() }

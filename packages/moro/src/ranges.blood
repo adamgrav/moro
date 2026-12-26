@@ -1,0 +1,17 @@
+namespace moro
+
+@derive(Copy)
+pub struct Ranges {
+    pub count: u64
+    pub bytes: u64
+}
+
+// Pick a window at admission, then keep it stable for the transfer. Give
+// a solo file more sockets without growing the 16 MiB prefetch budget.
+// With multiple files in flight, share the parallelism across the batch.
+pub fn storage_ranges(remaining: u64, files: u64) -> Ranges {
+    let mib: u64 = 1048576
+    if remaining < 16 * mib { return Ranges { count: 1, bytes: remaining } }
+    if files <= 1 && remaining >= 64 * mib { return Ranges { count: 8, bytes: 2 * mib } }
+    Ranges { count: if files > 2 { 2 } else { 4 }, bytes: 4 * mib }
+}

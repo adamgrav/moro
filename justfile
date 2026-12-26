@@ -35,6 +35,19 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Repeatable controlled runs with independent and shared rate limits.
+bench-ranges: native
+    mkdir -p .work
+    blood build desk.sample.main --release -o .work/sample
+    python3 -Bu tests/range_matrix.py .work/sample --plans 1x4 2x4 4x4 8x2 8x4 --profiles lanes shared wan skew --rounds 3
+
+# A private, hidden AppKit window and process-only idle statistics.
+bench-idle: native
+    mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
+    blood build desk.smoke.main --release -o .work/idle
+    python3 -B tests/idle.py .work/idle .work/usage
+
 # Local-only performance samples. No personal queues or Keychain entries.
 bench: native
     mkdir -p .work

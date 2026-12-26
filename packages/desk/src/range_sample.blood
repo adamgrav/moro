@@ -1,0 +1,53 @@
+namespace desk
+
+// Compiled separately from the app. Receive the link on standard input,
+// save only to a disposable directory and report no identifiers or URLs.
+pub fn range_sample() -> u8 needs { Transfer, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    if Curl.init() != 0 { return 1 }
+    defer Curl.exit()
+    try {
+        let args = std.os.args()
+        if args.len() != 6 { return 2 }
+        let api = args[0].clone()
+        let live = api == "live"
+        if live { api = MEGA_API } else if !api.starts_with("http://127.0.0.1:") { return 2 }
+        let count = std.num.parse_u64(args[2]) ?? return 2
+        let width = std.num.parse_u64(args[3]) ?? return 2
+        let buffer = std.num.parse_u64(args[4]) ?? return 2
+        let target = std.num.parse_u64(args[5]) ?? return 2
+        if count > 8 || width == 0 || width > 16 || buffer < 64 || buffer > 8192 { return 2 }
+        let plan = RangePlan { fixed: .Some(moro.Ranges { count, bytes: width * 1048576 }), capacity: buffer * 1024 }
+        let data = io(try std.sys.Stdio.read_all_bytes(8192))?
+        let link = data.to_str() ?? fail bad_key()
+        let .Some(addr) = moro.address(link.trim()) else { fail bad_key() }
+        if addr.provider != .Mega { fail bad_key() }
+        let .Some(share) = moro.share(addr.path) else { fail bad_key() }
+        let source = Source { id: share.handle.clone(), key: share.key.clone() }
+        if share.folder || live {
+            let listing = list_mega(api, share, { => false })?
+            if count == 0 {
+                for file in listing { io(try std.sys.Stdio.write_out("size ${file.size}\n"))? }
+                return 0
+            }
+            if target == 0 { return 2 }
+            let matches: u64 = 0
+            for file in listing {
+                if file.size == target { source = file.source.clone(); matches += 1 }
+            }
+            if matches != 1 { fail fault("Select a unique sample size") }
+        }
+        if count == 0 { return 2 }
+        let dir = io(try std.sys.Fs.resolve(args[1]))?
+        let stage = Stage.make(dir)?
+        defer stage.discard()
+        let start = std.sys.Clock.now()
+        let receipt = transfer_mega(api, source, stage, plan, { => false }, { bytes, _ =>
+            std.sys.Stdio.eprintln("read $bytes ${std.sys.Clock.now() - start}")
+        })?
+        let verified = std.sys.Clock.now() - start
+        if !stage.publish("$dir/sample.bin", receipt.size)? { return 3 }
+        let total = std.sys.Clock.now() - start
+        io(try std.sys.Stdio.write_out("done ${receipt.size} $verified $total\n"))?
+        0
+    } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
+}

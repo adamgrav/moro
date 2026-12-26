@@ -70,6 +70,10 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
     offsets = []
     calls = []
     overlap = threading.Event()
+    streams = threading.Barrier(8, timeout=5)
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 24
 
     class Handler(_Handler):
         def handle(self):
@@ -127,6 +131,14 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
                 return self._send(509, {"X-MEGA-Time-Left": "56"})
             data = memoryview(file.content)[start:end + 1]
             size = len(data)
+            if mode == "solo" and start < 16 * 1024**2:
+                # The first response authorizes the other seven. Hold all
+                # eight open to distinguish actual overlap from split GETs.
+                assert size == 2 * 1024**2
+                self._send(200, {}, data[:16384], length=size)
+                streams.wait()
+                self.wfile.write(data[16384:])
+                return
             if bytes_per_sec:
                 # A per-connection bottleneck with a separate clock per
                 # request. Pace against absolute deadlines to avoid drift.
@@ -168,7 +180,7 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
                 data = bytes(data[:-1]) + bytes([data[-1] ^ 1])
             self._send(200, {}, data, length=size)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with Server(("127.0.0.1", 0), Handler) as server:
         base = "http://127.0.0.1:%s" % server.server_port
         worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
         worker.start()
@@ -226,6 +238,13 @@ def parallel(binary):
     check(binary, file, "corrupt", b"integrity")
     check(binary, file, "cut")
     check(binary, file, "late-cut")
+    large = File(64 * 1024**2 + 19)
+    spans = check(binary, large, "solo")
+    assert len(spans) == 1 and len(spans[1]) == 33
+    assert_coverage(spans[1], 0, len(large.data))
+    assert check(binary, large, "time", b"Quota 56") == {1: [(0, 2 * 1024**2 - 1)]}
+    check(binary, large, "stalled-quota", b"Quota 56")
+    check(binary, large, "late-cut")
     print("MEGA concurrent ranges, resume, integrity and storage quota checks passed")
 
 

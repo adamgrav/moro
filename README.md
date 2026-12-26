@@ -9,7 +9,7 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.3 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
+Moro 0.4 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
 
 ### Save now or review immediately
 
@@ -48,7 +48,7 @@ Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-seco
 - **Snahp** links on `lnk.snahp.eu` and `links.snahp.it`. The user answers each challenge. The parser can read links in text, common forum markup and base64 blocks. A page requiring browser JavaScript may need manual handling.
 - **HTTP and HTTPS** downloads. Safe resumption requires a matching strong ETag, final address and valid range. Otherwise a retry can restart at byte zero. Direct links are shown without a preliminary request, so a server can supply a different filename or size at download time.
 - **RAR, ZIP and 7z** extraction, including `.part01.rar`, `.rar` with `.r00`, and numbered `.7z.001` or `.zip.001` sets. Existing names get a suffix. Original volumes are kept. Send independent direct-link parts together. Parts from a shared MEGA folder can arrive in separate imports into the same destination.
-- Up to four simultaneous file transfers, with a separate per-host file limit. MEGA downloads with at least 16 MiB remaining can use four connections per file. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
+- Up to four simultaneous file transfers, with a separate per-host file limit. Moro adapts MEGA range requests to the remaining bytes and the number of eligible files. A large file downloading alone can use up to eight connections. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
 
 There is no browser extension, clipboard watcher, debrid service or background daemon. There is no migration from another download manager.
 
@@ -93,6 +93,9 @@ open target/Moro.app
 | `just test-rar` | Fetch pinned public test archives and exercise encrypted multipart RAR |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
+| `just bench-ranges` | Compare MEGA stream counts, latency and independent or shared rate limits on loopback |
+| `just bench-idle` | Sample macOS counters with an empty private queue and invisible window |
+| `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
 
 ## Under the hood

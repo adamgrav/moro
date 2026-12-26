@@ -56,7 +56,7 @@ void moro_net_free(Stream *s) {
 }
 
 static Stream *make_stream(Pool *pool, size_t capacity) {
-    if (capacity < CURL_MAX_WRITE_SIZE || capacity > 4 * 1024 * 1024) return NULL;
+    if (capacity < CURL_MAX_WRITE_SIZE || capacity > 8 * 1024 * 1024) return NULL;
     Stream *s = calloc(1, sizeof(*s) + capacity);
     if (!s) return NULL;
     s->capacity = capacity;
@@ -100,7 +100,7 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     SET(DISALLOW_USERNAME_IN_URL, 1L);
     SET(FOLLOWLOCATION, follow ? 1L : 0L);
     SET(MAXREDIRS, 8L);
-    SET(USERAGENT, "Moro/0.3 (macOS)");
+    SET(USERAGENT, "Moro/0.4 (macOS)");
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 15L);
     SET(LOW_SPEED_LIMIT, 1L);

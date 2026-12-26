@@ -1,0 +1,217 @@
+"""Benchmark the release range reader, never the application or its database.
+
+By default every byte stays on loopback. Live mode requires --live-size and
+a single authorized link on stdin. Each configuration performs a complete
+transfer and uses provider quota. Stop on the first failure or quota reply.
+"""
+import argparse
+import collections
+import contextlib
+import hashlib
+import json
+from pathlib import Path
+import random
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+from mega import File, assert_coverage
+from origin import _Handler, ThreadingHTTPServer
+
+MIB = 1024 ** 2
+BLOCK = 65536
+# MiB/s on each socket, shared MiB/s, ms time to responding, slow first response
+PROFILES = {
+    "local": (0, 0, 0, False),
+    "lanes": (18, 0, 35, False),
+    "shared": (0, 60, 35, False),
+    "skew": (24, 0, 35, True),
+    "wan": (16, 75, 65, False),
+}
+
+
+class Origin:
+    def __init__(self, file, profile):
+        self.file = file
+        self.lane, self.shared, self.latency, self.slow = PROFILES[profile]
+        self.lock = threading.Lock()
+        self.target = 0
+        self.requests = []
+        self.tickets = 0
+
+    def pace(self, due, count):
+        # Account for the next block on both bottlenecks before sending it.
+        if self.shared:
+            with self.lock:
+                self.target = max(time.monotonic(), self.target) + count/(self.shared*MIB)
+                due = max(due, self.target)
+        if due > 0:
+            left = due - time.monotonic()
+            if left > 0:
+                time.sleep(left)
+
+    def verify(self):
+        requests = self.requests
+        assert self.tickets == 1
+        assert requests[0][0] == 0
+        assert_coverage([r[:2] for r in requests], 0, len(self.file.data))
+        elapsed = max(r[4] for r in requests) - min(r[3] for r in requests)
+        if self.shared:
+            assert elapsed >= len(self.file.data) / (self.shared*MIB) - .01
+        sockets = collections.defaultdict(list)
+        for start, end, port, begin, finish in requests:
+            sockets[port].append((begin, finish))
+        gaps = [b[0]-a[1] for spans in sockets.values() for a, b in zip(spans, spans[1:])]
+        return dict(gets=len(requests), sockets=len(sockets),
+                    reuse_gap_ms=round(1000*statistics.mean(gaps), 2) if gaps else None)
+
+
+class RangeServer(ThreadingHTTPServer):
+    request_queue_size = 24
+
+
+@contextlib.contextmanager
+def local_origin(origin):
+    file = origin.file
+
+    class Handler(_Handler):
+        def do_POST(self):
+            assert b'"g":1' in self.rfile.read(int(self.headers["Content-Length"]))
+            origin.tickets += 1
+            reply = {"s": len(file.data), "at": file.attr, "g": base + "/blob"}
+            self._send(200, {}, json.dumps([reply]).encode())
+
+        def do_GET(self):
+            begin = time.monotonic()
+            lo, hi = map(int, self.path.split("/")[-1].split("-"))
+            record = [lo, hi, self.client_address[1], begin, begin]
+            origin.requests.append(record)
+            if origin.latency:
+                time.sleep(origin.latency/1000)
+            self.send_response(200)
+            self.send_header("Content-Length", str(hi-lo+1))
+            self.end_headers()
+            lane = origin.lane
+            if origin.slow and lo == 0:
+                lane /= 4
+            start = time.monotonic()
+            body = memoryview(file.content)
+            for pos in range(lo, hi+1, BLOCK):
+                end = min(hi+1, pos+BLOCK)
+                due = start + (end-lo)/(lane*MIB) if lane else 0
+                origin.pace(due, end-pos)
+                record[4] = time.monotonic()
+                self.wfile.write(body[pos:end])
+
+    with RangeServer(("127.0.0.1", 0), Handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        thread.start()
+        try:
+            yield base
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def digest_file(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(MIB), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def sample(binary, link, api, size, plan, expected=None):
+    count, width, buffer = plan
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = ["/usr/bin/time", "-lp", binary, api, tmp, str(count), str(width), str(buffer), str(size)]
+        result = subprocess.run(cmd, input=link, capture_output=True, timeout=300)
+        stats = result.stderr.decode(errors="replace")
+        if result.returncode:
+            if "quota" in stats.lower():
+                raise SystemExit("Provider quota reached. Stopping.")
+            raise SystemExit(f"Benchmark worker exited {result.returncode}. No further requests will be made.")
+        status, length, verified, finished = result.stdout.split()
+        assert status == b"done" and int(length) == size
+        seconds = int(finished) / 1e9
+        digest = digest_file(Path(tmp) / "sample.bin")
+        if expected is not None:
+            assert digest == expected, "different output bytes"
+        assert not list(Path(tmp).glob(".moro-*"))
+        events = [(int(n), int(t)/1e9) for n, t in re.findall(r"^read (\d+) (\d+)$", stats, re.M)]
+        assert events and events[0][0] == 0
+        # The worker emits contiguous committed progress, at most eight samples per second.
+        steady = [(n,t) for n,t in events if .1*size <= n <= .9*size]
+        sustained = None
+        if len(steady) >= 3 and steady[-1][1]-steady[0][1] >= .5:
+            sustained = round((steady[-1][0]-steady[0][0])/MIB/(steady[-1][1]-steady[0][1]), 2)
+        cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
+        peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
+        return digest, dict(plan=f"{count}x{width}/{buffer}", size=size, seconds=round(seconds, 4),
+                            mib_s=round(size/MIB/seconds, 2), steady_mib_s=sustained,
+                            first_ms=round(events[0][1]*1000, 1),
+                            publish_ms=round((int(finished)-int(verified))/1e6, 2),
+                            rss_mib=round(peak/MIB, 1), cpu_s=round(cpu, 3))
+
+
+def config(text):
+    # count x range in MiB / receive capacity in KiB
+    m = re.fullmatch(r"([1248])x(1|2|4|8|16)(?:/(\d+))?", text)
+    if not m:
+        raise argparse.ArgumentTypeError(text)
+    count, width = int(m[1]), int(m[2])
+    capacity = int(m[3] or min(width*1024, 8192))
+    if not 64 <= capacity <= 8192:
+        raise argparse.ArgumentTypeError("64–8192 KiB buffer")
+    return count, width, capacity
+
+
+def run(args):
+    plans = args.plans or [config(f"{n}x4") for n in (1, 2, 4, 8)]
+    if args.rounds < 1:
+        raise SystemExit("Use at least one round.")
+    size = args.live_size or args.mib*MIB
+    if not 1 <= size <= 2**31 or any(c > 1 and c*w*MIB > size for c,w,b in plans):
+        raise SystemExit("The file must have at least one range per connection and be at most 2 GiB.")
+    live = bool(args.live_size)
+    if live:
+        print(f"Live test will download {size*len(plans)*args.rounds:,} bytes.", file=sys.stderr)
+        link = sys.stdin.buffer.read(8193).strip()
+        if not link or len(link) > 8192:
+            raise SystemExit("Expected a single share link on stdin.")
+        expected = None
+    else:
+        file = File(size)
+        expected = hashlib.sha256(file.data).digest()
+        link = ("https://mega.nz/file/xxxxxxxx#" + file.key).encode()
+    rng = random.Random(45)
+    for profile in (["live"] if live else args.profiles):
+        for i in range(args.rounds):
+            order = list(plans)
+            if args.rounds > 1:
+                rng.shuffle(order)
+            for plan in order:
+                if live:
+                    expected, row = sample(args.binary, link, "live", size, plan, expected)
+                else:
+                    origin = Origin(file, profile)
+                    with local_origin(origin) as base:
+                        _, row = sample(args.binary, link, base, size, plan, expected)
+                    row.update(origin.verify())
+                print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("--mib", type=int, default=64)
+    parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["lanes", "shared"])
+    parser.add_argument("--plans", nargs="+", type=config, help="streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512")
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--live-size", type=int, default=0, help="opt into a live file with this exact byte count")
+    run(parser.parse_args())

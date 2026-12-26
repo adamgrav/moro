@@ -292,18 +292,28 @@ pub fn smoke_test() -> u8 needs { Work, Interface, std.tasks.Tasks, std.sys.Env,
     menus()
     act(app, c"finishLaunching")
     try {
-        let decoder = if args.len() > 2 { test_decoder(args[2])? } else { Decoder { bin: "", profile: "" } }
+        let decoder = if args.len() > 2 && !args[2].is_empty() { test_decoder(args[2])? } else { Decoder { bin: "", profile: "" } }
         check_window(io(try std.sys.Fs.resolve(args[0]))?, args[1], move decoder,
             if args.len() > 3 { args[3].clone() } else { "" })?
         0
     } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
 }
 
+fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    let pump = EventPump {}
+    set(ui.id, c"orderFront:", 0)
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < 36000000000 {
+        if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
+    }
+}
+
 fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone() }, jobs, tools, updates, answers, cancel) {
-        if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }
+        if mode == "idle" { try idle_check(mut ui, mut s, bus, db, mut vault) }
+        else if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }
         else if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }
         else { try workflow(mut ui, mut s, db, mut vault, bus, mode) }
     }?

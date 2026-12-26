@@ -39,6 +39,34 @@ RAR test inputs are from [rarfile v4.2](https://github.com/markokr/rarfile/tree/
 
 A separate local run started the [MEGA restart and quota cases](../tests/mega.py) with the 0.1 test executable built from `8d4ad14`. The 0.2 executable built from `8bfb312` reopened those disposable databases. It resumed the interrupted transfer at the expected offset, verified the output bytes and honored the saved provider delay. The [archive checkpoints](../tests/archive_restart.py) also passed across the two builds before and after the output move and after a folder replacement. This exercise used temporary keys. It does not check the macOS prompt for an existing Keychain item after a signature change.
 
+## 0.4 performance
+
+Run `just bench-ranges` for JSON lines from the [release worker](../packages/desk/src/range_sample.blood). The [loopback origin](../tests/range_matrix.py) measures TCP reuse, simulates latency and independent or shared bottlenecks, checks that each byte is requested exactly once and compares the SHA-256 digest of the published file with independently generated plaintext. Elapsed time includes the ticket, first byte, ordered decryption and verification, file sync, quarantine and publication. Input generation, process startup, metadata discovery, and the final independent hash check fall outside the transfer timer. CPU and resident memory cover the worker process. These figures exclude the fixture and the desktop.
+
+A 64 MiB sweep used 135 transfers across nine configurations and five network models. The follow-up below used the same 160 MiB encrypted input, randomized configuration order and three runs per cell. Values are median MiB/s. The request delay is added to each GET.
+
+| Conditions | 4 × 4 MiB | 8 × 2 MiB | 8 × 4 MiB¹ | 8 × 8 MiB¹ |
+| --- | ---: | ---: | ---: | ---: |
+| 18 MiB/s per request, 35 ms | 59.37 | 100.65 | 110.89 | 104.44 |
+| Shared 60 MiB/s cap, 35 ms | 56.51 | 57.87 | 58.14 | 56.62 |
+| 24 MiB/s except first request at 6, 35 ms | 60.70 | 103.20 | 96.42 | 72.58 |
+| 16 MiB/s per request, 75 MiB/s shared cap, 65 ms | 48.33 | 58.38 | 66.00 | 65.02 |
+
+¹ These two experiments limited the adapter buffer to 2 MiB per stream. Backpressure and other allocations still matter. In the 65 ms case the median peak resident sizes were 22.6, 26.1, 41.7 and 60.2 MiB respectively. Eight 2 MiB requests keep the aggregate adapter capacity at 16 MiB while limiting the cost of a single slow response. [Policy tests](../packages/moro/src/ranges_tests.blood) cover the cutoffs. The [integration test](../tests/mega.py) holds all eight sockets open, exercises a resumed transfer that changes window size and checks a quota response behind a stalled head.
+
+```sh
+nix develop
+just native
+mkdir -p .work
+blood build desk.sample.main --release -o .work/sample
+python3 -Bu tests/range_matrix.py .work/sample --mib 160 --profiles wan lanes shared skew \
+  --rounds 3 --plans 4x4 8x2 8x4/2048 8x8/2048
+```
+
+The optional live path accepts one authorized share on standard input and requires the exact byte count of a unique file within it. Each plan spends that many provider bytes, including a single-stream plan. A failed transfer stops the run. Never put a share in arguments or shell history. Keep links, source metadata, private captures and individual sample outputs out of the repository.
+
+On 26 December 2026 a single live pass with a 128,448,094-byte public SDK fixture produced 26.30, 47.26, 54.51 and 7.60 MiB/s in order for 4 × 4 MiB, one GET, 8 × 2 MiB and 2 × 4 MiB. All four outputs matched. The first-byte times ranged from 195 to 796 ms. Changing server, connection conditions or test order may dominate an individual run. The first attempt to compare with JDownloader returned a provider quota response before any payload arrived. Neither that wait nor a transfer that never started counts as a speed measurement.
+
 ## 0.3 transfer comparison
 
 Run `python3 -B tests/mega_time.py .work/probe PATH_TO_PREVIOUS_PROBE` after building the release worker. The second binary is optional. This comparison used the 0.2 worker and the 0.3 range implementation. Each row uses the same encrypted fixture for both workers and excludes a warmup. The harness verifies continuous range coverage and the saved file hash.

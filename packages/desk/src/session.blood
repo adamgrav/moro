@@ -202,8 +202,9 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
             s.schedule = true
             continue
         } }
+        let files = if source.id.is_empty() { 1 } else { s.q.sharing(now) }
         let job = s.q.jobs[i]
-        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone() })
+        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files })
     }
     for job in s.q.jobs {
         if job.phase != .Queued && job.phase != .Waiting { continue }

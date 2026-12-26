@@ -78,7 +78,29 @@ fn check_folder_control(path: str) needs { Library } fails { Fault } {
     assert db.load(path)?.jobs.is_empty()
 }
 
+fn sharing_checks(now: u64) {
+    let queue = Queue { prefs: Prefs { destination: "", parallel: 4, per_host: 4 }, jobs: Vec.new() }
+    for i in 1..=5 {
+        let j = Job { id: i, host: if i == 5 { "site" } else { "mega.nz" }, name: "test", fingerprint: "", sealed: "", folder: "" }
+        queue.jobs.push(j.clone())
+    }
+    queue.jobs[0].phase = .Busy
+    queue.jobs[1].phase = .Paused
+    queue.jobs[2].after = now + 3
+    queue.jobs[2].phase = .Waiting
+    queue.jobs[3].phase = .Failed
+    assert queue.sharing(now) == 1
+    assert queue.sharing(now + 3) == 2
+    queue.jobs[1].phase = .Queued
+    assert queue.sharing(now + 3) == 3
+    queue.prefs.per_host = 2
+    assert queue.sharing(now + 3) == 2
+    queue.prefs.parallel = 1
+    assert queue.sharing(now + 3) == 1
+}
+
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    sharing_checks(seconds())
     check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }

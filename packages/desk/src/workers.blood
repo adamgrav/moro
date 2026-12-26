@@ -22,7 +22,7 @@ fn Batch.miss(mut b: Batch, link: str, message: str) {
 // both adapters to a private fixture without changing global URL handling.
 struct Origins { mega: str = MEGA_API, snahp: str = "" }
 
-struct Fetch { id: u64, source: Source, stage: Stage }
+struct Fetch { id: u64, source: Source, stage: Stage, files: u64 }
 
 enum RequestWork {
     Inspect { links: Vec<str> }
@@ -96,7 +96,7 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
             let receipt = if job.source.id.is_empty() {
                 direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
             } else {
-                mega(origins.mega, job.source, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
+                transfer_mega(origins.mega, job.source, job.stage, RangePlan { files: job.files }, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })?
             }
             tell(updates, .Ready { id, receipt })
         } catch { Fault { message, retry, wait, quota, .. } => {

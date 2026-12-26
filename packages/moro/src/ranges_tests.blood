@@ -1,0 +1,23 @@
+namespace moro.tests
+
+test "a small file or short resumed tail needs one request" {
+    for size in [0u64, 1, 16777215] {
+        let r = moro.storage_ranges(size, 1)
+        assert r.count == 1 && r.bytes == size
+    }
+    assert moro.storage_ranges(16777216, 1).count == 4
+    assert moro.storage_ranges(67108863, 1).count == 4
+}
+
+test "large transfers share parallelism and bound prefetch" {
+    for size in [67108864u64, 67108865, 9000000000] {
+        for files in 1..=4 {
+            let r = moro.storage_ranges(size, files)
+            assert r.count * r.bytes <= 16777216
+            assert r.count * files <= 8
+            if files == 1 { assert r.count == 8 && r.bytes == 2097152 }
+            if files == 2 { assert r.count == 4 }
+            if files >= 3 { assert r.count == 2 }
+        }
+    }
+}

@@ -1,7 +1,13 @@
 namespace desk
 
-const RANGE_BYTES: u64 = 4194304
-const RANGE_COUNT: u64 = 4
+// Production selects a policy from the actual remaining bytes. The sample
+// executable can also request an explicit shape for controlled comparisons.
+@derive(Copy)
+struct RangePlan {
+    files: u64 = 1
+    fixed: Option<moro.Ranges> = .None
+    capacity: u64 = 0
+}
 
 // curl advances every attached response on the same worker. Consume them
 // strictly in order so decryption, verification and the on-disk prefix
@@ -12,16 +18,17 @@ struct Storage {
     end: u64
     current: u64 = 0
     received: u64
+    width: u64
     span: u64
     primed: bool = false
 }
 
-fn Storage.open(streams: [Wire], info: Ticket, offset: u64) -> Storage needs { Curl } fails { Fault } {
+fn Storage.open(streams: [Wire], info: Ticket, offset: u64, width: u64) -> Storage needs { Curl } fails { Fault } {
     let remaining = info.size - offset
     let split = streams.len() > 1
-    let span = if split { RANGE_BYTES } else { remaining }
+    let span = if split { width } else { remaining }
     streams[0].range(info.storage, offset, offset + span)?
-    Storage { url: info.storage.clone(), next: offset + span, end: info.size, received: offset, span }
+    Storage { url: info.storage.clone(), next: offset + span, end: info.size, received: offset, span, width }
 }
 
 fn Wire.range(w: Wire, url: str, offset: u64, end: u64) needs { Curl } fails { Fault } {
@@ -30,7 +37,7 @@ fn Wire.range(w: Wire, url: str, offset: u64, end: u64) needs { Curl } fails { F
 
 fn Storage.enqueue(mut r: Storage, streams: [Wire], slot: u64) needs { Curl } fails { Fault } {
     if r.next >= r.end { return }
-    let end = std.num.min(r.next + RANGE_BYTES, r.end)
+    let end = std.num.min(r.next + r.width, r.end)
     streams[slot].range(r.url, r.next, end)?
     r.next = end
 }
@@ -55,7 +62,7 @@ fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopp
             let slot = r.current
             r.enqueue(streams, slot)?
             r.current = (slot + 1) % streams.len()
-            r.span = std.num.min(RANGE_BYTES, r.end - r.received)
+            r.span = std.num.min(r.width, r.end - r.received)
             continue
         }
         // One probe first. Never fan out a denied or empty storage response.
