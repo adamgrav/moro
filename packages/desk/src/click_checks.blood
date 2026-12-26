@@ -38,7 +38,6 @@ priv fn key_with_flags(win: u64, code: u16, flags: u64, repeat: bool) -> u64 nee
 }
 
 fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, origin: str) needs { Interface } fails { Fault } {
-    let begin = std.sys.Clock.now()
     set(ui.search, c"setStringValue:", ns("  "))
     ui.show(mut s)
     assert ui.list.query.is_empty() && locate(ui.empty, ADD) != 0
@@ -123,9 +122,12 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert ui.sheet.mode == .Paste
     let padding = "note ".repeat(30000)
     set(ui.sheet.input, c"setString:", ns("$padding\nHere: $origin/file\n$origin/skip\n$origin/file"))
+    // Start the deadline at the action it bounds. AppKit setup, notification
+    // tests and pasting a large string can take time on a busy machine.
+    let import_start = std.sys.Clock.now()
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
     while s.result.is_none() {
-        if std.sys.Clock.now() - begin > 5000000000 { fail fault("Import timed out") }
+        if std.sys.Clock.now() - import_start > 5000000000 { fail fault("Import timed out") }
         s.tick(bus, db, mut vault)?
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
@@ -145,12 +147,13 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     ui.handle(mut s, bus, db, mut vault, FILTER + 3)?
     ui.show(mut s)
     assert ui.list.indices.len() == 1
+    let transfer_start = std.sys.Clock.now()
     ui.click(mut s, bus, db, mut vault, ROW + 11)?
     assert s.q.jobs[0].phase == .Queued
     let pump = EventPump {}
     set(ui.id, c"orderFront:", 0)
     loop {
-        if std.sys.Clock.now() - begin > 8000000000 { fail fault("UI transfer timed out") }
+        if std.sys.Clock.now() - transfer_start > 5000000000 { fail fault("UI transfer timed out") }
         if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
         if s.q.jobs[0].phase == .Failed { fail fault(s.q.jobs[0].issue) }
         if s.q.jobs[0].phase == .Done { break }
