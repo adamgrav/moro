@@ -177,6 +177,11 @@ fn Session.feedback(mut s: Session, message: str, id: u64, stash: bool) needs { 
     s.changed = true
 }
 
+priv fn checking_toast(repeated: u64, detail: str) -> ImportToast needs { std.sys.Clock } {
+    let count = if repeated == 1 { "1 link" } else { "$repeated links" }
+    ImportToast { title: "Already checking $count", detail: detail.clone(), tone: .Info, until: std.sys.Clock.now() + 4000000000 }
+}
+
 fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64) needs { Library } fails { Fault } {
     if text.len() > 4194304 { fail fault("Paste up to 4 MB of text at once") }
     let encoded = moro.decoded_text(text)
@@ -188,6 +193,8 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     let fresh: Vec<Saved> = Vec.new()
     let pending: Map<str, u64> = Map.new()
     let duplicate: u64 = 0
+    let repeated: u64 = 0
+    let mixed = false
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
         if entry.state == .Checking { pending.insert(entry.fingerprint.clone(), i) }
@@ -198,7 +205,12 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         let link = inspection_url(raw)
         let key = digest(link)
         if !submitted.insert_str_view(key) { continue }
-        if pending.lookup_str(key) is .Some(i) { duplicate = i; continue }
+        if pending.lookup_str(key) is .Some(i) {
+            if repeated > 0 && s.q.stash[duplicate].batch != s.q.stash[i].batch { mixed = true }
+            duplicate = i
+            repeated += 1
+            continue
+        }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
         entry.batch = batch
@@ -206,10 +218,21 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     }
     if fresh.is_empty() {
         let e = s.q.stash[duplicate]
-        if review { let _ = s.reviews.insert(e.batch) }
-        s.paste_batch = e.batch
+        let checking: u64 = 0
+        for other in s.q.stash {
+            if other.state == .Checking && other.batch == e.batch { checking += 1 }
+        }
+        // Only reuse a pending review if the request covers that
+        // entire batch. A subset must not select unrelated files.
+        let exact = !mixed && checking == repeated && replaces == 0
+        if exact && review { let _ = s.reviews.insert(e.batch) }
+        if exact { s.paste_batch = e.batch }
+        let detail = if replaces != 0 { "Original link kept" }
+            else if review && exact { "Review will open when ready" }
+            else { "See the results in Stash" }
         let existing = e.id
-        s.feedback("Already checking these links", existing, true)
+        s.feedback("", existing, true)
+        s.toast = checking_toast(repeated, detail)
         return
     }
     s.q.edit_stash(db, Set.new(), move fresh)?
@@ -217,6 +240,10 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     s.check_pending = true
     if review { let _ = s.reviews.insert(batch) }
     s.feedback("", batch, true)
+    if repeated > 0 {
+        let detail = if review { "Review includes only the new links" } else { "Checking the new links separately" }
+        s.toast = checking_toast(repeated, detail)
+    }
     s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
         s.inspection_blocked = true
         s.notice = message.clone()

@@ -39,6 +39,44 @@ fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
     preview(Origins {}, links, bus.updates, bus.answers, bus.cancel)
 }
 
+fn check_overlapping_pastes(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/overlap.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let one = "https://example.net/one"
+    let two = "https://example.net/two"
+    let three = "https://example.net/three"
+    s.inspect(bus, db, mut vault, "$one\n$two", false, 0)?
+    let first = s.scanning
+    // A subset must never commandeer a larger, unrelated review.
+    s.inspect(bus, db, mut vault, one, true, 0)?
+    assert !s.reviews.contains(first) && s.toast.title.contains("1 link")
+    assert s.q.stash.len() == 2 && bus.tools.len() == 1
+    // An exact repeat can reuse the pending check in either order.
+    s.inspect(bus, db, mut vault, "$two\n$one", true, 0)?
+    assert s.reviews.contains(first) && s.toast.title.contains("2 links")
+    s.inspect(bus, db, mut vault, "$one\n$three", true, 0)?
+    let next = s.paste_batch
+    assert next != first && s.reviews.contains(next) && s.toast.title.contains("1 link")
+    assert s.q.stash.len() == 3 && bus.tools.len() == 1
+    // Cancel only the first check. The new link remains reviewable.
+    let discarded = mock_listing(bus)?
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, move discarded)
+    s.tick(bus, db, mut vault)?
+    assert s.scanning == next && bus.tools.len() == 1
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let .Some(result) = s.result else { fail fault("Missing review") }
+    assert result.items.len() == 1 && result.items[0].source.url == three
+    let fresh = db.load(path)?
+    assert fresh.stash.len() == 3 && fresh.stash[0].state == .Blocked && fresh.stash[1].state == .Blocked
+    assert fresh.stash[2].state == .Ready && bus.tools.len() == 0 && bus.jobs.len() == 0
+}
+
 fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
     check_folder_churn()
     let db = Store.open("$path/inspections.db")?
@@ -201,6 +239,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    check_overlapping_pastes(path)?
     check_inspection_edits(path)?
     check_share_refresh(path)?
     check_import_feedback(path)?
