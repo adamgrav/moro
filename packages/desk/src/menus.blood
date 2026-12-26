@@ -183,8 +183,9 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
 }
 
 fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, std.sys.Clock } {
-    let p = sheet(t, .Details, Point { x: 556.0, y: 406.0 }, "Download Details", j.name, "Done")
-    let saved = if j.target.is_empty() { j.folder.clone() } else { j.target.clone() }
+    let p = sheet(t, .Details, Point { x: 556.0, y: 406.0 }, "Download Details", j.title(), "Done")
+    let folder = if j.group.is_empty() { j.folder.clone() } else { "${j.folder}/${j.group}" }
+    let saved = if j.target.is_empty() { "$folder/${j.name}" } else { j.target.clone() }
     let status = state_text(s, j, seconds())
     let size = if j.size > 0 { moro.size_text(j.size) } else { "Unknown size" }
     let note = if !j.issue.is_empty() { j.issue.clone() } else if !j.extracted.is_empty() { j.extracted.clone() } else { "—" }

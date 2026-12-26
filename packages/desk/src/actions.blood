@@ -31,6 +31,7 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
 }
 
 fn Window.filter(mut ui: Window, page: u64) needs { Mac } {
+    ui.last_click = 0
     ui.list.page = page
     ui.list.selected_folder = ""
     ui.list.search_folded.clear()
@@ -91,9 +92,11 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     } else if mode == .Unlock {
         let answer = label_value(ui.sheet.input)
         if ok && answer.is_empty() { return }
-        if action == DISMISS { bus.interrupt(0) }
-        let _ = bus.answers.send(if ok { .Some(answer) } else { .None })
-        s.prompt = .None
+        if action == DISMISS { s.cancel_batch(bus, db)? }
+        else {
+            let _ = bus.answers.send(if ok { .Some(answer) } else { .None })
+            s.prompt = .None
+        }
     } else if mode == .Password {
         if ok && s.q.find(ui.sheet.retry) is .Some(i) {
             let answer = label_value(ui.sheet.input)
@@ -163,6 +166,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         s.banner = ""
     } else if action == UNDO_DROP {
         s.restore(db)?
+        for id in ui.list.undo_checked.items_view() { let _ = ui.list.checked.insert(id) }
+        ui.list.undo_checked.clear()
     } else if action == PICK_MATCHES && ui.list.stash {
         for i in ui.list.indices {
             if s.q.stash[i].state == .Ready { let _ = ui.list.checked.insert(s.q.stash[i].id) }
@@ -170,7 +175,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == RESET_PICK {
         ui.list.checked.clear()
     } else if action == DROP_SAVED && ui.list.stash {
-        s.unstash(bus, db, ui.list.checked)?
+        let ids = ui.list.checked.clone()
+        ui.remove_saved(mut s, bus, db, ids)?
     } else if action == SAVE_TO {
         if choose_folder(ui.list.destination(s.q)) is .Some(path) {
             ui.list.save_to = io(try std.sys.Fs.resolve(path))?
@@ -211,7 +217,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == ORDER {
         sort_menu(ui)
     } else if action == CANCEL_LOOKUP {
-        bus.interrupt(0)
+        s.cancel_batch(bus, db)?
     } else if action == CLEAR {
         let all: Vec<u64> = Vec.new()
         for i in 0..s.q.jobs.len() { if s.clearable(s.q.jobs[i]) { all.push(i) } }

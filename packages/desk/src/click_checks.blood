@@ -137,6 +137,11 @@ fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault,
                 ui.click(mut s, bus, db, mut vault, ACCEPT)?
                 assert ui.sheet.mode == .Unlock && s.prompt.is_some()
                 ui.click(mut s, bus, db, mut vault, if attempt == 0 { DISMISS } else { SKIP_LINK })?
+                if attempt == 0 {
+                    let persisted = db.load("")?
+                    assert persisted.stash.len() == 2 && s.reviews.is_empty()
+                    for row in persisted.stash { assert row.state == .Blocked }
+                }
                 dismissed = true
             } else if ui.sheet.mode == .Review {
                 let .Some(batch) = s.result else { fail fault("Missing remaining file") }

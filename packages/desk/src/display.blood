@@ -31,6 +31,8 @@ fn size_label(n: u64, unknown: bool) -> str {
 struct Summary {
     live: Vec<u64> = Vec.new()
     selectable: u64 = 0
+    packing: bool = false
+    needs_parts: bool = false
     files: u64 = 0
     size: u64 = 0
     bytes: u64 = 0
@@ -68,7 +70,11 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
                 .Busy | .Publishing => { stat.active += 1 }
                 .Queued | .Waiting => { stat.waiting += 1 }
                 .Paused => { stat.paused += 1 }
-                .Done => { stat.done += 1 }
+                .Done => {
+                    stat.done += 1
+                    if j.expansion.is_some() { stat.packing = true }
+                    if j.issue == WAIT_PARTS { stat.needs_parts = true }
+                }
                 .Failed => ()
             }
             if attention(j) { stat.issues += 1 }
@@ -106,6 +112,8 @@ fn Summary.status(st: Summary, closed: bool) -> str {
     if st.waiting > 0 { return "${st.waiting} waiting" }
     if st.paused > 0 { return "Paused" }
     if st.issues > 0 { return "Needs attention" }
+    if st.packing { return "Extracting…" }
+    if st.needs_parts { return "Waiting for parts" }
     "Completed"
 }
 
@@ -171,7 +179,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, if s.inspection_blocked && s.q.stash[i].state == .Checking { "Retry" } else { s.q.stash[i].action() }) }
         else { align(parent, frame(w - 161.0, 11.0, 95.0, 19.0), amount, 12.0, 0.0, t.dim, 1) }
     } else {
-        let finished = st.done == st.files
+        let finished = st.done == st.files && !st.packing && !st.needs_parts && !s.extracting(s.q.jobs[i])
         let shade = if st.issues > 0 && (!folder || closed || st.active == 0) { t.red } else if finished { t.mint } else { t.dim }
         let mark = if shade == t.red { "exclamationmark.triangle" } else if finished { "checkmark.circle" } else { "" }
         let offset = if mark.is_empty() { 0.0 } else { 21.0 }
@@ -260,7 +268,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             if job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
             else { state_text(s, job, now) }
         }
-        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.issues}/${st.unknown}"
+        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
         list.cells[slot].index = index
         if list.cells[slot].signature == token { continue }
         list.cells[slot].signature = move token

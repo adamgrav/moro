@@ -125,8 +125,8 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
     assert db.load(dir)?.stash.len() == 3
     ui.click(mut s, bus, db, mut vault, UNDO_DROP)?
     assert db.load(dir)?.stash.len() == 4 && ui.list.tree.visible.len() == 3
+    assert ui.list.picked == 1 && ui.list.checked.contains(s.q.stash[0].id)
     ui.click(mut s, bus, db, mut vault, ROW + 3)?
-    ui.click(mut s, bus, db, mut vault, ROW + 14)?
     ui.click(mut s, bus, db, mut vault, START_SAVED)?
     assert s.q.stash.len() == 3 && s.q.jobs.len() == 1 && !ui.list.stash
     assert ui.list.tree.visible.len() == 4 && ui.list.selected == s.q.jobs[0].id

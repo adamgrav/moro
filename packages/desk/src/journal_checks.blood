@@ -46,6 +46,10 @@ fn check_folder_control(path: str) needs { Library } fails { Fault } {
     q.recover(db)?
     assert q.group_pauses.len() == 2 && q.jobs[0].phase == .Paused
     let s = Session.new(move q, decoder)
+    s.group_control(bus, db, [0, 1, 2], "$scope/Images", false)?
+    assert !s.notice.is_empty() && s.q.group_pauses.len() == 2 && s.q.jobs[0].phase == .Paused
+    assert s.q.jobs[1].phase == .Paused && s.q.jobs[2].phase == .Paused
+    s.notice = ""
     s.group_control(bus, db, [0, 1, 2, 3], scope, false)?
     assert s.q.jobs[0].phase == .Paused && s.q.jobs[1].phase == .Queued && s.q.jobs[2].phase == .Queued
     assert db.load(path)?.group_pauses.is_empty()

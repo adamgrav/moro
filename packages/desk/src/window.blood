@@ -168,7 +168,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, std.sys.Clock 
         else if list.counts[2] > 0 { "Waiting to download" }
         else if list.counts[3] > 0 { "Downloads paused" }
         else { "Ready" }
-    let key = "$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[4]}/$undo"
+    let key = "$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[3]}/${list.counts[4]}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)
@@ -189,10 +189,13 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, std.sys.Clock 
         pill(pane, frame(w - 173.0, 10.0, 151.0, 34.0), START_SAVED, "Download ${list.picked}", t, true)
         return
     }
-    let left = if list.stash { 22.0 } else { 146.0 }
+    let show_pause = active || list.counts[3] > 0
+    let left = if list.stash || !show_pause { 22.0 } else { 146.0 }
     if !list.stash {
-        pill(pane, frame(22.0, 11.0, 109.0, 32.0), if active { HOLD_ALL } else { PLAY_ALL },
-            if active { "Ⅱ   Pause All" } else { "▶   Resume All" }, t, false)
+        if show_pause {
+            pill(pane, frame(22.0, 11.0, 109.0, 32.0), if active { HOLD_ALL } else { PLAY_ALL },
+                if active { "Ⅱ   Pause All" } else { "▶   Resume All" }, t, false)
+        }
         if list.counts[4] > 0 { pill(pane, frame(w - 174.0, 11.0, 152.0, 32.0), CLEAR, "Clear Completed", t, false) }
     } else {
         let _ = box(pane, frame(w - 182.0, 10.0, 160.0, 34.0), t.well, 8.0)

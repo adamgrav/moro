@@ -20,6 +20,14 @@ fn Window.page(mut ui: Window, saved: bool) needs { Mac } {
     ui.filter(0)
 }
 
+fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
+    s.unstash(bus, db, ids)?
+    ui.list.undo_checked.clear()
+    for entry in s.undo {
+        if ui.list.checked.contains(entry.id) { let _ = ui.list.undo_checked.insert(entry.id) }
+    }
+}
+
 fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, move chosen: Set<u64>) needs { Interface } fails { Fault } {
     if chosen.is_empty() { return }
     let rest = s.q.extras(chosen)
@@ -57,6 +65,12 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
         // A paused folder may still be waiting for its last writer to
         // acknowledge the stop. Never fall through to a manual sibling.
         for saved in s.q.group_pauses.values_view() { if saved == scope { return } }
+        for i in indices {
+            if s.q.group_pauses.contains(s.q.jobs[i].id) {
+                s.notice = "Another folder paused these transfers. Resume that folder or choose individual files."
+                return
+            }
+        }
         for i in indices {
             if s.q.jobs[i].phase == .Paused && !s.q.jobs[i].removing { chosen.push(i) }
         }
@@ -153,7 +167,8 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     let i = row.index
     if ui.list.stash {
         if action == FORGET {
-            s.unstash(bus, db, bookmark_ids(s.q, row))?
+            let ids = bookmark_ids(s.q, row)
+            ui.remove_saved(mut s, bus, db, ids)?
         } else if action == START_ROW {
             let ids: Set<u64> = Set.new()
             for n in row_indices(row) {

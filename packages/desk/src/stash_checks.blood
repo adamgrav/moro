@@ -39,6 +39,18 @@ fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
     s.scan_done(bus, db, mut vault, move resumed)
     s.tick(bus, db, mut vault)?
     assert s.q.stash.len() == 2 && s.q.stash[0].state == .Blocked && bus.tools.len() == 0
+    // Cancel a proposed replacement while it awaits an answer. Persist
+    // just the original, drain the pending question and ignore the reply.
+    let original = s.q.stash[0].id
+    s.inspect(bus, db, mut vault, "https://example.net/replacement", false, original)?
+    let discarded = mock_listing(bus)?
+    s.prompt = .Some(Challenge { password: true, retry: false })
+    s.cancel_batch(bus, db)?
+    assert s.prompt.is_none() && bus.answers.len() == 1
+    let .Ok(reply) = bus.answers.try_recv() else { fail fault("Missing challenge cancellation") }
+    assert reply.is_none() && db.load(path)?.stash.len() == 2
+    s.scan_done(bus, db, mut vault, move discarded)
+    assert s.q.stash[0].id == original
     // A canceled inspection is just a bookmark. Retry is explicit.
     s.retry_saved(bus, db, mut vault, 0)?
     s.scan_done(bus, db, mut vault, mock_listing(bus)?)

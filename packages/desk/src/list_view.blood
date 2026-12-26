@@ -45,6 +45,7 @@ struct List {
     selected_folder: str = ""
     scroll_row: u64 = 0
     checked: Set<u64> = Set.new()
+    undo_checked: Set<u64> = Set.new()
     picked: u64 = 0
     picked_bytes: u64 = 0
     unknown: bool = false

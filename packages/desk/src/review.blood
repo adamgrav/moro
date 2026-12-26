@@ -31,7 +31,8 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     } else if batch.errors.is_empty() {
         "Saved in Stash. Start any selection now or keep the whole import for later."
     } else {
-        "${batch.errors.len()} need attention in Stash   ·   ${batch.errors[0]}"
+        if batch.errors.len() == 1 { "1 link needs attention in Stash   ·   ${batch.errors[0]}" }
+        else { "${batch.errors.len()} need attention in Stash   ·   ${batch.errors[0]}" }
     }
     let p = sheet(t, .Review, Point { x: 652.0, y: 545.0 }, "Review Pasted Links", message, "Download")
     let search = make(c"NSSearchField")
