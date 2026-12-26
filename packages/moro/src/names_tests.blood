@@ -55,3 +55,44 @@ test "truncates utf8 on a character boundary" {
     assert(ext.len() <= 240)
     assert(ext.ends_with("-7.txt"))
 }
+
+test "preserves compound archive endings and suffix placement" {
+    let long_rar = "${repeated("影", 100)}.part001.rar"
+    let rar = moro.save_name(long_rar, 0)
+    assert(rar.len() == 240)
+    assert(rar.ends_with(".part001.rar"))
+    assert(moro.save_name(rar, 0) == rar)
+    let tagged = moro.save_name(long_rar, 2)
+    assert(tagged.len() <= 240)
+    assert(tagged.ends_with("-2.part001.rar"))
+    assert(moro.save_name(tagged, 0) == tagged)
+    assert(moro.save_name("Pack.part03.rar", 2) == "Pack-2.part03.rar")
+    let seven = moro.save_name("${repeated("x", 260)}.7z.001", 2)
+    assert(seven.len() <= 240)
+    assert(seven.ends_with("-2.7z.001"))
+    assert(moro.save_name(seven, 0) == seven)
+    let zip = moro.save_name("${repeated("x", 260)}.zip.002", 2)
+    assert(zip.len() <= 240)
+    assert(zip.ends_with("-2.zip.002"))
+    assert(moro.save_name(zip, 0) == zip)
+    assert(moro.save_name("a.tar.gz", 1) == "a.tar-1.gz")
+}
+
+test "truncation at whitespace or dot is safe and idempotent" {
+    let spaced = moro.save_name("${repeated("x", 239)} ${repeated("y", 20)}", 0)
+    assert(spaced == repeated("x", 239))
+    assert(moro.save_name(spaced, 0) == spaced)
+    let dotted = moro.save_name("${repeated("x", 239)}.${repeated("y", 20)}", 0)
+    assert(dotted == repeated("x", 239))
+    assert(moro.save_name(dotted, 0) == dotted)
+}
+
+test "bounds very long numeric compounds and unicode compound endings" {
+    let huge = moro.save_name("${repeated("a", 260)}.zip.${repeated("9", 80)}", 4)
+    assert(huge.len() <= 240)
+    let unicode = moro.save_name("${repeated("é", 200)}.part001.rar", 0)
+    assert(unicode.len() <= 240)
+    assert(unicode.len() % 2 == 0)
+    assert(unicode.ends_with(".part001.rar"))
+    assert(moro.save_name(unicode, 0) == unicode)
+}
