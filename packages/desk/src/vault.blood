@@ -1,6 +1,7 @@
 namespace desk
 
 pub shareable extern service Keys {
+    fn box(sealing: i32, key: [u8], aad: [u8], input: [u8], mut out: [u8]) -> i32 = "moro_box";
     fn load(ephemeral: i32, create: i32, mut key: [u8]) -> i32 = "moro_link_key";
 }
 
@@ -26,15 +27,13 @@ fn Vault.close(move v: Vault) {
     key.zeroize()
 }
 
-fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys, std.sys.Random } fails { Fault } {
+fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys } fails { Fault } {
     v.unlock(true)?
     let message = fault("Couldn't protect the link")
-    let nonce = std.sys.Random.bytes(12) ?? fail message
     let plain = std.json.encode(source)
-    let sealed = std.bytes.Bytes.new()
-    std.crypto.aes_gcm_seal(v.key.view_of(), nonce, std.bytes.of_str("Moro/$id"), std.bytes.of_str(plain), mut sealed) ?? fail message
-    let data = std.bytes.Bytes.from_vec(move nonce)
-    data.push_bytes(sealed.view_of())
+    let data = std.bytes.Bytes.zeroed(plain.len() + 28)
+    if Keys.box(1, v.key.view_of(), std.bytes.of_str("Moro/$id"), std.bytes.of_str(plain),
+        mut data.slice_mut(0, plain.len() + 28)) != 0 { fail message }
     std.enc.base64_str(data.view_of(), .Standard)
 }
 
@@ -42,19 +41,21 @@ fn Vault.open(mut v: Vault, id: u64, sealed: str) -> Source needs { Keys } fails
     v.unlock(false)?
     let message = fault("Can't unlock this saved link. Add it again.")
     let data = std.enc.base64_decode_vec(std.bytes.of_str(sealed), .Standard) ?? fail message
-    if data.len() < 28 { fail message }
-    let plain = std.bytes.Bytes.new()
+    if data.len() <= 28 { fail message }
+    let plain = std.bytes.Bytes.zeroed(data.len() - 28)
     defer plain.zeroize()
-    std.crypto.aes_gcm_open(v.key.view_of(), data[..12], std.bytes.of_str("Moro/$id"), data[12..], mut plain) ?? fail message
+    if Keys.box(0, v.key.view_of(), std.bytes.of_str("Moro/$id"), data,
+        mut plain.slice_mut(0, data.len() - 28)) != 0 { fail message }
     std.json.decode_bytes<Source>(plain.view_of()) ?? fail message
 }
 
-fn fingerprint(src: Source) -> str {
+fn fingerprint(src: Source) -> str needs { Crypto } {
     let key = if !src.id.is_empty() { "mega/${src.id}" } else { src.url.clone() }
     digest(key)
 }
 
-fn digest(key: str) -> str {
-    let hash = std.crypto.sha256(std.bytes.of_str(key))
-    std.enc.base64_str(hash, .UrlNoPad)
+fn digest(key: str) -> str needs { Crypto } {
+    let hash = std.bytes.Bytes.zeroed(32)
+    let _ = Crypto.sha256(std.bytes.of_str(key), key.len().to_u32(), mut hash.slice_mut(0, 32))
+    std.enc.base64_str(hash.view_of(), .UrlNoPad)
 }

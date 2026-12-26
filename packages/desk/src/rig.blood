@@ -1,5 +1,5 @@
 namespace desk.rig
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, desk.Curl, desk.Disk, desk.AES, desk.HTML, desk.Extract, desk.SQL, desk.Keys, std.tasks.PoolTasks } { desk.probe() }
+    provide { std.sys.Host, desk.Curl, desk.Disk, desk.Crypto, desk.HTML, desk.Extract, desk.SQL, desk.Keys, std.tasks.PoolTasks } { desk.probe() }
 }

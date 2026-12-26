@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Library = { SQL, Keys, Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
+bundle Library = { SQL, Keys, Crypto, Disk, std.sys.Fs, std.sys.Clock, std.sys.Random }
 
 fn seconds() -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.wall().ns

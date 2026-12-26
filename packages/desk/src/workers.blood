@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Work = { Transfer, Extraction, HTML, AES }
+bundle Work = { Transfer, Extraction, HTML }
 
 const LANES: u64 = 4
 
@@ -78,7 +78,7 @@ fn tell(updates: std.sync.Channel<Update>, move update: Update) {
     let _ = updates.send(move update)
 }
 
-fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, AES } {
+fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer } {
     loop {
         let job = jobs.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }

@@ -9,7 +9,7 @@ struct Node {
     dir: bool
 }
 
-fn read_node(json: std.json.Cursor, root: [u8]) -> Node needs { AES } fails { Fault, std.json.Bad } {
+fn read_node(json: std.json.Cursor, root: [u8]) -> Node needs { Crypto } fails { Fault, std.json.Bad } {
     let dir = json.field("t")?.as_u64()? == 1
     let id = json.field("h")?.as_str()?
     let parent = json.str_or("p", "")?
@@ -56,7 +56,7 @@ fn directory(file: Node, folders: Map<str, Node>, subtree: str) -> Option<str> f
     .Some(std.text.join(path, "/"))
 }
 
-fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { AES } fails { Fault, std.json.Bad } {
+fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { Crypto } fails { Fault, std.json.Bad } {
     let root = unpack(share.key)?
     if root.len() != 16 { fail bad_key() }
     let list = reply(body)?.field("f")?
@@ -106,7 +106,7 @@ fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs
     out
 }
 
-fn list_mega(api: str, share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { Curl, AES, std.sys.Clock } fails { Fault } {
+fn list_mega(api: str, share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { Curl, Crypto, std.sys.Clock } fails { Fault } {
     let w = Wire.open()?
     defer Wire.close(move w)
     if share.folder {

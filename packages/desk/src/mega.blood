@@ -80,7 +80,7 @@ fn command(w: Wire, api: str, folder: str, post: str, stopped: () -> bool) -> st
     body
 }
 
-fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped: () -> bool) -> Ticket needs { Curl, AES, std.sys.Clock } fails { Fault } {
+fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped: () -> bool) -> Ticket needs { Curl, Crypto, std.sys.Clock } fails { Fault } {
     let field = if src.folder.is_empty() { "p" } else { "n" }
     let ask = if download { ",\"g\":1,\"ssl\":2" } else { "" }
     let post = "[{\"a\":\"g\",\"$field\":${std.json.encode(src.id)}$ask}]"
@@ -98,7 +98,7 @@ fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped:
     info
 }
 
-fn read_ticket(obj: std.json.Cursor, key: FileKey) -> Ticket needs { AES } fails { Fault } {
+fn read_ticket(obj: std.json.Cursor, key: FileKey) -> Ticket needs { Crypto } fails { Fault } {
     let count = obj.field("s") ?? fail invalid_reply()
     let size = count.as_u64() ?? fail invalid_reply()
     if size > 9223372036854775807 { fail invalid_reply() }
@@ -109,7 +109,7 @@ fn read_ticket(obj: std.json.Cursor, key: FileKey) -> Ticket needs { AES } fails
     Ticket { name, size, storage }
 }
 
-fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer, AES } fails { Fault } {
+fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let raw = unpack(source.key)?
     let key = FileKey.open(raw.view_of())?
     let w = Wire.open()?
@@ -151,7 +151,7 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
             fail fault("Couldn't check the partial file")
         }
         let stream = key.stream(start)?
-        defer { let _ = AES.release(stream) }
+        defer { let _ = Crypto.release(stream) }
         w.start(Request { url: "${info.storage}/$start-${size - 1}" })?
         let buf = std.bytes.Bytes.zeroed(WINDOW)
         let n = w.read(mut buf, stopped)?
@@ -164,7 +164,7 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
             while at < n {
                 let take = std.num.min(target - fill, n - at)
                 let used: u64 = 0
-                if AES.update(stream, buf.view_range(at, at + take), mut part.slice_mut(fill, fill + take), mut used) != 0 || used != take { fail bad_key() }
+                if Crypto.update(stream, buf.view_range(at, at + take), mut part.slice_mut(fill, fill + take), mut used) != 0 || used != take { fail bad_key() }
                 write_block(fd, pos + fill, part.view_range(fill, fill + take))?
                 at += take
                 fill += take

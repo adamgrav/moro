@@ -1,15 +1,19 @@
 default:
     @just --list
 
+# Compile the small Apple CryptoKit bridge for direct Blood builds.
+native:
+    bash scripts/bridge.sh
+
 # Build, sign and verify a local Apple Silicon bundle.
-build:
+build: native
     bash scripts/bundle.sh --release
 
 # Round-trip a signed local build through a ZIP and test the unpacked resources.
 package: build
     bash scripts/package.sh
 
-dev:
+dev: native
     bash scripts/bundle.sh --dev
 
 run: dev
@@ -18,15 +22,15 @@ run: dev
 test-core:
     blood test packages/moro
 
-test: test-core
+test: test-core native
     bash scripts/test.sh
 
 # Optional public RAR test inputs from two pinned projects. Only this test downloads fixtures.
-test-rar:
+test-rar: native
     bash scripts/rar-tests.sh
 
 # Local-only performance samples. No personal queues or Keychain entries.
-bench:
+bench: native
     mkdir -p .work
     blood build desk.rig.main --release -o .work/probe
     python3 -B tests/queue_time.py .work/probe
@@ -35,7 +39,7 @@ bench:
     blood build desk.preview.main --release -o .work/preview
     .work/preview .work
 
-preview:
+preview: native
     mkdir -p .work
     blood build desk.preview.main --dev -o .work/preview
     .work/preview .work

@@ -1,7 +1,7 @@
 namespace desk
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Mac, Graphics, Curl, Disk, HTML, AES, Extract, SQL, Keys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, Mac, Graphics, Curl, Disk, HTML, Crypto, Extract, SQL, Keys, std.tasks.PoolTasks } {
         if std.sys.Env.arg(0) == .Some("--check-mega") { return check_mega() }
         let pool = Mac.pool()
         defer Mac.pop(pool)
@@ -23,7 +23,7 @@ pub fn main() -> u8 {
 
 // A deliberate, read-only connectivity check. Never expose a share in
 // process arguments, console output, preferences, or download history.
-fn check_mega() -> u8 needs { Curl, AES, std.sys.Clock, std.sys.Stdio } {
+fn check_mega() -> u8 needs { Curl, Crypto, std.sys.Clock, std.sys.Stdio } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     try {
