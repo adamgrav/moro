@@ -63,7 +63,6 @@ fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac
 @derive(Copy)
 struct EventPump {
     previous: u64 = std.u64.MAX
-    previous_second: u64 = 0
     redraw_until: u64 = 0
 }
 
@@ -73,9 +72,6 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     defer Mac.pop(pool)
     if get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 && get(app, c"isHidden") == 0 { return false }
     s.tick(bus, db, mut vault)?
-    let second = seconds()
-    if second != pump.previous_second && s.wake != 0 { s.changed = true }
-    pump.previous_second = second
     ui.show(mut s)
     ui.questions(mut s)
     let busy = ui.list.counts[1]

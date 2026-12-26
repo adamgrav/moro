@@ -62,7 +62,7 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.s
     }
     s.rates.insert(id, move m)
     s.q.jobs[i].bytes = bytes
-    s.q.jobs[i].size = size
+    if s.q.jobs[i].size != size { s.changed = true; s.q.jobs[i].size = size }
 }
 
 @derive(Copy, Eq)
@@ -188,7 +188,12 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
 }
 
 fn Session.apply(mut s: Session, bus: Bus, db: Store, move event: Update) needs { Library } fails { Fault } {
-    s.changed = true
+    // Byte counters and the inspection label only repaint visible controls.
+    // Rebuilding a sorted or filtered queue is needed on structural changes.
+    match event {
+        .Speed { .. } | .Checking { .. } => ()
+        _ => { s.changed = true }
+    }
     match move event {
         .Speed { id, bytes, size } => {
             if s.q.find(id) is .Some(i) { s.progress(i, bytes, size) }

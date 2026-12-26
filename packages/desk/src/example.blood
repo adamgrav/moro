@@ -98,6 +98,30 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     let scrolled = std.sys.Clock.now()
     std.sys.Stdio.eprintln("10k create ${(created-before)/1000000}ms, layout ${(laid-created)/1000000}ms, 60 scroll updates ${(scrolled-laid)/1000000}ms, ${ui.list.cells.len()} cells")
     assert ui.list.cells.len() < 15 && ui.list.y > 11000.0
+    s.q.jobs[9998].priority = 1
+    s.q.jobs[9999].phase = .Busy
+    s.changed = true
+    ui.show(mut s)
+    assert ui.list.indices[0] == 9999 && ui.list.indices[1] == 9998
+    assert s.q.find(10000) == .Some(9999) && s.q.find(10001).is_none() && s.q.find(0).is_none()
+    ui.list.sort = 1
+    s.q.jobs[9999].name = "Library 00000.dng"
+    set(ui.search, c"setStringValue:", ns("Library"))
+    ui.show(mut s)
+    assert ui.list.indices[0] == 9999
+    let frames: Vec<u64> = Vec.new()
+    for i in 0..100 {
+        let local = Mac.pool()
+        let started = std.sys.Clock.now()
+        s.progress(9999, i * 1200000, 120000000)
+        assert !s.changed
+        ui.show(mut s)
+        act(ui.root, c"displayIfNeeded")
+        frames.push((std.sys.Clock.now() - started) / 1000)
+        Mac.pop(local)
+    }
+    frames.sort()
+    std.sys.Stdio.eprintln("10k by name with search, progress updates median ${frames[50]}µs, p95 ${frames[94]}µs")
     set(ui.search, c"setStringValue:", ns("Library 120."))
     ui.show(mut s)
     assert ui.list.indices.len() == 1

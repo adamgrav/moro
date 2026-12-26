@@ -62,8 +62,8 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
             ui.header(t)
             ui.blank(t)
         }
-        ui.foot(s, t)
         s.changed = false
     }
+    ui.foot(s, t)
     ui.list.rows(s, t, r.w - SIDE, r.h - TOP - FOOT)
 }

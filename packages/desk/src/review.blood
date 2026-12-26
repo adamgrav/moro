@@ -21,10 +21,9 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     let (scroll, doc) = scroller(p.pane)
     p.scroll = scroll
     p.doc = doc
-    let archives = false
-    for item in batch.items {
-        if moro.volume(item.name).is_some() { archives = true; break }
-    }
+    let archives = for item in batch.items {
+        if moro.volume(item.name).is_some() { break true }
+    } else { false }
     let h = if archives { 235.0 } else { 282.0 }
     place(scroll, 25.0, 132.0, 602.0, h)
     let _ = box(p.pane, frame(26.0, 131.0, 600.0, 1.0), t.rule, 0.0)

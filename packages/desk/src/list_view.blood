@@ -29,6 +29,7 @@ struct List {
     counts: Vec<u64>
     page: u64 = 0
     selected: u64 = 0
+    mega_waiting: bool = false
     query: str = ""
     sort: u64 = 0
     y: f64 = 0.0
@@ -76,7 +77,10 @@ fn List.refresh(mut list: List, q: Queue) {
     list.indices.clear()
     list.counts = Vec.filled<u64>(8, 0)
     let query = std.text.lower(list.query.trim())
+    let promoted: Vec<u64> = Vec.new()
+    let rest: Vec<u64> = Vec.new()
     let done: Vec<u64> = Vec.new()
+    list.mega_waiting = false
     let found = false
     for i in 0..q.jobs.len() {
         let j = q.jobs[i]
@@ -85,6 +89,7 @@ fn List.refresh(mut list: List, q: Queue) {
         list.counts[0] += 1
         list.counts[group] += 1
         list.counts[provider] += 1
+        if group == 2 && provider == 6 { list.mega_waiting = true }
         let needs_help = attention(j)
         if needs_help && group != 5 { list.counts[5] += 1 }
         let page = list.page
@@ -92,10 +97,16 @@ fn List.refresh(mut list: List, q: Queue) {
         if !query.is_empty() && !std.text.lower(j.name).contains(query) && !j.host.contains(query) &&
             !std.text.lower(j.group).contains(query) { continue }
         if list.selected == j.id { found = true }
-        if group == 4 { done.push(i) } else { list.indices.push(i) }
+        if group == 1 { list.indices.push(i) }
+        else if group == 2 && j.priority > 0 { promoted.push(i) }
+        else if group == 4 { done.push(i) }
+        else { rest.push(i) }
     }
     if !found { list.selected = 0 }
+    for i in promoted { list.indices.push(i) }
+    for i in rest { list.indices.push(i) }
     done.reverse()
+    if list.sort == 0 { done.sort_by_key({ i => std.u64.MAX - q.jobs[i].finished }) }
     for i in done { list.indices.push(i) }
     if list.sort == 1 { list.indices.sort_by_key({ i => std.text.lower(q.jobs[i].name) }) }
     if list.sort == 2 { list.indices.sort_by_key({ i => std.u64.MAX - q.jobs[i].size }) }

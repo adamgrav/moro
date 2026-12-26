@@ -8,8 +8,9 @@ fn seconds() -> u64 needs { std.sys.Clock } {
 }
 
 fn Queue.find(q: Queue, id: u64) -> Option<u64> {
-    for i in 0..q.jobs.len() { if q.jobs[i].id == id { return .Some(i) } }
-    .None
+    // The store loads in ID order and new jobs always append.
+    let i = std.slice.partition_point(q.jobs, { job => job.id < id })
+    if i < q.jobs.len() && q.jobs[i].id == id { .Some(i) } else { .None }
 }
 
 fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 needs { Library } fails { Fault } {
