@@ -98,52 +98,102 @@ fn Batch.push(mut b: Batch, item: Item, mut seen: Set<str>) fails { Fault } {
     if seen.insert(move key) { b.items.push(item.clone()) }
 }
 
-fn Batch.inspect(mut batch: Batch, link: str, cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } fails { Fault } {
-    let .Some(addr) = moro.address(link) else { fail fault("Invalid web address") }
-    if addr.provider == .Mega {
-        let .Some(share) = moro.share(addr.path) else { fail bad_key() }
-        let listing = list_mega(MEGA_API, share, { => stopped(cancel, 0) })?
-        if listing.len() > MAX_ROWS - batch.items.len() { fail fault("Selection is larger than 20,000 files") }
-        for item in listing { batch.push(item, mut seen)? }
-    } else if addr.provider == .Direct {
-        batch.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
+// Public file checks share a request. Folders and Snahp pages each have
+// their own scope and must never carry another link's identifiers or key.
+const LOOKUP_SIZE: u64 = 32
+
+fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } fails { Fault } {
+    let w = Wire.open()?
+    defer Wire.close(move w)
+    let request = "["
+    for i in 0..shares.len() {
+        if i > 0 { request.push(",") }
+        request.push("{\"a\":\"g\",\"p\":${std.json.encode(shares[i].handle)}}")
     }
+    request.push("]")
+    let response = command(w, api, "", request, { => stopped(cancel, 0) })?
+    let root = std.json.Cursor.new(response.view_of())
+    if (try root.as_i64()) is .Ok(_) { check_reply(root)?; fail invalid_reply() }
+    for share in shares {
+        let .Some(obj) = root.next_elem() ?? fail invalid_reply() else { fail invalid_reply() }
+        try {
+            check_reply(obj)?
+            let raw = unpack(share.key)?
+            let info = read_ticket(obj, FileKey.open(raw.view_of())?)?
+            let source = Source { id: share.handle.clone(), key: share.key.clone() }
+            b.push(Item { source, host: "mega.nz", name: info.name, size: info.size }, mut seen)?
+        } catch { Fault { message, .. } => b.errors.push(message.clone()) }
+    }
+}
+
+fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } {
+    if pending.is_empty() { return }
+    b.files(api, pending, cancel, mut seen) catch {
+        Fault { message, .. } => b.errors.push(message.clone())
+    }
+    pending.clear()
+}
+
+fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
+    let seen: Set<str> = Set.new()
+    let pending: Vec<moro.Share> = Vec.new()
+    for i in 0..links.len() {
+        if stopped(cancel, 0) { return }
+        let link = links[i]
+        let .Some(addr) = moro.address(link) else { b.errors.push("Invalid web address"); continue }
+        try {
+            if addr.provider == .Mega {
+                let .Some(share) = moro.share(addr.path) else { fail bad_key() }
+                if !share.folder {
+                    pending.push(move share)
+                    if pending.len() < LOOKUP_SIZE { continue }
+                    tell(updates, .Checking { at: i + 1, of: links.len() })
+                    b.flush(api, mut pending, cancel, mut seen)
+                    continue
+                }
+                b.flush(api, mut pending, cancel, mut seen)
+                tell(updates, .Checking { at: i + 1, of: links.len() })
+                let listing = list_mega(api, share, { => stopped(cancel, 0) })?
+                if listing.len() > MAX_ROWS - b.items.len() { fail fault("Selection is larger than 20,000 files") }
+                for item in listing { b.push(item, mut seen)? }
+            } else if addr.provider == .Direct {
+                b.flush(api, mut pending, cancel, mut seen)
+                b.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
+            }
+        } catch { Fault { message, .. } => b.errors.push(message.clone()) }
+        if b.items.len() >= MAX_ROWS { break }
+    }
+    if !stopped(cancel, 0) { b.flush(api, mut pending, cancel, mut seen) }
 }
 
 fn preview(text: str, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) -> Batch needs { Work } {
     let batch = Batch { items: Vec.new(), errors: Vec.new() }
-    let seen: Set<str> = Set.new()
     let encoded = moro.decoded_text(text)
     let links = moro.links("$text\n$encoded")
-    if links.len() >= MAX_ROWS {
-        batch.errors.push("Paste fewer than 20,000 links at a time")
-        return batch
-    }
+    let resolved: Vec<str> = Vec.new()
+    if links.is_empty() { batch.errors.push("Paste one or more HTTP, MEGA or Snahp links") }
     for i in 0..links.len() {
-        if stopped(cancel, 0) { break }
+        if stopped(cancel, 0) { return batch }
         let link = links[i]
         let .Some(addr) = moro.address(link) else { batch.errors.push("Invalid web address"); continue }
-        if addr.provider != .Direct || i % 200 == 0 { tell(updates, .Checking { at: i + 1, of: links.len() }) }
-        try {
-            if addr.provider == .Snahp {
-                if addr.host != "lnk.snahp.eu" && addr.host != "links.snahp.it" {
-                    fail fault("Use the original Snahp domain")
-                }
-                let results = snahp("https://${addr.host}${addr.path}", { => stopped(cancel, 0) }, { prompt =>
-                    tell(updates, .Ask { prompt: prompt.clone() })
-                    answers.recv() ?? .None
-                })?
-                for next in results {
-                    if stopped(cancel, 0) { break }
-                    batch.inspect(next, cancel, mut seen) catch {
-                        Fault { message, .. } => batch.errors.push(message.clone())
-                    }
-                }
-            } else { batch.inspect(link, cancel, mut seen)? }
-        } catch { Fault { message, .. } => batch.errors.push(message.clone()) }
-        if batch.items.len() >= MAX_ROWS { break }
+        if addr.provider == .Snahp {
+            tell(updates, .Checking { at: i + 1, of: links.len() })
+            if addr.host != "lnk.snahp.eu" && addr.host != "links.snahp.it" {
+                batch.errors.push("Use the original Snahp domain")
+                continue
+            }
+            let results = snahp("https://${addr.host}${addr.path}", { => stopped(cancel, 0) }, { prompt =>
+                tell(updates, .Ask { prompt: prompt.clone() })
+                answers.recv() ?? .None
+            }) catch { Fault { message, .. } => { batch.errors.push(message.clone()); continue } }
+            for next in results { resolved.push(next.clone()) }
+        } else { resolved.push(link.clone()) }
+        if resolved.len() >= MAX_ROWS {
+            batch.errors.push("Paste fewer than 20,000 links at a time")
+            return batch
+        }
     }
-    if links.is_empty() { batch.errors.push("Paste one or more HTTP, MEGA or Snahp links") }
+    batch.inspect(MEGA_API, resolved, updates, cancel)
     batch
 }
 

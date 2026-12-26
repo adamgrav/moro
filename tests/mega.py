@@ -182,7 +182,48 @@ def folders(binary, file):
                 assert result.returncode == 1 and not offsets, result
 
 
+def inspect(binary):
+    file = File(111)
+    handles = [b64(i.to_bytes(6, "big")) for i in range(70)]
+    wanted = {h: f"image-{i:02d}.jpg" for i, h in enumerate(handles)}
+    entries = {h: {"s": 111, "at": attr(name, bytes(range(16)))} for h, name in wanted.items()}
+    entries[handles[9]] = -9
+    entries[handles[34]] = {"s": 111, "at": "bad"}
+    calls = []
+
+    class Handler(_Handler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            # Metadata requests contain only the operation and opaque public handles.
+            assert all(item == {"a": "g", "p": item["p"]} for item in payload)
+            calls.append([item["p"] for item in payload])
+            reply = [entries[h] for h in calls[-1]]
+            self._send(200, {}, json.dumps(reply).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        worker.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                urls = [f"https://mega.nz/file/{h}#{file.key}" for h in handles]
+                urls.insert(66, "https://example.net/interlude.txt")
+                (Path(tmp) / "links").write_text("\n".join(urls))
+                base = f"http://127.0.0.1:{server.server_port}"
+                p = subprocess.run([binary, base, tmp, "inspect"], capture_output=True, timeout=10)
+                assert p.returncode == 0, p
+                assert list(map(len, calls)) == [32, 32, 2, 4], calls
+                assert sum(calls, []) == handles
+                expected = [wanted[h] for i, h in enumerate(handles) if i not in (9, 34)]
+                expected.insert(64, "interlude.txt")
+                assert p.stdout.decode().splitlines() == expected, p
+                assert len(p.stderr.splitlines()) == 2 and file.key.encode() not in p.stderr, p
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def verify(binary):
+    inspect(binary)
     folders(binary, File(164761))
     for size in (0, 1, 15, 16, 17, 131072, 393215, 393216, 4718592):
         check(binary, File(size))

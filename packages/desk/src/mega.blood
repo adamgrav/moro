@@ -55,6 +55,11 @@ fn invalid_reply() -> Fault { fault("Unexpected MEGA response") }
 fn reply(body: [u8]) -> std.json.Cursor from { body } fails { Fault } {
     let root = std.json.Cursor.new(body)
     let obj = root.index(0) ?? root
+    check_reply(obj)?
+    obj
+}
+
+fn check_reply(obj: std.json.Cursor) fails { Fault } {
     let error = obj.as_i64() ?? (obj.i64_or("e", 0) ?? 0)
     if error == -17 { fail quota(obj.u64_or("tl", 0) ?? 0) }
     if error == -9 || error == -16 { fail fault("MEGA link no longer available") }
@@ -63,7 +68,6 @@ fn reply(body: [u8]) -> std.json.Cursor from { body } fails { Fault } {
         fail Fault { message: "MEGA is busy", retry: true }
     }
     if error != 0 { fail fault("MEGA returned error $error") }
-    obj
 }
 
 fn command(w: Wire, api: str, folder: str, post: str, stopped: () -> bool) -> std.bytes.Bytes needs { Curl, std.sys.Clock } fails { Fault } {
@@ -81,6 +85,19 @@ fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped:
     let post = "[{\"a\":\"g\",\"$field\":${std.json.encode(src.id)}$ask}]"
     let bytes = command(w, api, src.folder, post, stopped)?
     let obj = reply(bytes.view_of())?
+    let info = read_ticket(obj, key)?
+    let storage = info.storage
+    let size = info.size
+    if download && size > 0 {
+        let .Some(addr) = moro.address(storage) else { fail invalid_reply() }
+        if api == MEGA_API {
+            if !addr.secure() { fail fault("MEGA returned an insecure storage link") }
+        } else if addr.origin != api { fail invalid_reply() }
+    }
+    info
+}
+
+fn read_ticket(obj: std.json.Cursor, key: FileKey) -> Ticket needs { AES } fails { Fault } {
     let count = obj.field("s") ?? fail invalid_reply()
     let size = count.as_u64() ?? fail invalid_reply()
     if size > 9223372036854775807 { fail invalid_reply() }
@@ -88,12 +105,6 @@ fn ticket(w: Wire, api: str, src: Source, key: FileKey, download: bool, stopped:
     let attrs = field_at.as_str() ?? fail invalid_reply()
     let name = attribute_name(key.aes.view_of(), attrs)?
     let storage = obj.str_or("g", "") ?? fail invalid_reply()
-    if download && size > 0 {
-        let .Some(addr) = moro.address(storage) else { fail invalid_reply() }
-        if api == MEGA_API {
-            if !addr.secure() { fail fault("MEGA returned an insecure storage link") }
-        } else if addr.origin != api { fail invalid_reply() }
-    }
     Ticket { name, size, storage }
 }
 

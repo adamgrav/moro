@@ -39,6 +39,16 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             io(try std.sys.Stdio.write_out(std.text.join(links, "\n")))?
             return 0
         }
+        if args[2] == "inspect" {
+            let bus = Bus.new()
+            defer Bus.free(move bus)
+            let links = moro.links(std.sys.Fs.read_text("$folder/links") ?? fail fault("Missing links"))
+            let batch = Batch { items: Vec.new(), errors: Vec.new() }
+            batch.inspect(args[0], links, bus.updates, bus.cancel)
+            for item in batch.items { io(try std.sys.Stdio.write_out("${item.name}\n"))? }
+            for reason in batch.errors { std.sys.Stdio.eprintln(reason) }
+            return 0
+        }
         let stage = Stage.make(folder)?
         defer stage.discard()
         if args[2] == "mega" || args[2] == "folder" || args[2] == "flaky" {
