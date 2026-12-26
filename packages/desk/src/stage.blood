@@ -1,0 +1,108 @@
+namespace desk
+
+pub shareable extern service Disk {
+    fn rename(old: std.ffi.CStr, new: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np";
+    fn quarantine(fd: i32, key: std.ffi.CStr, value: [u8], offset: u32, flags: i32) -> i32 fails { std.os.Errno } = "fsetxattr";
+}
+
+fn io<T: ?Discard>(move result: Result<T, std.sys.IoError>) -> T fails { Fault } {
+    match move result {
+        .Ok(v) => v
+        .Err(e) => fail fault(match e.kind {
+            .Denied => "No permission to use this folder"
+            .NotFound => "File or folder missing"
+            .Exists => "File already exists"
+            .Other { code } => std.os.Errno { code }.message()
+            _ => "Couldn't access the file"
+        })
+    }
+}
+
+fn unique() -> str needs { std.sys.Random } fails { Fault } {
+    let name = ""
+    for byte in std.sys.Random.bytes(16) ?? fail fault("Couldn't create a unique identifier") {
+        name.push_hex_u64(byte.to_u64(), 2)
+    }
+    name
+}
+
+fn present(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try std.sys.Fs.lstat(path)
+}
+
+fn move_exclusive(old: str, new: str) -> bool needs { Disk } fails { Fault } {
+    provide { std.mem.Arena } {
+        try {
+            // RENAME_EXCL | RENAME_NOFOLLOW_ANY
+            let _ = Disk.rename(std.ffi.CStr.from_str(old)?, std.ffi.CStr.from_str(new)?, 20)?
+            true
+        } catch {
+            std.os.Errno { code } if code == std.os.EEXIST => false
+            std.os.Errno { code } => fail fault(std.os.Errno { code }.message())
+            std.Malformed { .. } => fail fault("Invalid destination")
+        }
+    }
+}
+
+@derive(std.Json)
+struct Stage {
+    dir: str = ""
+    folder: u64 = 0
+    file: u64 = 0
+    dev: u64 = 0
+}
+
+fn Stage.make(destination: str) -> Stage needs { std.sys.Fs, std.sys.Random } fails { Fault } {
+    let dir = "$destination/.moro-${unique()?}"
+    io(try std.sys.Fs.create_dir_mode(dir, 448))?
+    let info = io(try std.sys.Fs.lstat(dir))?
+    let fd = io(try std.sys.Fs.open("$dir/partial", .ReadWriteCreateNew))?
+    defer std.sys.Fs.close_quiet(move fd)
+    let part = io(try std.sys.Fs.stat_fd(fd))?
+    Stage { dir, folder: info.inode, file: part.inode, dev: info.dev }
+}
+
+fn Stage.owned(s: Stage) -> bool needs { std.sys.Fs } {
+    if s.dir.is_empty() || s.folder == 0 { return false }
+    let .Some(stat) = present(s.dir) else { return false }
+    stat.kind == .Dir && stat.inode == s.folder && stat.dev == s.dev
+}
+
+fn Stage.same(s: Stage, info: std.sys.Stat) -> bool {
+    info.kind == .File && info.dev == s.dev && info.inode == s.file && info.nlink == 1
+}
+
+fn Stage.open(s: Stage) -> std.os.Fd needs { std.sys.Fs } fails { Fault } {
+    if !s.owned() { fail fault("The staging folder changed") }
+    let fd = io(try std.sys.Fs.open("${s.dir}/partial", .ReadWriteNoFollow))?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    if !s.same(io(try std.sys.Fs.stat_fd(fd))?) { fail fault("The partial file changed") }
+    fd
+}
+
+fn Stage.done(s: Stage, path: str, size: u64) -> bool needs { std.sys.Fs } {
+    let .Some(info) = present(path) else { return false }
+    s.same(info) && info.len == size
+}
+
+fn Stage.publish(s: Stage, path: str, size: u64) -> bool needs { std.sys.Fs, Disk, std.sys.Clock } fails { Fault } {
+    let fd = s.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = io(try std.sys.Fs.stat_fd(fd))?
+    if size != stat.len { fail fault("The verified file changed size") }
+    let tag = "0081;"
+    tag.push_hex_u64((std.sys.Clock.wall().ns / 1000000000).to_u64(), 8)
+    tag.push(";Moro;")
+    let _ = Disk.quarantine(fd.borrow().raw_fd(), c"com.apple.quarantine", tag, 0, 0) ?? fail fault("Couldn't mark this file as downloaded")
+    io(try std.sys.Fs.sync(fd, .Ordered))?
+    move_exclusive("${s.dir}/partial", path)?
+}
+
+/// Only remove the two files we created, never a user's final file.
+fn Stage.discard(s: Stage) needs { std.sys.Fs } {
+    if !s.owned() { return }
+    let part = "${s.dir}/partial"
+    if present(part) is .Some(info) && s.same(info) { std.sys.Fs.remove(part) ?? () }
+    std.sys.Fs.remove("${s.dir}/validator") ?? ()
+    std.sys.Fs.remove(s.dir) ?? ()
+}

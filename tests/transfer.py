@@ -1,0 +1,40 @@
+"""Black box checks. Only the probe executable accepts the synthetic partial."""
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import origin
+
+
+def run(binary, base, folder, endpoint, validator="", ok=True):
+    result = subprocess.run([binary, base + endpoint, str(folder), validator],
+                            timeout=10, capture_output=True)
+    assert (result.returncode == 0) == ok, (endpoint, result)
+    return result.stderr
+
+
+def verify(binary):
+    with origin.serve() as base:
+        for path, tag in [
+            ("/file", ""), ("/file", '"v1"'), ("/ignore", origin.ETAG),
+            ("/wrong", origin.ETAG), ("/drop", ""), ("/redirect", ""),
+        ]:
+            with tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "file.bin").write_bytes(b"untouched")
+                run(binary, base, folder, path, tag)
+                assert (folder / "file-1.bin").read_bytes() == origin.DATA, path
+                assert (folder / "file.bin").read_bytes() == b"untouched"
+                assert not list(folder.glob(".moro-*")), path
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            assert b"not found" in run(binary, base, folder, "/missing", ok=False)
+            assert not list(folder.iterdir())
+            assert b"changed" in run(binary, base, folder, "/file", "swap", False)
+            assert next(folder.glob(".moro-*/partial")).read_bytes() == b"unrelated"
+    print("Transfer checks passed")
+
+
+if __name__ == "__main__":
+    verify(sys.argv[1])

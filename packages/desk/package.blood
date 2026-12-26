@@ -1,0 +1,16 @@
+Package {
+    name: "desk"
+    version: "0.1.0"
+    src: "src"
+    entry: "desk.main"
+    caps: [.Fs, .Env, .Process, .Stdio, .Scheduler, .Clock, .Random, .Net]
+    deps: [Dep { name: "moro" }]
+    ffi: Ffi {
+        symbols: ["moro_*", "renamex_np", "fsetxattr"]
+        macos: Link {
+            c_sources: ["native/curl.c"]
+            libs: ["curl", "sqlite3"]
+            frameworks: ["AppKit", "Security", "QuartzCore"]
+        }
+    }
+}

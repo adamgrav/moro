@@ -1,0 +1,110 @@
+namespace desk
+
+bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl }
+
+struct Receipt {
+    name: str
+    size: u64
+}
+
+fn temporary() -> Fault {
+    Fault { message: "Connection interrupted", retry: true }
+}
+
+fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
+    let delay = std.num.parse_u64(w.header(c"Retry-After").trim()) ?? 0
+    let retry = status == 408 || status == 429 || status >= 500
+    Fault { message: match status {
+        401 => "Sign-in required"
+        403 => "Access denied"
+        404 => "File not found"
+        410 => "File no longer available"
+        429 => "Too many requests"
+        451 => "Unavailable in this region"
+        _ => "Server returned HTTP $status"
+    }, retry, wait: std.num.min(delay, 86400) }
+}
+
+fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
+    loop {
+        if stopped() { fail fault("Stopped") }
+        let count = w.next(mut buf)
+        if count == -1 { return 0 }
+        if count < 0 { fail temporary() }
+        if count > 0 { return count.to_u64() }
+    }
+}
+
+fn write_block(fd: std.os.Fd, offset: u64, block: [u8]) needs { std.sys.Fs } fails { Fault } {
+    let sent: u64 = 0
+    while sent < block.len() {
+        let n = io(try std.sys.Fs.write_at(fd, offset + sent, block[sent..]))?
+        if n == 0 { fail fault("No data written to disk") }
+        sent += n
+    }
+}
+
+fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+    let fd = stage.open()?
+    defer std.sys.Fs.close_quiet(move fd)
+    let checkpoint = "${stage.dir}/validator"
+    let bytes = io(try std.sys.Fs.stat_fd(fd))?.len
+    let validator = if bytes > 0 {
+        moro.strong_tag(std.sys.Fs.read_text(checkpoint) ?? "")
+    } else { "" }
+    let wire = Wire.open()?
+    defer Wire.close(move wire)
+    let buf = std.bytes.Bytes.zeroed(WINDOW)
+    let resume = !validator.is_empty()
+    loop {
+        let range = if resume { "$bytes-" } else { "" }
+        let header = if resume { "If-Range: $validator" } else { "" }
+        wire.start(Request { url: url.clone(), range, header, follow: true })?
+        let n = wire.read(mut buf, stopped)?
+        let status = wire.status()
+        let tag = moro.strong_tag(wire.header(c"ETag"))
+        let length: Option<u64> = try std.num.parse_u64(wire.header(c"Content-Length"))
+        let suggested = moro.disposition(wire.header(c"Content-Disposition"))
+        let offset: u64 = 0
+        let expected = length
+        if status == 206 {
+            if !resume { fail fault("Unexpected partial response") }
+            let good = moro.resume_range(wire.header(c"Content-Range"), bytes, length)
+            if good.is_none() || tag != validator {
+                resume = false
+                continue
+            }
+            expected = good
+            offset = bytes
+        } else if status == 200 {
+            // Invalidate the old prefix before installing a validator for a new object.
+            io(try std.sys.Fs.truncate(fd, 0))?
+            if bytes > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            io(try std.sys.Fs.write_atomic(checkpoint, std.bytes.of_str(tag)))?
+        } else if status == 416 && resume {
+            resume = false
+            continue
+        } else {
+            fail server_error(wire, status)
+        }
+        let total = expected ?? 0
+        progress(offset, total)
+        let reported = std.sys.Clock.now()
+        while n > 0 {
+            if expected.is_some() && (offset > total || n > total - offset) {
+                fail fault("Reply longer than the advertised file")
+            }
+            write_block(fd, offset, buf.view_range(0, n))?
+            offset += n
+            let now = std.sys.Clock.now()
+            if now - reported >= 125000000 {
+                progress(offset, total)
+                reported = now
+            }
+            n = wire.read(mut buf, stopped)?
+        }
+        if expected.is_some() && offset != total { fail temporary() }
+        io(try std.sys.Fs.sync(fd, .Ordered))?
+        return Receipt { name: suggested, size: offset }
+    }
+}

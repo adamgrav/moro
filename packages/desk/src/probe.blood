@@ -1,0 +1,37 @@
+/// Test entry point for the loopback origin. No user link is passed on the command line.
+namespace desk
+
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk } {
+    if Curl.init() != 0 { return 1 }
+    defer Curl.exit()
+    let args = std.os.args()
+    if args.len() < 3 || !args[0].starts_with("http://127.0.0.1:") { return 2 }
+    try {
+        let folder = io(try std.sys.Fs.resolve(args[1]))?
+        let stage = Stage.make(folder)?
+        defer stage.discard()
+        if !args[2].is_empty() {
+            let fd = stage.open()?
+            defer std.sys.Fs.close_quiet(move fd)
+            io(try std.sys.Fs.write_all(fd, std.bytes.of_str("old")) )?
+            io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(args[2])))?
+        }
+        if args[2] == "swap" {
+            io(try std.sys.Fs.rename("${stage.dir}/partial", "$folder/old"))?
+            io(try std.sys.write_text("${stage.dir}/partial", "unrelated"))?
+        }
+        let result = direct(args[0], stage, { => false }, { _, _ => () }) catch {
+            Fault { retry: true, .. } => direct(args[0], stage, { => false }, { _, _ => () })?
+            _ => ?
+        }
+        let name = if result.name.is_empty() { "file.bin" } else { result.name }
+        for i in 0..1000 {
+            let path = "$folder/${moro.save_name(name, i)}"
+            if stage.publish(path, result.size)? {
+                assert stage.done(path, result.size)
+                return 0
+            }
+        }
+        2
+    } catch { Fault { message, .. } => { std.sys.Stdio.eprintln(message); 1 } }
+}

@@ -1,0 +1,62 @@
+namespace desk
+
+pub shareable extern service Curl {
+    fn init() -> i32 = "moro_net_init";
+    fn exit() = "moro_net_exit";
+    fn open() -> u64 = "moro_net_new";
+    fn close(raw: u64) = "moro_net_free";
+    fn start(raw: u64, url: std.ffi.CStr, range: std.ffi.CStr, header: std.ffi.CStr, post: std.ffi.CStr, follow: i32, cookies: i32, secure: i32) -> i32 = "moro_net_begin";
+    fn next(raw: u64, mut out: [u8]) -> i32 = "moro_net_next";
+    fn status(raw: u64) -> i64 = "moro_net_status";
+    fn header(raw: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "moro_net_header";
+}
+
+struct Fault { message: str, retry: bool = false, wait: u64 = 0, quota: bool = false }
+
+fn fault(message: str) -> Fault { Fault { message: message.clone() } }
+
+struct Request {
+    url: str
+    range: str = ""
+    header: str = ""
+    post: str = ""
+    follow: bool = false
+    cookies: bool = false
+}
+
+linear struct Wire { raw: u64 }
+
+fn Wire.open() -> Wire needs { Curl } fails { Fault } {
+    let raw = Curl.open()
+    if raw == 0 { fail fault("Couldn't open a network connection") }
+    Wire { raw }
+}
+
+fn Wire.close(move w: Wire) needs { Curl } { let Wire { raw } = move w; Curl.close(raw) }
+
+fn Wire.start(w: Wire, r: Request) needs { Curl } fails { Fault } {
+    if r.header.contains("\r") || r.header.contains("\n") { fail fault("Invalid HTTP header") }
+    provide { std.mem.Arena } {
+        try {
+            let rc = Curl.start(w.raw, std.ffi.CStr.from_str(r.url)?, std.ffi.CStr.from_str(r.range)?,
+                std.ffi.CStr.from_str(r.header)?, std.ffi.CStr.from_str(r.post)?,
+                if r.follow { 1 } else { 0 }, if r.cookies { 1 } else { 0 },
+                if std.text.ascii_lower_str(r.url).starts_with("https:") { 1 } else { 0 })
+            if rc != 0 { fail fault("Couldn't prepare the request") }
+        } catch { std.Malformed { .. } => fail fault("Invalid request"), _ => ? }
+    }
+}
+
+fn Wire.header(w: Wire, name: std.ffi.CStr) -> str needs { Curl } {
+    let out = std.bytes.Bytes.zeroed(8192)
+    let n = Curl.header(w.raw, name, mut out.slice_mut(0, 8192))
+    out.to_str_range(0, n) ?? ""
+}
+
+fn Wire.status(w: Wire) -> i64 needs { Curl } { Curl.status(w.raw) }
+
+const WINDOW: u64 = 262144
+
+fn Wire.next(w: Wire, mut out: std.bytes.Bytes) -> i32 needs { Curl } {
+    Curl.next(w.raw, mut out.slice_mut(0, WINDOW))
+}
