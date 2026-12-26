@@ -59,6 +59,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self, send_body):
         path = urlsplit(self.path).path
+        if path == "/tail":
+            # The prefix is complete. A single conditional byte is enough.
+            if self.headers.get("Range") != "bytes=2-" or self.headers.get("If-Range") != '"stable"':
+                return self._send(416, {"Content-Range": "bytes */3"}, send_body=send_body)
+            return self._send(206, {"ETag": '"stable"', "Content-Range": "bytes 2-2/3"},
+                              b"d", send_body=send_body)
         if path == "/redirect":
             return self._send(302, {"Location": "/file"}, send_body=send_body)
         if path == "/busy":

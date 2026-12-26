@@ -84,8 +84,11 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
     defer Wire.close(move wire)
     let buf = std.bytes.Bytes.zeroed(WINDOW)
     let resume = !validator.is_empty()
+    // A crash can land after the last write but before publication. Request
+    // the final byte again so the usual strong-validator checks still apply.
+    let start = if bytes > 0 && bytes == previous.size { bytes - 1 } else { bytes }
     loop {
-        let range = if resume { "$bytes-" } else { "" }
+        let range = if resume { "$start-" } else { "" }
         let header = if resume { "If-Range: $validator" } else { "" }
         wire.start(Request { url: url.clone(), range, header, follow: true })?
         let n = wire.read(mut buf, stopped)?
@@ -98,14 +101,14 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         let expected = length
         if status == 206 {
             if !resume { fail fault("Unexpected partial response") }
-            let good = moro.resume_range(wire.header(c"Content-Range"), bytes, length)
+            let good = moro.resume_range(wire.header(c"Content-Range"), start, length)
             if good.is_none() || tag != validator || previous.endpoint != endpoint ||
                 (previous.size != 0 && good != .Some(previous.size)) {
                 resume = false
                 continue
             }
             expected = good
-            offset = bytes
+            offset = start
         } else if status == 200 {
             // Invalidate the old prefix before installing a validator for a new object.
             io(try std.sys.Fs.truncate(fd, 0))?
