@@ -1,0 +1,74 @@
+namespace desk
+
+fn journal_checks(path: str) needs { Library } fails { Fault } {
+    let file = "$path/state.db"
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let samples: Vec<Item> = Vec.new()
+    for i in 0..5 {
+        let source = Source { url: "https://example.net/archive/$i?private=OnlyForTests" }
+        samples.push(Item { host: if i == 0 { "mega.nz" } else { "example.net" },
+            source, name: "Batch.part${i + 1}.rar" })
+    }
+    let id: u64 = 0
+    if true {
+        let db = Store.open(file)?
+        defer Store.close(move db)
+        let q = db.load(path)?
+        assert q.jobs.is_empty()
+        assert q.add(db, mut vault, samples)? == 5
+        assert q.add(db, mut vault, samples)? == 0
+        id = q.jobs[0].id
+        if move (try vault.open(id, q.jobs[1].sealed)) is .Ok(_) { fail fault("Wrong row accepted") }
+        let other = Vault { temporary: true }
+        defer Vault.close(move other)
+        if move (try other.open(id, q.jobs[0].sealed)) is .Ok(_) { fail fault("Wrong key accepted") }
+        let code = q.jobs[0].sealed.clone()
+        let corrupt = "AAAA${code[4..]}"
+        if move (try vault.open(id, corrupt)) is .Ok(_) { fail fault("Tampered row accepted") }
+        for i in 0..4 {
+            let item = q.jobs[i].prepare(db, mut vault)?
+            assert item.url == samples[i].source.url
+            let job = q.jobs[i].clone()
+            let fd = job.stage.open()?
+            defer std.sys.Fs.close_quiet(move fd)
+            write_block(fd, 0, std.bytes.of_str("new"))?
+            if i == 0 { continue }
+            job.size = 3
+            job.phase = .Publishing
+            job.target = "$path/${job.name}"
+            db.save(job)?
+            if i == 1 { assert job.stage.publish(job.target, 3)? }
+            if i == 2 { io(try std.sys.write_text(job.target, "old"))? }
+            if i == 3 { job.stage.discard() }
+        }
+        q.jobs[4].phase = .Paused
+        db.save(q.jobs[4])?
+        db.settings(q.prefs)?
+        if move (try Store.open(file)) is .Ok(other_db) {
+            Store.close(move other_db)
+            fail fault("Concurrent queue writer opened")
+        }
+    }
+    let db = Store.open(file)?
+    defer Store.close(move db)
+    let q = db.load("")?
+    assert q.jobs.len() == 5 && q.prefs.destination == path
+    q.recover(db)?
+    assert q.jobs[0].bytes == 3 && q.jobs[0].phase == .Queued
+    assert q.jobs[1].phase == .Done && q.jobs[1].finished > 0
+    assert q.jobs[2].phase == .Queued && q.jobs[2].target.is_empty()
+    assert q.jobs[3].phase == .Failed
+    assert q.jobs[4].phase == .Paused
+    assert vault.open(id, q.jobs[0].sealed)?.url == samples[0].source.url
+    q.failed(db, 0, quota(120))?
+    assert q.choose(seconds()) == .Some(2)
+    assert q.choose(seconds() + 121) == .Some(0)
+    q.jobs[2].publish(db, Receipt { size: 3, name: "" })?
+    assert q.jobs[2].target.ends_with("Batch.part3-1.rar")
+    assert (std.sys.Fs.read_text("$path/Batch.part3.rar") ?? "") == "old"
+    q.jobs[0].stage.discard()
+    let fresh = db.load("")?
+    assert fresh.jobs[2].phase == .Done
+    assert fresh.prefs.mega_after == q.prefs.mega_after
+}

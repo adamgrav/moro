@@ -1,0 +1,58 @@
+namespace desk
+
+pub shareable extern service Keys {
+    fn key(ephemeral: i32, create: i32) -> u64 = "moro_link_key";
+    fn release(key: u64) = "moro_key_release";
+    fn box(key: u64, seal: i32, input: [u8], mut out: [u8]) -> u64 = "moro_key_box";
+    fn digest(input: [u8], mut out: [u8]) = "moro_fingerprint";
+}
+
+@derive(std.Json)
+struct Reference { id: u64, source: Source }
+
+linear struct Vault {
+    handle: u64 = 0
+    temporary: bool = false
+}
+
+fn Vault.unlock(mut v: Vault, create: bool) needs { Keys } fails { Fault } {
+    if v.handle != 0 { return }
+    v.handle = Keys.key(if v.temporary { 1 } else { 0 }, if create { 1 } else { 0 })
+    if v.handle == 0 { fail fault("Couldn't open Moro’s download key in Keychain") }
+}
+
+fn Vault.close(move v: Vault) needs { Keys } {
+    let Vault { handle, temporary: _ } = move v
+    if handle != 0 { Keys.release(handle) }
+}
+
+fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys } fails { Fault } {
+    v.unlock(true)?
+    let plain = std.json.encode(Reference { id, source: source.clone() })
+    let cap = plain.len() + 256
+    let out = std.bytes.Bytes.zeroed(cap)
+    let n = Keys.box(v.handle, 1, std.bytes.of_str(plain), mut out.slice_mut(0, cap))
+    if n == 0 { fail fault("Couldn't protect the link") }
+    std.enc.base64_str(out.view_range(0, n), .Standard)
+}
+
+fn Vault.open(mut v: Vault, id: u64, sealed: str) -> Source needs { Keys } fails { Fault } {
+    v.unlock(false)?
+    let message = fault("Can't unlock this saved link. Add it again.")
+    let data = std.enc.base64_decode_vec(std.bytes.of_str(sealed), .Standard) ?? fail message
+    let out = std.bytes.Bytes.zeroed(data.len())
+    defer out.zeroize()
+    let n = Keys.box(v.handle, 0, data, mut out.slice_mut(0, data.len()))
+    if n == 0 { fail message }
+    let item = std.json.decode_bytes<Reference>(out.view_range(0, n)) ?? fail message
+    if item.id != id { fail message }
+    item.source
+}
+
+fn fingerprint(src: Source) -> str needs { Keys } {
+    // A folder child and its individual public link identify the same file.
+    let key = if !src.id.is_empty() { "mega/${src.id}" } else { src.url.clone() }
+    let hash = std.bytes.Bytes.zeroed(32)
+    Keys.digest(std.bytes.of_str(key), mut hash.slice_mut(0, 32))
+    std.enc.base64_str(hash.view_of(), .UrlNoPad)
+}

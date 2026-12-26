@@ -64,6 +64,8 @@ fn Stage.make(destination: str) -> Stage needs { std.sys.Fs, std.sys.Random } fa
 
 fn Stage.owned(s: Stage) -> bool needs { std.sys.Fs } {
     if s.dir.is_empty() || s.folder == 0 { return false }
+    let leaf = std.path.file_name(s.dir) ?? return false
+    if !leaf.starts_with(".moro-") || leaf.len() != 38 { return false }
     let .Some(stat) = present(s.dir) else { return false }
     stat.kind == .Dir && stat.inode == s.folder && stat.dev == s.dev
 }

@@ -63,7 +63,9 @@ fn snapshot(p: Part, input: str, stopped: () -> bool) needs { Extraction } fails
     }
 }
 
-fn decode_archive(tool: Decoder, input: str, output: str, entry: str, password: str, stopped: () -> bool) needs { Extract, std.sys.Clock } fails { Fault } {
+struct InputSet { dir: str, first: str }
+
+fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool) needs { Extract, std.sys.Clock } fails { Fault } {
     if password.len() >= 1024 || password.contains("\r") || password.contains("\n") || password.contains("\0") {
         fail fault("Unsupported archive password")
     }
@@ -71,8 +73,8 @@ fn decode_archive(tool: Decoder, input: str, output: str, entry: str, password: 
     provide { std.mem.Arena } {
         let dst = std.ffi.CStr.from_str(output) ?? fail err
         let child = Extract.open(std.ffi.CStr.from_str(tool.profile) ?? fail err,
-            std.ffi.CStr.from_str(tool.bin) ?? fail err, std.ffi.CStr.from_str(input) ?? fail err,
-            dst, std.ffi.CStr.from_str("$input/$entry") ?? fail err, std.bytes.of_str("$password\n"))
+            std.ffi.CStr.from_str(tool.bin) ?? fail err, std.ffi.CStr.from_str(parts.dir) ?? fail err,
+            dst, std.ffi.CStr.from_str("${parts.dir}/${parts.first}") ?? fail err, std.bytes.of_str("$password\n"))
         if child == 0 { fail err }
         defer Extract.close(child)
         let log = std.bytes.Bytes.new()
@@ -141,7 +143,7 @@ fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) 
         if stopped() { fail fault("Stopped") }
         snapshot(archive.parts[i], input, stopped)?
     }
-    decode_archive(tool, input, output, name, password, stopped)?
+    decode_archive(tool, InputSet { dir: input, first: name }, output, password, stopped)?
     inspect_tree(output, stopped)?
     for i in 0..10000 {
         if stopped() { fail fault("Stopped") }

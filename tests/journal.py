@@ -1,0 +1,26 @@
+"""A fresh EC key in memory. Nothing is written to the user's Keychain."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+def verify(binary):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp).resolve() / "Moro's Queue"
+        path.mkdir()
+        result = subprocess.run([binary, "http://127.0.0.1:1", str(path), "journal"],
+                                capture_output=True, timeout=15)
+        assert result.returncode == 0, result
+        assert not list(path.glob(".moro-*"))
+        assert (path / "Batch.part2.rar").read_bytes() == b"new"
+        assert (path / "Batch.part3.rar").read_bytes() == b"old"
+        assert (path / "Batch.part3-1.rar").read_bytes() == b"new"
+        for db in path.glob("state.db*"):
+            assert b"OnlyForTests" not in db.read_bytes()
+            assert b"https://example.net" not in db.read_bytes()
+    print("Queue, restart and encryption checks passed")
+
+
+if __name__ == "__main__":
+    verify(sys.argv[1])

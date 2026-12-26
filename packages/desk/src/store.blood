@@ -1,0 +1,133 @@
+namespace desk
+
+pub shareable extern service SQL {
+    fn open(path: std.ffi.CStr, mut db: u64, flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2";
+    fn close(db: u64) -> i32 = "sqlite3_close";
+    fn exec(db: u64, query: std.ffi.CStr, cb: u64, arg: u64, msg: u64) -> i32 = "sqlite3_exec";
+    fn prepare(db: u64, query: std.ffi.CStr, bytes: i32, mut stmt: u64, tail: u64) -> i32 = "sqlite3_prepare_v2";
+    fn bind_num(stmt: u64, pos: i32, value: i64) -> i32 = "sqlite3_bind_int64";
+    fn bind_string(stmt: u64, pos: i32, text: std.ffi.CStr, n: i32, destructor: u64) -> i32 = "sqlite3_bind_text";
+    fn step(stmt: u64) -> i32 = "sqlite3_step";
+    fn number(stmt: u64, pos: i32) -> i64 = "sqlite3_column_int64";
+    fn string(stmt: u64, pos: i32) -> Option<str> = "sqlite3_column_text";
+    fn end(stmt: u64) -> i32 = "sqlite3_finalize";
+}
+
+@derive(std.Json, Copy, Eq)
+enum Phase { Queued, Busy, Paused, Waiting, Publishing, Done, Failed }
+
+@derive(std.Json)
+struct Job {
+    id: u64
+    name: str
+    host: str
+    group: str = ""
+    folder: str
+    fingerprint: str
+    sealed: str
+    phase: Phase = .Queued
+    stage: Stage = Stage {}
+    target: str = ""
+    size: u64 = 0
+    bytes: u64 = 0
+    priority: u64 = 0
+    after: u64 = 0
+    failures: u64 = 0
+    issue: str = ""
+    extracted: str = ""
+    finished: u64 = 0
+}
+
+@derive(std.Json)
+struct Prefs {
+    destination: str
+    parallel: u64 = 3
+    per_host: u64 = 2
+    automatic: bool = true
+    mega_after: u64 = 0
+    appearance: u64 = 0
+}
+
+struct Queue {
+    prefs: Prefs
+    jobs: Vec<Job>
+}
+
+linear struct Store { handle: u64 }
+
+fn checked(rc: i32) fails { Fault } {
+    if rc == 0 { return }
+    if rc == 5 || rc == 6 { fail fault("The queue is open in another copy of Moro") }
+    if rc == 13 { fail fault("Disk full. Couldn't save the queue.") }
+    fail fault("Couldn't access the queue (SQLite $rc)")
+}
+
+fn Store.run(db: Store, sql: std.ffi.CStr) needs { SQL } fails { Fault } {
+    checked(SQL.exec(db.handle, sql, 0, 0, 0))?
+}
+
+fn Store.close(move db: Store) needs { SQL } { let Store { handle } = move db; let _ = SQL.close(handle) }
+
+fn Store.open(path: str) -> Store needs { SQL } fails { Fault } {
+    provide { std.mem.Arena } {
+        let handle: u64 = 0
+        let file = std.ffi.CStr.from_str(path) ?? fail fault("Invalid queue location")
+        let rc = SQL.open(file, mut handle, 6, 0)
+        let db = Store { handle }
+        errdefer Store.close(move db)
+        checked(rc)?
+        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
+        db
+    }
+}
+
+fn Store.prepare(db: Store, query: std.ffi.CStr) -> u64 needs { SQL } fails { Fault } {
+    let stmt: u64 = 0
+    checked(SQL.prepare(db.handle, query, -1, mut stmt, 0))?
+    stmt
+}
+
+fn Store.write(db: Store, id: u64, json: str) needs { SQL } fails { Fault } {
+    let stmt = db.prepare(if json.is_empty() { c"DELETE FROM queue WHERE id=?" }
+        else { c"INSERT OR REPLACE INTO queue(id,payload) VALUES(?,?)" })?
+    defer { let _ = SQL.end(stmt) }
+    checked(SQL.bind_num(stmt, 1, id.to_i64()))?
+    if !json.is_empty() {
+        provide { std.mem.Arena } {
+            let text = std.ffi.CStr.from_str(json) ?? fail fault("Invalid queue record")
+            checked(SQL.bind_string(stmt, 2, text, -1, std.u64.MAX))?
+        }
+    }
+    let rc = SQL.step(stmt)
+    if rc != 101 { checked(rc)? }
+}
+
+fn Store.save(db: Store, job: Job) needs { SQL } fails { Fault } {
+    db.write(job.id, std.json.encode(job))?
+}
+
+fn Store.settings(db: Store, prefs: Prefs) needs { SQL } fails { Fault } {
+    db.write(0, std.json.encode(prefs))?
+}
+
+fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault } {
+    let stmt = db.prepare(c"SELECT id,payload FROM queue ORDER BY id")?
+    defer { let _ = SQL.end(stmt) }
+    let q = Queue { prefs: Prefs { destination: destination.clone() }, jobs: Vec.new() }
+    let bad = fault("Invalid queue record. The original database is untouched.")
+    loop {
+        let rc = SQL.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { checked(rc)?; fail bad }
+        let id = SQL.number(stmt, 0)
+        let json = SQL.string(stmt, 1) ?? fail bad
+        if id == 0 {
+            q.prefs = std.json.decode<Prefs>(json) ?? fail bad
+        } else {
+            let record = std.json.decode<Job>(json) ?? fail bad
+            if id < 0 || record.id != id.to_u64() { fail bad }
+            q.jobs.push(move record)
+        }
+    }
+    q
+}

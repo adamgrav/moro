@@ -6,11 +6,11 @@ Package {
     caps: [.Fs, .Env, .Process, .Stdio, .Scheduler, .Clock, .Random, .Net]
     deps: [Dep { name: "moro" }]
     ffi: Ffi {
-        symbols: ["moro_*", "renamex_np", "fsetxattr", "CCCrypt*", "htmlReadMemory", "xml*", "fclonefileat", "fchmod"]
+        symbols: ["moro_*", "renamex_np", "fsetxattr", "CCCrypt*", "htmlReadMemory", "xml*", "fclonefileat", "fchmod", "sqlite3_*"]
         macos: Link {
-            c_sources: ["native/curl.c", "native/spawn.c"]
+            c_sources: ["native/curl.c", "native/spawn.c", "native/key.c"]
             libs: ["curl", "sqlite3", "xml2"]
-            frameworks: ["AppKit", "Security", "QuartzCore"]
+            frameworks: ["AppKit", "Security", "CoreFoundation", "QuartzCore"]
         }
     }
 }
