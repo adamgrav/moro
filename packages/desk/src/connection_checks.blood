@@ -53,7 +53,13 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.network(bus, Connection { disconnected: true })
     assert bus.stopped(id) && bus.stopped(other)
     s.group_control(bus, db, [0], "Downloads", true)?
-    assert !s.interrupted.contains(id) && db.load(path)?.jobs[0].phase == .Paused
+    // A quit before the writer acknowledges cancellation must keep the
+    // folder pause. An unrelated interrupted transfer can resume.
+    let restored = db.load(path)?
+    restored.recover(db)?
+    assert !s.interrupted.contains(id) && restored.jobs[0].phase == .Paused
+    let .Some(owner) = restored.group_pauses.get_view(id) else { fail fault("Missing pause owner") }
+    assert owner == "Downloads" && restored.jobs[1].phase == .Queued
     s.apply(bus, db, mut vault, .Problem { id, issue: canceled() })?
     s.apply(bus, db, mut vault, .Problem { id: other, issue: temporary() })?
     assert s.q.jobs[0].phase == .Paused && s.q.jobs[1].phase == .Queued
@@ -167,6 +173,41 @@ fn exercise_connection(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ba
             lap += 1
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 2000000 })
+    }
+}
+
+// The origin pauses after a partial write and moves the root out of
+// the way. A replacement at the same path must not receive any writes.
+fn exercise_replacement(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let item = Item { name: "transfer", source: Source { url: "$base/transfer" }, host: "127.0.0.1" }
+    assert s.q.add_to(db, mut vault, [item], "$dir/destination", Location {})? == 1
+    let began = std.sys.Clock.now()
+    let checked = false
+    loop {
+        if std.sys.Clock.now() - began > 16000000000 { fail fault("Replacement test stalled") }
+        s.tick(bus, db, mut vault)?
+        let job = s.q.jobs[0]
+        if job.phase == .Failed { fail fault(job.issue) }
+        if job.phase == .Done {
+            assert checked && job.sealed.is_empty() && job.target.ends_with("/transfer-1")
+            return
+        }
+        if job.phase == .Waiting {
+            assert job.wait_reason == .Volume && job.failures == 0
+            if !checked {
+                // A notification about a different folder must not admit
+                // this job. Force the check during the replacement window.
+                s.volumes_changed = true
+                s.tick(bus, db, mut vault)?
+                assert s.writers.is_empty() && s.q.jobs[0].phase == .Waiting
+                assert db.load(dir)?.jobs[0].wait_reason == .Volume
+                io(try std.sys.write_text("$dir/waiting", "1"))?
+                checked = true
+            }
+            if present("$dir/back").is_some() { s.volumes_changed = true }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
 }
 
