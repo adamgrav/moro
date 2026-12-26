@@ -27,7 +27,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
             let .Expand { id, run, archive, decoder: tool, password } = task else { fail fault("Unexpected task") }
             assert password.is_empty()
             run.decode(tool, archive, password, { => false })?
-            s.apply(bus, db, .Expanded { id })?
+            s.apply(bus, db, mut vault, .Expanded { id })?
         }
         let fresh = db.load(root)?
         let job = fresh.jobs[0]

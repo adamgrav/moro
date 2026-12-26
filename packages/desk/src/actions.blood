@@ -58,7 +58,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     if mode == .Paste && ok {
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
-        s.inspect(bus, raw)
+        s.inspect(bus, db, mut vault, raw, true, 0)?
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
@@ -181,7 +181,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             paste_text(board)
         }
         else { "" }
-        if text.is_empty() { ui.present(paste_sheet(theme(ui.dark))) } else { s.inspect(bus, text) }
+        if text.is_empty() { ui.present(paste_sheet(theme(ui.dark))) } else { s.inspect(bus, db, mut vault, text, true, 0)? }
     } else if action == SETTINGS {
         ui.present(settings_sheet(theme(ui.dark), s.q.prefs))
     } else if action == BROWSE {

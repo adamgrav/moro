@@ -20,6 +20,9 @@ struct Item {
     size: u64 = 0
     known_parts: u64 = 0
     listed: bool = false
+    saved_id: u64 = 0
+    collection: str = ""
+    refresh: str = ""
 }
 
 struct Ticket {

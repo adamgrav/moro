@@ -35,7 +35,7 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
 fn exercise_silent(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, pause: bool) needs { Library } fails { Fault } {
     let candidate = Item { name: "silent", source: Source { url: "$base/silent" }, host: "127.0.0.1" }
     assert s.q.add(db, mut vault, [candidate])? == 1
-    s.inspect(bus, "https://lnk.snahp.eu/challenge")
+    s.inspect(bus, db, mut vault, "https://lnk.snahp.eu/challenge", true, 0)?
     let start = std.sys.Clock.now()
     loop {
         if std.sys.Clock.now() - start > 2000000000 { fail fault("Silent server blocked pause") }
@@ -53,7 +53,7 @@ fn exercise_quota(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs {
     let first = s.q.jobs.is_empty()
     if first {
         s.q.prefs.parallel = 1
-        s.inspect(bus, std.sys.Fs.read_text("${s.q.prefs.destination}/links") ?? fail fault("Missing links"))
+        s.inspect(bus, db, mut vault, std.sys.Fs.read_text("${s.q.prefs.destination}/links") ?? fail fault("Missing links"), true, 0)?
     } else {
         assert s.q.jobs.len() == 4 && s.q.jobs[0].phase == .Waiting && s.q.prefs.mega_after > 0
         s.q.prefs.parallel = 4
@@ -88,7 +88,7 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
     if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
-    s.inspect(bus, input)
+    s.inspect(bus, db, mut vault, input, true, 0)?
     let start = std.sys.Clock.now()
     let paused = false
     let resumed = false
@@ -134,7 +134,7 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
 
 // Known password for Cmdr's public synthetic RAR fixtures.
 fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
-    s.inspect(bus, "$base/Film.part3.rar\n$base/Film.part1.rar\n$base/Film.part2.rar")
+    s.inspect(bus, db, mut vault, "$base/Film.part3.rar\n$base/Film.part1.rar\n$base/Film.part2.rar", true, 0)?
     let start = std.sys.Clock.now()
     let answered = false
     loop {

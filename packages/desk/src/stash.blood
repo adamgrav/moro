@@ -1,0 +1,305 @@
+namespace desk
+
+// A bookmark has no transfer state, stage or destination. Even an interrupted
+// lookup can only schedule inspection, never a download.
+@derive(std.Json, Copy, Eq)
+enum SavedState { Checking, Ready, Blocked }
+
+@derive(std.Json)
+struct Saved {
+    id: u64
+    state: SavedState
+    name: str
+    host: str
+    sealed: str
+    fingerprint: str
+    group: str = ""
+    size: u64 = 0
+    collection: str = ""
+    known_parts: u64 = 0
+    issue: str = ""
+    batch: u64 = 0
+    replaces: u64 = 0
+}
+
+fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
+    let last = if q.jobs.is_empty() { 0 } else { q.jobs[q.jobs.len() - 1].id }
+    std.num.max(q.next_id, std.num.max(last + 1, seconds() * 1000000))
+}
+
+// Commit the entire edit before changing the view or starting inspection.
+fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>) needs { SQL } fails { Fault } {
+    let kept: u64 = 0
+    for entry in q.stash { if !drop.contains(entry.id) { kept += 1 } }
+    if kept + fresh.len() > MAX_ROWS { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for id in drop.items_view() { db.record(true, id, "")? }
+    for saved in fresh { db.record(true, saved.id, std.json.encode(saved))? }
+    db.run(c"COMMIT")?
+    q.stash.retain({ entry => !drop.contains(entry.id) })
+    for saved in fresh {
+        q.next_id = std.num.max(q.next_id, saved.id + 1)
+        q.stash.push(saved.clone())
+    }
+}
+
+fn saved_link(mut vault: Vault, id: u64, link: str, reason: str) -> Saved needs { Crypto, Keys } fails { Fault } {
+    let host = "Web"
+    let name = "Link"
+    if moro.address(link) is .Some(addr) {
+        host = addr.host.clone()
+        name = match addr.provider {
+            .Mega => if addr.path.starts_with("/folder/") || addr.path.starts_with("/#F!") { "MEGA folder" } else { "MEGA link" }
+            .Snahp => "Protected post"
+            .Direct => addr.name()
+        }
+    }
+    let sealed = vault.seal(id, Source { url: link.clone() })?
+    Saved { id, sealed, host, name, fingerprint: digest(link), issue: reason.clone(),
+        state: if reason.is_empty() { .Checking } else { .Blocked } }
+}
+
+fn Saved.item(entry: Saved, mut vault: Vault) -> Item needs { Keys } fails { Fault } {
+    if entry.state != .Ready { fail fault("Resolve this link before downloading") }
+    let source = vault.open(entry.id, entry.sealed)?
+    // Only Stash retains the enclosing public share URL for a refresh.
+    let refresh = if !source.folder.is_empty() { std.mem.replace(mut source.url, "") } else { "" }
+    Item { source, refresh, saved_id: entry.id, collection: entry.collection.clone(),
+        name: entry.name.clone(), host: entry.host.clone(), size: entry.size,
+        path: entry.group.clone(), known_parts: entry.known_parts }
+}
+
+fn volume_key(collection: str, path: str, name: str) -> str {
+    let .Some(v) = moro.volume(name) else { return "" }
+    if v.series == .Single { return "" }
+    let kind = if v.series == .Rar { "rar" } else if v.series == .Part { "part" } else { "split" }
+    "$kind/$collection/$path/${v.group}"
+}
+
+fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
+    let counts: Map<str, u64> = Map.new()
+    for item in mut b.items {
+        item.collection = if item.source.folder.is_empty() { "$batch" } else { digest(item.source.folder) }
+        let key = volume_key(item.collection, item.path, item.name)
+        if key.is_empty() { continue }
+        let n = counts.lookup_str(key) ?? 0
+        counts.insert(key, n + 1)
+    }
+    if counts.is_empty() { return }
+    for item in mut b.items {
+        let key = volume_key(item.collection, item.path, item.name)
+        item.known_parts = counts.lookup_str(key) ?? 0
+    }
+}
+
+fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64) needs { Library } fails { Fault } {
+    if text.len() > 4194304 { fail fault("Paste up to 4 MB of text at once") }
+    let encoded = moro.decoded_text(text)
+    let links = moro.links("$text\n$encoded")
+    if links.is_empty() { fail fault("Paste one or more HTTP, MEGA or Snahp links") }
+    if replaces != 0 && links.len() != 1 { fail fault("Choose one replacement link") }
+    if links.len() > MAX_ROWS { fail fault("Paste up to 20,000 links at once") }
+    let batch = s.q.next()
+    let fresh: Vec<Saved> = Vec.new()
+    let pending: Set<str> = Set.new()
+    for entry in s.q.stash {
+        if entry.state == .Checking { let _ = pending.insert_str_view(entry.fingerprint) }
+    }
+    for link in links {
+        if pending.contains(digest(link)) { continue }
+        let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
+        entry.replaces = replaces
+        entry.batch = batch
+        fresh.push(move entry)
+    }
+    if fresh.is_empty() { s.banner = "Already checking these links"; return }
+    s.q.edit_stash(db, Set.new(), move fresh)?
+    s.check_pending = true
+    if review { let _ = s.reviews.insert(batch) }
+    s.changed = true
+    s.banner = "Saved to Stash"
+    s.next_inspection(bus, mut vault)?
+}
+
+// One inspection owns the answer channel. More pastes wait durably by batch.
+// Relaunch never reconstructs an ephemeral password or a review sheet.
+fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { Keys } fails { Fault } {
+    if !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked || !s.check_pending { return }
+    let links: Vec<str> = Vec.new()
+    let batch: u64 = 0
+    for entry in s.q.stash {
+        if entry.state != .Checking { continue }
+        if batch == 0 { batch = entry.batch }
+        if batch != entry.batch { continue }
+        let source = vault.open(entry.id, entry.sealed)?
+        links.push(source.url.clone())
+    }
+    if links.is_empty() { s.check_pending = false; return }
+    s.scanning = batch
+    s.checking = "Checking links…"
+    s.changed = true
+    let _ = bus.tools.send(.Inspect { links })
+}
+
+fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch: Batch, canceled: bool) needs { Library } fails { Fault } {
+    let drop: Set<u64> = Set.new()
+    let fresh: Vec<Saved> = Vec.new()
+    let blocked: Map<str, u64> = Map.new()
+    let known: Map<str, u64> = Map.new()
+    let listed: Set<str> = Set.new()
+    let replacement: u64 = 0
+    for job in s.q.jobs { let _ = listed.insert_str_view(job.fingerprint) }
+    for i in 0..s.q.stash.len() {
+        let entry = s.q.stash[i]
+        if entry.state == .Checking && entry.batch == s.scanning {
+            let _ = drop.insert(entry.id)
+            replacement = entry.replaces
+            if canceled {
+                let deferred = entry.clone()
+                deferred.issue = "Inspection canceled"
+                deferred.state = .Blocked
+                fresh.push(move deferred)
+            }
+        } else if entry.state == .Ready {
+            known.insert(entry.fingerprint.clone(), i)
+        } else if entry.state == .Blocked {
+            blocked.insert(entry.fingerprint.clone(), entry.id)
+        }
+    }
+    if drop.is_empty() { return }
+    if canceled {
+        s.q.edit_stash(db, drop, move fresh)?
+        s.banner = "Inspection stopped · Retry in Stash"
+        return
+    }
+    batch.identify(s.scanning)
+    let id = s.q.next()
+    let duplicates: u64 = 0
+    for item in mut batch.items {
+        let tag = fingerprint(item.source)
+        if listed.contains(tag) { item.listed = true; duplicates += 1; continue }
+        if known.lookup_str(tag) is .Some(i) {
+            item = s.q.stash[i].item(mut vault)?
+            duplicates += 1
+            continue
+        }
+        let source = item.source.clone()
+        if !source.folder.is_empty() { source.url = item.refresh.clone() }
+        fresh.push(Saved { id, state: .Ready, sealed: vault.seal(id, source)?, fingerprint: tag,
+            name: moro.save_name(item.name, 0), group: item.path.clone(), host: item.host.clone(),
+            size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: s.scanning })
+        item.saved_id = id
+        id += 1
+    }
+    let added = fresh.len()
+    let seen: Set<str> = Set.new()
+    for miss in batch.failed {
+        let tag = digest(miss.link)
+        if !seen.insert_str_view(tag) { continue }
+        if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
+        fresh.push(saved_link(mut vault, id, miss.link, miss.reason)?)
+        id += 1
+    }
+    if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
+    s.q.edit_stash(db, drop, move fresh)?
+    let issues = batch.failed.len()
+    s.banner = if issues > 0 { "$added saved · $issues need attention" }
+        else if duplicates > 0 { "$added saved · $duplicates already listed" }
+        else { "$added saved to Stash" }
+}
+
+fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
+    let canceled = bus.stopped(0)
+    bus.clear(0)
+    let review = s.reviews.remove(s.scanning)
+    s.checking = ""
+    s.complete_scan(db, mut vault, mut batch, canceled) catch { Fault { message, .. } => {
+        s.inspection_blocked = true
+        s.notice = message.clone()
+        return
+    } }
+    s.scanning = 0
+    if review && !canceled && !batch.items.is_empty() { s.result = .Some(move batch) }
+}
+
+// Undo holds only sealed rows. A second edit replaces the undo slot.
+fn Session.unstash(mut s: Session, db: Store, ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
+    let removed: Vec<Saved> = Vec.new()
+    for entry in s.q.stash {
+        if !ids.contains(entry.id) { continue }
+        if entry.state == .Checking && s.scanning == entry.batch {
+            fail fault("Cancel the active inspection before removing this link.")
+        }
+        removed.push(entry.clone())
+    }
+    if removed.is_empty() { return }
+    s.q.edit_stash(db, ids, Vec.new())?
+    s.undo = move removed
+    s.undo_until = seconds() + 12
+    s.banner = if s.undo.len() == 1 { "Removed from Stash" } else { "${s.undo.len()} removed from Stash" }
+    s.changed = true
+}
+
+fn Session.restore(mut s: Session, db: Store) needs { SQL, std.sys.Clock } fails { Fault } {
+    if s.undo.is_empty() || seconds() >= s.undo_until { return }
+    let known: Set<str> = Set.new()
+    for j in s.q.jobs { let _ = known.insert_str_view(j.fingerprint) }
+    for entry in s.q.stash { let _ = known.insert_str_view(entry.fingerprint) }
+    let saved: Vec<Saved> = Vec.new()
+    for entry in s.undo {
+        if !known.contains(entry.fingerprint) { saved.push(entry.clone()) }
+    }
+    let n = saved.len()
+    s.q.edit_stash(db, Set.new(), move saved)?
+    s.q.stash.sort_by_key({ entry => entry.id })
+    s.undo.clear()
+    s.banner = if n == 0 { "Already in the list" } else { "$n restored to Stash" }
+    s.changed = true
+    s.check_pending = true
+}
+
+fn Saved.needs_link(entry: Saved) -> bool {
+    entry.issue == "MEGA link no longer available" || entry.issue == "Check the MEGA link and its key" ||
+        entry.issue == "MEGA denied access" || entry.issue == "Use the original Snahp domain"
+}
+
+fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64) needs { Library } fails { Fault } {
+    let entry = s.q.stash[i].clone()
+    if entry.state == .Checking {
+        if s.scanning == entry.batch { bus.interrupt(0) }
+        else { s.inspection_blocked = false; s.check_pending = true }
+        return
+    }
+    let source = vault.open(entry.id, entry.sealed)?
+    if source.url.is_empty() { fail fault("Paste the original share link to refresh it.") }
+    s.inspect(bus, db, mut vault, source.url, false, if entry.state == .Blocked { entry.id } else { 0 })?
+}
+
+fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {
+    let families: Set<str> = Set.new()
+    let extra: Vec<u64> = Vec.new()
+    for entry in q.stash {
+        if !selected.contains(entry.id) { continue }
+        let key = volume_key(entry.collection, entry.group, entry.name)
+        if !key.is_empty() { let _ = families.insert(move key) }
+    }
+    if families.is_empty() { return extra }
+    for entry in q.stash {
+        if entry.state != .Ready || selected.contains(entry.id) { continue }
+        if families.contains(volume_key(entry.collection, entry.group, entry.name)) { extra.push(entry.id) }
+    }
+    extra
+}
+
+fn Session.start_saved(mut s: Session, db: Store, mut vault: Vault, ids: Set<u64>, path: str) needs { Library } fails { Fault } {
+    let items: Vec<Item> = Vec.new()
+    for entry in s.q.stash {
+        if ids.contains(entry.id) { items.push(entry.item(mut vault)?) }
+    }
+    if items.is_empty() { fail fault("Select files in Stash first") }
+    let count = s.q.add_to(db, mut vault, items, path)?
+    s.schedule = true
+    s.changed = true
+    s.banner = if count == 0 { "Already in Downloads" } else { "" }
+}

@@ -114,8 +114,8 @@ fn paste_fixture(ui: Window) needs { Mac } {
 fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus) needs { Interface } fails { Fault } {
     let begin = std.sys.Clock.now()
     for attempt in 0..2 {
-        s.inspect(bus, if attempt == 0 { "https://lnk.snahp.eu/cancel\nhttps://links.snahp.it/unexpected" }
-            else { "https://lnk.snahp.eu/skip\nhttps://example.net/another" })
+        s.inspect(bus, db, mut vault, if attempt == 0 { "https://lnk.snahp.eu/cancel\nhttps://links.snahp.it/unexpected" }
+            else { "https://lnk.snahp.eu/skip\nhttps://example.net/another" }, true, 0)?
         let dismissed = false
         loop {
             let frame = Mac.pool()

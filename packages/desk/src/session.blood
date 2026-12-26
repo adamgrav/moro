@@ -15,6 +15,13 @@ struct Session {
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
     locked: u64 = 0
+    scanning: u64 = 0
+    reviews: Set<u64> = Set.new()
+    inspection_blocked: bool = false
+    check_pending: bool = true
+    undo: Vec<Saved> = Vec.new()
+    undo_until: u64 = 0
+    banner: str = ""
     checking: str = ""
     result: Option<Batch> = .None
     prompt: Option<Challenge> = .None
@@ -30,31 +37,6 @@ fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
         if j.phase == .Done && j.pending && j.extracted.is_empty() { pending.push(j.id) }
     }
     Session { q, decoder, rates: Map.new(), pending }
-}
-
-fn Session.inspect(mut s: Session, bus: Bus, text: str) {
-    if !s.checking.is_empty() || s.result.is_some() { return }
-    if text.len() > 4194304 { s.notice = "Paste up to 4 MB of text at once"; return }
-    s.checking = "Checking links…"
-    s.changed = true
-    let _ = bus.tools.send(.Inspect { text: text.clone() })
-}
-
-fn Session.scan_done(mut s: Session, bus: Bus, move batch: Batch) needs { Crypto } {
-    s.checking = ""
-    if bus.stopped(0) { bus.clear(0); return }
-    if batch.items.is_empty() {
-        s.notice = if batch.errors.is_empty() { "No files found" } else { batch.errors[0].clone() }
-        return
-    }
-    // Keep already-listed items in the review so the part count is accurate.
-    // They never contribute to the user's new selection or its byte total.
-    if !s.q.jobs.is_empty() {
-        let known: Set<str> = Set.new()
-        for job in s.q.jobs { let _ = known.insert_str_view(job.fingerprint) }
-        for item in mut batch.items { item.listed = known.contains(fingerprint(item.source)) }
-    }
-    s.result = .Some(move batch)
 }
 
 fn Session.rate(s: Session, id: u64) -> u64 {
@@ -201,7 +183,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
     }
 }
 
-fn Session.apply(mut s: Session, bus: Bus, db: Store, move event: Update) needs { Library } fails { Fault } {
+fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move event: Update) needs { Library } fails { Fault } {
     // Byte counters and the inspection label only repaint visible controls.
     // Rebuilding a sorted or filtered queue is needed on structural changes.
     match event {
@@ -232,7 +214,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, move event: Update) needs 
         .Problem { id, issue } => {
             if s.acknowledge(bus, db, id)? is .Some(i) { s.q.failed(db, i, issue)? }
         }
-        .Listed { batch } => s.scan_done(bus, move batch)
+        .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)
         .Checking { at, of } => { s.checking = "Checking link $at of $of…" }
         .Ask { prompt } => {
             if bus.stopped(0) { let _ = bus.answers.send(.None) }
@@ -257,10 +239,19 @@ fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { L
     loop {
         let next = bus.updates.try_recv()
         match move next {
-            .Ok(event) => s.apply(bus, db, move event)?
+            .Ok(event) => s.apply(bus, db, mut vault, move event)?
             .Err(_) => break
         }
     }
+    if !s.undo.is_empty() && seconds() >= s.undo_until {
+        s.undo.clear()
+        s.banner = ""
+        s.changed = true
+    }
+    s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
+        s.inspection_blocked = true
+        s.notice = message.clone()
+    } }
     s.dispatch(bus, db, mut vault)?
     if s.unpacking == 0 && s.locked == 0 && s.checking.is_empty() {
         while !s.pending.is_empty() {

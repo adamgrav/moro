@@ -1,0 +1,87 @@
+namespace moro
+
+// Build only from rows admitted by the current filters. A folder action
+// therefore never reaches an unrelated sibling hidden by a search.
+// Leaf indices are short-lived. The client owns persistent IDs and keeps
+// expansion by path, separately for the normal and filtered views.
+pub struct Branch {
+    pub key: str = ""
+    pub name: str = ""
+    pub depth: u64 = 0
+    pub index: u64
+    pub section: bool = false
+    pub children: Vec<u64> = Vec.new()
+    pub members: Vec<u64> = Vec.new()
+}
+
+pub fn Branch.folder(b: Branch) -> bool { !b.key.is_empty() && !b.section }
+
+pub struct Outline {
+    pub rows: Vec<Branch> = Vec.new()
+    pub visible: Vec<u64> = Vec.new()
+    roots: Vec<u64> = Vec.new()
+    paths: Map<str, u64> = Map.new()
+}
+
+fn Outline.append(mut tree: Outline, parent: u64, move row: Branch) -> u64 {
+    let at = tree.rows.len()
+    if parent == std.u64.MAX { tree.roots.push(at) }
+    else { tree.rows[parent].children.push(at) }
+    tree.rows.push(move row)
+    at
+}
+
+fn Outline.branch(mut tree: Outline, parent: u64, key: str, name: str, depth: u64, index: u64, section: bool) -> u64 {
+    if tree.paths.lookup_str(key) is .Some(at) { return at }
+    let at = tree.append(parent, Branch { key: key.clone(), name: name.clone(), depth, index, section })
+    tree.paths.insert(key.clone(), at)
+    at
+}
+
+// A destination is a section heading. Files directly inside it have depth
+// zero. For Stash a scope identifies the public share, even if two shares
+// have identical display names. Prefix the scope by length to avoid aliases.
+pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destination: bool) {
+    let parent = std.u64.MAX
+    let depth: u64 = 0
+    let prefix = ""
+    if !path.is_empty() || destination { prefix = "${scope.len()}:$scope" }
+    if destination {
+        parent = tree.branch(parent, prefix, scope, 0, index, true)
+    }
+    if !path.is_empty() {
+        for name in std.text.split(path, "/") {
+            if name.is_empty() { continue }
+            prefix.push("/$name")
+            parent = tree.branch(parent, prefix, name, depth, index, false)
+            tree.rows[parent].members.push(index)
+            depth += 1
+        }
+    }
+    let _ = tree.append(parent, Branch { index, depth })
+}
+
+pub fn Outline.flatten(mut tree: Outline, closed: Set<str>) {
+    tree.visible.clear()
+    let stack = tree.roots.clone()
+    stack.reverse()
+    while !stack.is_empty() {
+        let i = stack.pop() ?? break
+        tree.visible.push(i)
+        let row = tree.rows[i]
+        if row.children.is_empty() || (row.folder() && closed.contains(row.key)) { continue }
+        for j in 0..row.children.len() { stack.push(row.children[row.children.len() - 1 - j]) }
+    }
+}
+
+pub fn Outline.toggle_all(tree: Outline, mut closed: Set<str>) {
+    for row in tree.rows {
+        if row.folder() && closed.contains(row.key) { closed.clear(); return }
+    }
+    for row in tree.rows { if row.folder() { let _ = closed.insert_str_view(row.key) } }
+}
+
+pub fn Outline.toggle(tree: Outline, mut closed: Set<str>, i: u64) {
+    let row = tree.rows[i]
+    if row.folder() && !closed.remove(row.key) { let _ = closed.insert_str_view(row.key) }
+}

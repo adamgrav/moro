@@ -1,0 +1,75 @@
+namespace desk
+
+// Take the worker message out of its channel. This lets us verify exactly
+// what is submitted on restart without contacting any provider.
+fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("No inspection scheduled") }
+    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    preview(Origins {}, links, bus.updates, bus.answers, bus.cancel)
+}
+
+fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    let file = "$path/stash.db"
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let decoder = Decoder { bin: "", profile: "" }
+    let link = "https://example.net/parts/Movie.part1.rar?sig=OnlyForTests"
+    let second = "https://example.net/parts/Movie.part2.rar"
+    let broken = "https://mega.nz/folder/no_key"
+    if true {
+        let db = Store.open(file)?
+        defer Store.close(move db)
+        let s = Session.new(db.load(path)?, decoder.clone())
+        let bus = Bus.new()
+        defer Bus.free(move bus)
+        s.inspect(bus, db, mut vault, "unrelated-paste-text $link\n$second\n$link\n$broken", false, 0)?
+        assert s.q.stash.len() == 3 && s.q.jobs.is_empty()
+        assert bus.jobs.len() == 0 && bus.tools.len() == 1
+        // Quit before the inspection worker replies.
+    }
+    if true {
+        let db = Store.open(file)?
+        defer Store.close(move db)
+        let s = Session.new(db.load(path)?, decoder.clone())
+        let bus = Bus.new()
+        defer Bus.free(move bus)
+        s.tick(bus, db, mut vault)?
+        let batch = mock_listing(bus)?
+        assert batch.items.len() == 2 && batch.failed.len() == 1
+        s.scan_done(bus, db, mut vault, move batch)
+        s.tick(bus, db, mut vault)?
+        assert s.q.stash.len() == 3 && s.result.is_none() && bus.jobs.len() == 0
+        assert s.q.stash[2].needs_link()
+        assert vault.open(s.q.stash[2].id, s.q.stash[2].sealed)?.url == broken
+        s.inspect(bus, db, mut vault, "$link\n$second", false, 0)?
+        s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+        assert s.q.stash.len() == 3
+    }
+    let db = Store.open(file)?
+    defer Store.close(move db)
+    let s = Session.new(db.load(path)?, decoder)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    for _ in 0..3 { s.tick(bus, db, mut vault)? }
+    assert s.q.choose(seconds()).is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(s.q.stash[0].id)
+    assert s.q.extras(ids).len() == 1
+    s.unstash(db, ids)?
+    assert db.load(path)?.stash.len() == 2
+    s.restore(db)?
+    assert db.load(path)?.stash.len() == 3 && s.q.stash[0].item(mut vault)?.source.url == link
+    // INSERT succeeds, then the second half of the transfer fails.
+    db.run(c"CREATE TRIGGER stop_delete BEFORE DELETE ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    assert (try s.start_saved(db, mut vault, ids, path)).is_err()
+    assert db.load(path)?.jobs.is_empty() && db.load(path)?.stash.len() == 3
+    assert s.q.jobs.is_empty() && s.q.stash.len() == 3
+    db.run(c"DROP TRIGGER stop_delete")?
+    s.start_saved(db, mut vault, ids, path)?
+    let q = db.load(path)?
+    assert q.jobs.len() == 1 && q.stash.len() == 2 && q.jobs[0].known_parts == 2
+    let part = q.stash[0].item(mut vault)?
+    assert q.add(db, mut vault, [part])? == 1
+    assert q.stash.len() == 1 && q.jobs.len() == 2 && family(q.jobs[0], q.jobs[1])
+    assert vault.open(q.jobs[1].id, q.jobs[1].sealed)?.url == second
+}

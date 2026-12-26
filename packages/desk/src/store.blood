@@ -56,6 +56,7 @@ struct Prefs {
 struct Queue {
     prefs: Prefs
     jobs: Vec<Job>
+    stash: Vec<Saved> = Vec.new()
     next_id: u64 = 1
 }
 
@@ -82,7 +83,7 @@ fn Store.open(path: str) -> Store needs { SQL } fails { Fault } {
         let db = Store { handle }
         errdefer Store.close(move db)
         checked(rc)?
-        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
+        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
         db
     }
 }
@@ -94,7 +95,14 @@ fn Store.prepare(db: Store, query: std.ffi.CStr) -> u64 needs { SQL } fails { Fa
 }
 
 fn Store.write(db: Store, id: u64, json: str) needs { SQL } fails { Fault } {
-    let stmt = db.prepare(if json.is_empty() { c"DELETE FROM queue WHERE id=?" }
+    db.record(false, id, json)?
+}
+
+fn Store.record(db: Store, stash: bool, id: u64, json: str) needs { SQL } fails { Fault } {
+    let stmt = db.prepare(if stash {
+        if json.is_empty() { c"DELETE FROM stash WHERE id=?" }
+        else { c"INSERT OR REPLACE INTO stash(id,payload) VALUES(?,?)" }
+    } else if json.is_empty() { c"DELETE FROM queue WHERE id=?" }
         else { c"INSERT OR REPLACE INTO queue(id,payload) VALUES(?,?)" })?
     defer { let _ = SQL.end(stmt) }
     checked(SQL.bind_num(stmt, 1, id.to_i64()))?
@@ -134,6 +142,18 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
             if id < 0 || record.id != id.to_u64() { fail bad }
             q.jobs.push(move record)
         }
+    }
+    let bookmarks = db.prepare(c"SELECT id,payload FROM stash ORDER BY id")?
+    defer { let _ = SQL.end(bookmarks) }
+    loop {
+        let rc = SQL.step(bookmarks)
+        if rc == 101 { break }
+        if rc != 100 { checked(rc)?; fail bad }
+        let id = SQL.number(bookmarks, 0)
+        let saved = std.json.decode<Saved>(SQL.string(bookmarks, 1) ?? fail bad) ?? fail bad
+        if id <= 0 || saved.id != id.to_u64() { fail bad }
+        q.next_id = std.num.max(q.next_id, saved.id + 1)
+        q.stash.push(move saved)
     }
     q
 }

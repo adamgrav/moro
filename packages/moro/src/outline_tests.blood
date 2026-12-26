@@ -1,0 +1,59 @@
+namespace moro
+
+test "outline keeps loose files at root and nested folders under each destination" {
+    let tree = Outline {}
+    tree.add(2, "/A", "Show/Season", true)
+    tree.add(8, "/B", "Show/Season", true)
+    tree.add(7, "/A", "", true)
+    tree.add(6, "/A", "Show/Extras", true)
+    tree.add(4, "/A", "Show/Season", true)
+    let closed: Set<str> = Set.new()
+    tree.flatten(closed)
+    assert tree.visible.len() == 12
+    assert tree.rows[tree.visible[0]].section
+    let show = tree.visible[1]
+    assert tree.rows[show].name == "Show" && tree.rows[show].members.len() == 3
+    assert tree.rows[tree.visible[3]].index == 2 && tree.rows[tree.visible[4]].index == 4
+    assert tree.rows[tree.visible[7]].depth == 0 && tree.rows[tree.visible[7]].index == 7
+    tree.toggle(mut closed, show)
+    tree.flatten(closed)
+    assert tree.visible.len() == 7 && tree.rows[tree.visible[2]].index == 7
+    assert tree.rows[tree.visible[6]].index == 8
+}
+
+test "equal titles in separate imports stay independent across filtering and reorder" {
+    let closed: Set<str> = Set.new()
+    let a = Outline {}
+    a.add(0, "one", "Root/Clips", false)
+    a.add(1, "two", "Root/Clips", false)
+    a.toggle(mut closed, 0)
+    let b = Outline {}
+    b.add(1, "two", "Root/Clips", false)
+    b.add(0, "one", "Root/Clips", false)
+    b.flatten(closed)
+    assert b.visible.len() == 4 && b.rows[b.visible[2]].index == 1
+    let filtered = Outline {}
+    filtered.add(0, "one", "Root/Clips", false)
+    filtered.flatten(Set.new())
+    assert filtered.visible.len() == 3
+    b.toggle_all(mut closed)
+    b.flatten(closed)
+    assert b.visible.len() == 6
+    b.toggle_all(mut closed)
+    b.flatten(closed)
+    assert b.visible.len() == 2
+}
+
+test "twenty thousand rows retain sibling order after collapsing a deep branch" {
+    let tree = Outline {}
+    for i in 0..20000 { tree.add(i, "Library", "Scans/Film/Roll ${i % 100}", false) }
+    let closed: Set<str> = Set.new()
+    tree.toggle(mut closed, 1)
+    tree.flatten(closed)
+    assert tree.visible.len() == 2
+    tree.toggle(mut closed, 1)
+    tree.flatten(closed)
+    assert tree.visible.len() == 20102
+    assert tree.rows[tree.visible[4]].index == 100
+    assert tree.rows[tree.visible[20101]].index == 19999
+}

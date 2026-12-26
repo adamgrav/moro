@@ -20,22 +20,25 @@ fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 ne
 
 fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destination: str) -> u64 needs { Library } fails { Fault } {
     let seen: Set<str> = Set.new()
-    let last: u64 = 0
     for job in q.jobs {
         let _ = seen.insert_str_view(job.fingerprint)
-        last = job.id
     }
     let fresh: Vec<Job> = Vec.new()
-    let id = std.num.max(q.next_id, std.num.max(last + 1, seconds() * 1000000))
+    let moved: Set<u64> = Set.new()
+    let id = q.next()
     let batch = "$id"
     for item in items {
         let tag = fingerprint(item.source)
         if !seen.insert_str_view(tag) { continue }
         if q.jobs.len() + fresh.len() >= MAX_ROWS { fail fault("Clear some history before adding more files") }
+        if item.saved_id != 0 {
+            let _ = moved.insert(item.saved_id)
+        }
         let sealed = vault.seal(id, item.source)?
         // A shared folder can be selected incrementally. Independent imports
         // of direct links with identical names must not share archive parts.
-        let collection = if item.source.folder.is_empty() { batch.clone() }
+        let collection = if !item.collection.is_empty() { item.collection.clone() }
+            else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
         fresh.push(Job { id, sealed, collection, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
             size: item.size, group: item.path.clone(), folder: destination.clone() })
@@ -45,7 +48,9 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for job in fresh { db.save(job)? }
+    for key in moved.items_view() { db.record(true, key, "")? }
     db.run(c"COMMIT")?
+    if !moved.is_empty() { q.stash.retain({ entry => !moved.contains(entry.id) }) }
     q.next_id = id
     for job in fresh { q.jobs.push(job.clone()) }
     count
