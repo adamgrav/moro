@@ -1,16 +1,92 @@
 // libcurl has a variadic API and pushes arbitrary chunks at a callback.
 // Expose a bounded pull interface. Blood owns all policy and file I/O.
 #include <curl/curl.h>
+#include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-// A worker can drive several bounded responses with one curl poll.
-// Handles remain on that worker; each owns one reference to the pool.
+// One worker owns all the handles in a pool. libcurl tells us which
+// sockets to watch and when to run the next timer, even during DNS.
 typedef struct {
     CURLM *multi;
     unsigned refs;
+    struct pollfd *sockets;
+    nfds_t count, allocated;
+    uint64_t deadline;
+    int running;
 } Pool;
+
+static uint64_t now_ms(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1000000;
+}
+
+static int schedule_timer(CURLM *multi, long delay, void *ctx) {
+    (void)multi;
+    Pool *p = ctx;
+    p->deadline = delay < 0 ? UINT64_MAX : now_ms() + (uint64_t)delay;
+    return 0;
+}
+
+static int observe_socket(CURL *easy, curl_socket_t fd, int what, void *ctx, void *data) {
+    (void)easy;
+    (void)data;
+    Pool *p = ctx;
+    nfds_t i = 0;
+    while (i < p->count && p->sockets[i].fd != fd) i++;
+    if (what == CURL_POLL_REMOVE || what == CURL_POLL_NONE) {
+        if (i < p->count) p->sockets[i] = p->sockets[--p->count];
+        return 0;
+    }
+    if (i == p->count) {
+        if (p->count == p->allocated) {
+            nfds_t cap = p->allocated + 16;
+            if (cap < p->allocated) return -1;
+            struct pollfd *more = realloc(p->sockets, cap * sizeof(*p->sockets));
+            if (!more) return -1;
+            p->sockets = more;
+            p->allocated = cap;
+        }
+        p->count++;
+    }
+    short events = what == CURL_POLL_IN ? POLLIN : what == CURL_POLL_OUT ? POLLOUT : POLLIN | POLLOUT;
+    p->sockets[i] = (struct pollfd){.fd = fd, .events = events};
+    return 0;
+}
+
+// libcurl calls observe_socket() synchronously during each socket action.
+// Never hold a pointer to a poll entry across such a call.
+static int advance(Pool *p, int buffered) {
+    uint64_t now = now_ms();
+    if (p->deadline <= now) {
+        p->deadline = UINT64_MAX;
+        return curl_multi_socket_action(p->multi, CURL_SOCKET_TIMEOUT, 0, &p->running) == CURLM_OK ? 0 : -2;
+    }
+    // Do not block while the caller has bytes to drain. Keep servicing
+    // other streams so a late quota response is visible immediately.
+    // Between packets return to Blood at least every 100 ms for cancellation.
+    if (buffered && !p->count) return 0;
+    uint64_t ms = buffered ? 0 : p->deadline - now;
+    int n = poll(p->sockets, p->count, ms > 100 ? 100 : (int)ms);
+    if (n < 0) return errno == EINTR ? 0 : -2;
+    while (n-- > 0) {
+        // A callback can remove a socket, move another into its slot or
+        // register a new one. Only the original ready bits still apply.
+        nfds_t i = 0;
+        while (i < p->count && !p->sockets[i].revents) i++;
+        if (i == p->count) break;
+        short bits = p->sockets[i].revents;
+        p->sockets[i].revents = 0;
+        int mask = 0;
+        if (bits & (POLLIN | POLLHUP)) mask |= CURL_CSELECT_IN;
+        if (bits & POLLOUT) mask |= CURL_CSELECT_OUT;
+        if (bits & (POLLERR | POLLNVAL)) mask |= CURL_CSELECT_ERR;
+        if (curl_multi_socket_action(p->multi, p->sockets[i].fd, mask, &p->running) != CURLM_OK) return -2;
+    }
+    return 0;
+}
 
 typedef struct {
     CURL *easy;
@@ -45,14 +121,17 @@ static void detach(Stream *s) {
     s->headers = NULL;
 }
 
+static void free_pool(Pool *pool) {
+    curl_multi_cleanup(pool->multi);
+    free(pool->sockets);
+    free(pool);
+}
+
 void moro_net_free(Stream *s) {
     if (!s) return;
     detach(s);
     if (s->easy) curl_easy_cleanup(s->easy);
-    if (!--s->pool->refs) {
-        curl_multi_cleanup(s->pool->multi);
-        free(s->pool);
-    }
+    if (!--s->pool->refs) free_pool(s->pool);
     free(s);
 }
 
@@ -76,14 +155,17 @@ Stream *moro_net_new(void) {
     if (!pool->multi) { free(pool); return NULL; }
     // Separate connections for concurrent streams, even on HTTP/2 hosts.
     // Keep at most eight storage connections and one API connection per pool.
-    if (curl_multi_setopt(pool->multi, CURLMOPT_PIPELINING, CURLPIPE_NOTHING) != CURLM_OK ||
+    if (curl_multi_setopt(pool->multi, CURLMOPT_SOCKETDATA, pool) != CURLM_OK ||
+        curl_multi_setopt(pool->multi, CURLMOPT_SOCKETFUNCTION, observe_socket) != CURLM_OK ||
+        curl_multi_setopt(pool->multi, CURLMOPT_TIMERDATA, pool) != CURLM_OK ||
+        curl_multi_setopt(pool->multi, CURLMOPT_TIMERFUNCTION, schedule_timer) != CURLM_OK ||
+        curl_multi_setopt(pool->multi, CURLMOPT_PIPELINING, CURLPIPE_NOTHING) != CURLM_OK ||
         curl_multi_setopt(pool->multi, CURLMOPT_MAXCONNECTS, 9L) != CURLM_OK) {
-        curl_multi_cleanup(pool->multi);
-        free(pool);
+        free_pool(pool);
         return NULL;
     }
     Stream *s = make_stream(pool, 256 * 1024);
-    if (!s) { curl_multi_cleanup(pool->multi); free(pool); }
+    if (!s) free_pool(pool);
     return s;
 }
 
@@ -125,12 +207,12 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     return 0;
 }
 
-static int pump(Stream *s, int *running) {
+static int pump(Stream *s) {
     if (s->paused && !s->used) {
         s->paused = 0;
         if (curl_easy_pause(s->easy, CURLPAUSE_CONT) != CURLE_OK) return -2;
     }
-    if (curl_multi_perform(s->pool->multi, running) != CURLM_OK) return -2;
+    if (advance(s->pool, s->used || s->done)) return -2;
     int left;
     CURLMsg *m;
     while ((m = curl_multi_info_read(s->pool->multi, &left))) {
@@ -148,9 +230,8 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
     // The caller's buffer is valid only for this synchronous pump.
     // Peers and partially drained streams keep their private storage.
     int direct = !s->used && capacity >= s->capacity;
-    int running = 0;
     if (direct) s->target = out;
-    int rc = pump(s, &running);
+    int rc = pump(s);
     s->target = s->data;
     if (rc) {
         if (direct) s->used = 0;
@@ -165,8 +246,7 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
         if (s->head == s->used) s->head = s->used = 0;
         return (int)n;
     }
-    if (!s->done && !running) return -2;
-    if (!s->done && curl_multi_poll(s->pool->multi, NULL, 0, 100, NULL) != CURLM_OK) return -2;
+    if (!s->done && !s->pool->running) return -2;
     return s->done;
 }
 

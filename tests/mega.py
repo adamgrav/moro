@@ -119,11 +119,14 @@ def serve(file, mode="", gate=None, *, ranges=None, bytes_per_sec=0):
             offsets.append(start)
             if ranges is not None:
                 ranges.setdefault(int(ticket), []).append((start, end))
-            if mode == "stalled-quota" and start == 0:
-                self._send(200, {}, file.content[:16384], length=end + 1)
-                # The quota reply on another connection must stop this one
-                # even while the first range has no more data available.
-                self.connection.settimeout(4)
+            if mode == "silent-head" and (ticket != "1" or start > 0):
+                return self._send(509, {"X-MEGA-Time-Left": "56"})
+            if mode in ("silent-head", "stalled-quota") and start == 0:
+                # A prefix permits other ranges, so the peer quota must
+                # interrupt it. A header alone must wait for the real timer.
+                silent = mode == "silent-head"
+                self._send(200, {}, b"" if silent else file.content[:16384], length=end + 1)
+                self.connection.settimeout(65 if silent else 4)
                 with contextlib.suppress(ConnectionResetError):
                     self.connection.recv(1)
                 self.close_connection = True

@@ -41,6 +41,12 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Silent loopback connections exercise the full 45-second inactivity timeout.
+test-timeouts: native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/timer-test
+    python3 -Bu tests/network_timer.py .work/timer-test
+
 # Stop the app twice per generated queue while transfers and extraction overlap.
 test-restarts trials="100": native
     mkdir -p .work
