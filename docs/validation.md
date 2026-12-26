@@ -65,7 +65,7 @@ The `just endurance-window` variant runs [the same checks](../packages/desk/src/
 
 A separate adapter check substituted a private, in-process notification center in a temporary copy of [Activity.swift](../packages/desk/native/Activity.swift). It exercised individual and coalesced sleep, wake, mount and unmount messages. The test process released its actual idle-sleep assertion on sleep, could not reacquire it while sleeping, then acquired it after wake. Twenty more start and stop cycles delivered the expected signals. The Mac stayed awake and no system notification was posted.
 
-The release worker completed 100 consecutive mixed recovery trials with two forced exits per trial. Each trial verified the output after restarting alongside a surviving decoder. The window host also passed six batches with forced exits every second batch. These short runs increase the number of interruptions but cannot test elapsed time overnight.
+The adaptive release worker completed 100 consecutive mixed recovery trials with two forced exits per trial. Each trial verified the output after restarting alongside a surviving decoder. Test queues created by both 0.3 and 0.4 also passed the [upgrade checks](../tests/upgrade.py) on this build. The window host also passed six batches with forced exits every second batch. These short runs increase the number of interruptions but cannot test elapsed time overnight.
 
 ### Timing and open observations
 
@@ -152,6 +152,10 @@ Four more paired trials per condition alternated the order of the two adaptive w
 | 740 ms, then 15 ms from file two | 5.07 s | 5.16 s | 109 / 109 |
 
 Rechecking costs a little time when the server recovers. It avoided repeating the first file’s decision on all three subsequent files. The [batch fixture](../tests/batch.py) also verifies that a route change discards the previous decision and the two routes use disjoint connections.
+
+A private AppKit run exercised the real one-minute lifetime in a single process. Seven batches paired a 64 MiB share with a dropped web connection and a ZIP. With 620 ms before each storage response, the first share used ten requests. The second started 27.1 seconds after the first completed and used two. The third started 65.5 seconds after the first completed and used ten again. This shows that a successful recheck did not extend the original observation. The next four batches exercised an immediate response, HTTP 509 with a two-second delay, a new two-request transfer, and a 250 ms interruption after the first 256 KiB. Moro waited 2.45 seconds after the quota response. The stalled transfer fell back to the full window before switching later. All 21 jobs, extracted files and the database passed verification.
+
+An earlier run on a busy machine used ten requests for the second file at 27.3 seconds. A diagnostic replay and the release run above both used two. The original observation has no per-read timings, so it remains unclear which condition prevented the shortcut. Each request still covered a distinct interval.
 
 ### Socket scheduling
 
