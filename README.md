@@ -9,7 +9,7 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.5 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). The first time you add files, Moro uses the login Keychain to protect the saved links. Allow access to your chosen destination and outbound network connections when prompted.
+Moro 0.5 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
 
 ### Save now or review immediately
 
@@ -51,6 +51,11 @@ Keep Moro open. You can hide it with **⌘H** or minimize the window. Closing th
 - **Keep Mac awake while downloading or extracting** requests an idle sleep assertion during active work. The display can sleep. Pauses, quota waits and an empty queue release the assertion. This does not override closing the lid or choosing Sleep.
 - **Notify me when downloads finish or need attention** asks macOS for permission when enabled. Summaries contain counts only. If macOS declines access or can’t accept a delivery, the Downloads footer can still show the counts.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/settings-dark.png">
+  <img src="docs/settings-light.png" alt="Moro settings with both the sleep and notification options switched off" width="514">
+</picture>
+
 | What happened | What to do |
 | --- | --- |
 | The network changed or the Mac slept | Leave the app open. Eligible downloads resume when connectivity returns. A manually paused file stays paused. |
@@ -60,7 +65,7 @@ Keep Moro open. You can hide it with **⌘H** or minimize the window. Closing th
 | A partial file went missing or changed | Restore the original and choose **Retry**, or choose **Start Over** to create a fresh download. The suspect file is left alone. |
 | An archive needs a password | Answer the prompt or retry that archive later. Unrelated transfers and extractions can continue. After a relaunch you’ll need to supply the password again. |
 
-Read the [recovery details](docs/design.md#state-and-recovery) for what happens if Moro stops during a file write or extraction.
+See the suspended queue in [light](docs/queue-wait-light.png) and [dark](docs/queue-wait-dark.png) mode. The [recovery guide](docs/design.md#state-and-recovery) explains what happens if Moro stops during a file write or extraction.
 
 ## What works
 
@@ -111,18 +116,23 @@ open target/Moro.app
 | `just test-core` | Run the portable Blood suite, also supported on x86-64 Linux |
 | `just test` | Run local protocol, recovery, extraction, worker and native UI checks |
 | `just test-rar` | Fetch pinned public test archives and exercise encrypted multipart RAR |
+| `just test-timeouts` | Verify recovery from silent MEGA and HTTP responses at real timeout intervals |
 | `just test-volumes` | Mount two temporary APFS disk images for real disk-full and drive replacement checks |
+| `just test-power` | Verify the idle-sleep assertion and its release without putting the Mac to sleep |
 | `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
 | `just bench-ranges` | Compare MEGA stream counts, latency and independent or shared rate limits on loopback |
+| `just bench-batch` | Verify a 3,000-file web queue and compare four-file MEGA batches at each per-host limit |
 | `just bench-workers` | Measure one worker process against a paced loopback source. [Optional paired comparison](docs/validation.md#same-mac-comparison) |
+| `just bench-window` | Exercise 64 short saves and five sustained transfers in the native window with a private queue |
 | `just bench-idle` | Sample macOS counters with an empty private queue and invisible window |
 | `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
+| `just endurance-window` | Run the same day-long workload through a private, transparent AppKit window |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
 
 ## Under the hood
 
-AppKit, the queue, intake, transfer protocols, MEGA verification, archive handling and the icon are written in Blood. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
+Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
 
 Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive passwords are held for the current attempt in memory and must be re-entered after a restart. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.
