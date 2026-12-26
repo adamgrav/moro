@@ -1,0 +1,52 @@
+namespace moro.tests
+
+fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _i in 0..n {
+        out.push(s)
+    }
+    out
+}
+
+test "cleans unsafe characters and surrounding spaces and dots" {
+    assert(moro.save_name("  a/b\\c:d\ne\u{7f}f  ", 0) == "a_b_c_d_e_f")
+    assert(moro.save_name("... .hidden. ..", 0) == "hidden")
+}
+
+test "falls back for empty, dot and dotdot" {
+    assert(moro.save_name("", 0) == "download")
+    assert(moro.save_name(" . ", 0) == "download")
+    assert(moro.save_name("..", 0) == "download")
+    assert(moro.save_name("///", 0) == "___")
+    assert(moro.save_name("...", 0) == "download")
+}
+
+test "adds suffix before short extension" {
+    assert(moro.save_name("a.tar.gz", 1) == "a.tar-1.gz")
+    assert(moro.save_name("photo.jpeg", 2) == "photo-2.jpeg")
+    assert(moro.save_name("noext", 0) == "noext")
+    assert(moro.save_name("noext", 3) == "noext-3")
+    let long_ext = "a.bbbbbbbbbbbbbbbbb"
+    assert(moro.save_name(long_ext, 4) == "${long_ext}-4")
+}
+
+test "truncates to 240 bytes preserving suffix and short extension" {
+    let stem = repeated("x", 300)
+    let with_ext = moro.save_name("${stem}.mp4", 12)
+    assert(with_ext.len() == 240)
+    assert(with_ext.ends_with("-12.mp4"))
+    let no_ext = moro.save_name(stem, 12)
+    assert(no_ext.len() == 240)
+    assert(no_ext.ends_with("-12"))
+}
+
+test "truncates utf8 on a character boundary" {
+    let name = repeated("é", 200)
+    let out = moro.save_name(name, 7)
+    assert(out.len() <= 240)
+    assert(out.len() % 2 == 0)
+    assert(out.ends_with("-7"))
+    let ext = moro.save_name("${name}.txt", 7)
+    assert(ext.len() <= 240)
+    assert(ext.ends_with("-7.txt"))
+}

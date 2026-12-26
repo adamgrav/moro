@@ -1,0 +1,73 @@
+/// Safe visible filename component for a download.
+namespace moro
+
+const MAX_NAME_BYTES: u64 = 240
+const MAX_EXT_BYTES: u64 = 16
+
+fn clean(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b < 32 || b == 127 || b == 47 || b == 92 || b == 58 {
+            out.push_byte(95)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? "download"
+}
+
+fn trim_name(s: str) -> str {
+    let start: u64 = 0
+    while start < s.len() && (s.byte(start) == 32 || s.byte(start) == 46) {
+        start += 1
+    }
+    let end = s.len()
+    while end > start && (s.byte(end - 1) == 32 || s.byte(end - 1) == 46) {
+        end -= 1
+    }
+    if start >= end {
+        return "download"
+    }
+    let name = s[start..end].clone()
+    if name == "." || name == ".." {
+        return "download"
+    }
+    name
+}
+
+fn prefix(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let end = s.floor_char_boundary(max_bytes)
+    s[0..end].clone()
+}
+
+/// Form one safe visible macOS filename component.
+pub fn save_name(raw: str, suffix: u64) -> str {
+    let name = trim_name(clean(raw))
+    let tag = if suffix == 0 { "" } else { "-$suffix" }
+
+    let last_dot: u64 = 0
+    let found_dot = false
+    for i in 0..name.len() {
+        if name.byte(i) == 46 {
+            last_dot = i
+            found_dot = true
+        }
+    }
+
+    if found_dot && last_dot > 0 {
+        let ext = name[last_dot..].clone()
+        let ext_len = ext.len() - 1
+        if ext_len > 0 && ext_len <= MAX_EXT_BYTES {
+            let stem = name[0..last_dot].clone()
+            let budget = MAX_NAME_BYTES - tag.len() - ext.len()
+            return "${prefix(stem, budget)}$tag$ext"
+        }
+    }
+
+    let budget = MAX_NAME_BYTES - tag.len()
+    "${prefix(name, budget)}$tag"
+}
