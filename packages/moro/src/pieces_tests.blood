@@ -1,0 +1,23 @@
+namespace moro.tests
+
+test "orders shuffled archive parts into zero-based indices" {
+    let got = moro.order_parts([3, 1, 2])
+    assert(got == .Ok([1, 2, 0]))
+}
+
+test "reports the first bad part by number" {
+    assert(moro.order_parts([1, 2, 2, 4]) == .Err(moro.PartsError.Duplicate { number: 2 }))
+    assert(moro.order_parts([1, 4, 4]) == .Err(moro.PartsError.Missing { number: 2 }))
+    assert(moro.order_parts([3, 3, 2]) == .Err(moro.PartsError.Missing { number: 1 }))
+}
+
+test "rejects empty and invalid part numbers" {
+    assert(moro.order_parts([]) == .Err(.Empty))
+    assert(moro.order_parts([2]) == .Err(.Missing { number: 1 }))
+    assert(moro.order_parts([0]) == .Err(.Missing { number: 1 }))
+}
+
+test "orders identity and reverse sequences" {
+    assert(moro.order_parts([1, 2, 3]) == .Ok([0, 1, 2]))
+    assert(moro.order_parts([5, 4, 3, 2, 1]) == .Ok([4, 3, 2, 1, 0]))
+}
