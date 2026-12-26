@@ -27,6 +27,7 @@ bench:
     blood build desk.rig.main --release -o .work/probe
     python3 -B tests/queue_time.py .work/probe
     python3 -B tests/throughput.py .work/probe 128 5
+    python3 -B tests/mega_time.py .work/probe
     blood build desk.preview.main --release -o .work/preview
     .work/preview .work
 
