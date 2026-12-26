@@ -64,14 +64,33 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert s.next_notice(60000000000, false).is_none() && s.alerts.due > 0
     pump.environment(mut s, bus, db, 64)?
     let .Some(first) = s.next_notice(60000000000, false) else { fail fault("Missing first summary") }
-    assert first.body == "1 file saved" && s.next_notice(60000000001, false).is_none()
+    assert first.body == "1 file saved" && s.posting == first.body
+    s.alerts.add(.Extracted, 1)
+    assert s.next_notice(60000000001, false).is_none()
+    pump.environment(mut s, bus, db, 256)?
+    assert s.posting.is_empty() && s.alert_hint.is_empty()
+    assert s.next_notice(60000000002, false).is_some()
+    pump.environment(mut s, bus, db, 512)?
+    assert s.alert_hint.contains("1 archive extracted") && s.posting.is_empty() && s.q.prefs.notifications
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, HIDE_BANNER)?
+    assert s.alert_hint.is_empty()
+    s.alerts.add(.Saved, 1)
+    assert s.next_notice(60000000003, false).is_some()
+    // Permission withdrawn while a second outcome is arriving.
+    s.alerts.add(.Failed, 1)
+    pump.environment(mut s, bus, db, 32)?
+    assert s.alert_hint.contains("1 file saved") && s.alert_hint.contains("1 item failed")
+    assert s.posting.is_empty() && !db.load("")?.prefs.notifications && s.notice.is_empty()
+    s.q.prefs.notifications = true
+    db.settings(s.q.prefs)?
     s.request_alerts = true
     assert s.begin_alerts()
     s.alerts.add(.Failed, 1)
     pump.environment(mut s, bus, db, 32)?
     assert !s.awaiting_alerts && s.alerts.due == 0 && s.next_notice(60000000000, false).is_none()
-    assert !s.notice.is_empty() && !db.load("")?.prefs.notifications
-    s.notice = ""
+    assert s.alert_hint.contains("Notifications off") && !db.load("")?.prefs.notifications
+    s.alert_hint = ""
     s.request_alerts = false
     s.freeze(bus, Fault { journal: true, reason: .Storage, message: "Disk full. Couldn't save the queue." })
     ui.show(mut s)

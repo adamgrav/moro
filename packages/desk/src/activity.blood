@@ -22,12 +22,17 @@ fn Session.begin_alerts(mut s: Session) -> bool {
     s.request_alerts = false
     if !s.q.prefs.notifications || s.awaiting_alerts { return false }
     s.awaiting_alerts = true
+    s.alert_hint = ""
     true
 }
 
 fn Session.next_notice(mut s: Session, now: u64, busy: bool) -> Option<moro.Notice> {
-    if s.awaiting_alerts || !s.q.prefs.notifications { return .None }
-    s.alerts.take(now, busy)
+    if s.awaiting_alerts || !s.q.prefs.notifications || !s.posting.is_empty() { return .None }
+    let .Some(summary) = s.alerts.take(now, busy) else { return .None }
+    // Only one callback is outstanding. Keep its non-sensitive summary
+    // in case the notification center declines to enqueue it.
+    s.posting = summary.body.clone()
+    .Some(move summary)
 }
 
 fn Session.deliver(mut s: Session, busy: bool) needs { Mac, std.sys.Clock } {
@@ -52,13 +57,22 @@ fn EventPump.environment(mut pump: EventPump, mut s: Session, bus: Bus, db: Stor
     s.network(bus, Connection { disconnected: down, sleeping: asleep, changed_route: bits & 4 != 0 })
     if bits & 8 != 0 { s.volumes_changed = true }
     if bits & 96 != 0 { s.awaiting_alerts = false }
+    if bits & 512 != 0 && !s.posting.is_empty() && s.q.prefs.notifications {
+        s.alert_hint = "Couldn’t send notification · ${s.posting}"
+    }
     if bits & 32 != 0 && s.q.prefs.notifications {
+        let summary = std.mem.replace(mut s.posting, "")
+        if s.alerts.take(std.u64.MAX, false) is .Some(more) {
+            if !summary.is_empty() { summary.push(" · ") }
+            summary.push(more.body)
+        }
+        s.alert_hint = if summary.is_empty() { "Notifications off · Allow Moro in System Settings" }
+            else { "Notifications off · $summary" }
         let prefs = s.q.prefs.clone()
         prefs.notifications = false
         db.settings(prefs)?
         s.q.prefs = move prefs
-        s.alerts = moro.Alerts {}
-        s.notice = "Notifications are off. Allow Moro in System Settings → Notifications, then enable alerts in Moro."
     }
+    if bits & (32 + 256 + 512) != 0 { s.posting = "" }
     if !unknown { pump.initial_until = 0 }
 }

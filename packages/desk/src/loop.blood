@@ -153,6 +153,10 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
 fn events(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
+    if s.q.prefs.notifications {
+        s.awaiting_alerts = true
+        Mac.alert_access()
+    }
     let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
     while pump.next(mut ui, mut s, bus, db, mut vault)? {}
 }

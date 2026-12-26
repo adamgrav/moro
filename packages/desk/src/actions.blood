@@ -203,6 +203,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == HIDE_TOAST {
         s.toast = ImportToast {}
     } else if action == HIDE_BANNER {
+        if s.banner.is_empty() { s.alert_hint = "" }
         s.banner = ""
     } else if action == UNDO_DROP {
         s.restore(db)?

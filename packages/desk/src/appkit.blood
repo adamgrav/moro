@@ -14,6 +14,7 @@ pub extern service Mac {
     fn unobserve() = "moro_activity_stop";
     fn signals() -> u32 = "moro_activity_take";
     fn prevent_sleep(active: i32) = "moro_activity_hold";
+    fn alert_access() = "moro_activity_access";
     fn authorize() = "moro_activity_authorize";
     fn notify(title: std.ffi.CStr, body: std.ffi.CStr) = "moro_activity_notify";
     fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass";

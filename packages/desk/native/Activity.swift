@@ -97,23 +97,41 @@ private final class Activity {
         return UNUserNotificationCenter.current()
     }
 
+    private nonisolated static func granted(_ settings: UNNotificationSettings) -> Bool {
+        settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+    }
+
+    private nonisolated func report(_ bits: UInt32) {
+        DispatchQueue.main.async { [weak self] in self?.signal(bits) }
+    }
+
+    // Reading the existing setting must never open the authorization sheet.
+    func checkAccess() {
+        guard let center else { signal(32); return }
+        center.getNotificationSettings { [weak self] settings in
+            self?.report(Self.granted(settings) ? 64 : 32)
+        }
+    }
+
     func authorize() {
         guard let center else { signal(32); return }
         center.requestAuthorization(options: [.alert]) { [weak self] allowed, error in
-            DispatchQueue.main.async { self?.signal(allowed && error == nil ? 64 : 32) }
+            self?.report(allowed && error == nil ? 64 : 32)
         }
     }
 
     func post(title: String, body: String) {
-        guard let center else { return }
-        center.getNotificationSettings { settings in
-            guard settings.authorizationStatus == .authorized ||
-                    settings.authorizationStatus == .provisional else { return }
+        guard let center else { signal(32); return }
+        center.getNotificationSettings { [weak self] settings in
+            guard let self else { return }
+            guard Self.granted(settings) else { self.report(32); return }
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
             let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
-            UNUserNotificationCenter.current().add(request) { _ in }
+            UNUserNotificationCenter.current().add(request) { error in
+                self.report(error == nil ? 256 : 512)
+            }
         }
     }
 }
@@ -137,6 +155,9 @@ private final class Activity {
 
 @_cdecl("moro_activity_hold")
 @MainActor public func moroActivityHold(_ active: Int32) { Activity.current?.hold(active != 0) }
+
+@_cdecl("moro_activity_access")
+@MainActor public func moroActivityAccess() { Activity.current?.checkAccess() }
 
 @_cdecl("moro_activity_authorize")
 @MainActor public func moroActivityAuthorize() { Activity.current?.authorize() }

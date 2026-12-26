@@ -44,6 +44,8 @@ struct Session {
     interrupted: Set<u64> = Set.new()
     request_alerts: bool = false
     awaiting_alerts: bool = false
+    posting: str = ""
+    alert_hint: str = ""
     alerts: moro.Alerts = moro.Alerts {}
     volumes_changed: bool = false
     writers: Set<u64> = Set.new()
