@@ -71,6 +71,12 @@ test "links bbcode mixed paste stays linear" {
     assert(got[1] == "https://b.test/[x]")
 }
 
+test "links preserve the overflow signal" {
+    let text = ""
+    for i in 0..20003 { text.push("https://a.test/$i\n") }
+    assert moro.links(text).len() == 20001
+}
+
 test "links large mixed text stays linear" {
     let text = ""
     for i in 0..2000 {

@@ -148,6 +148,15 @@ fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std
     pending.clear()
 }
 
+// A share's listing may be the whole root, one subtree, or one file.
+// Retain only the necessary reference, never a tracking query per child.
+fn share_reference(share: moro.Share) -> str {
+    let base = "https://mega.nz/folder/${share.handle}#${share.key}"
+    if share.child.is_empty() { return base }
+    let kind = if share.subtree { "folder" } else { "file" }
+    "$base/$kind/${share.child}"
+}
+
 fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
     let seen: Set<str> = Set.new()
     let pending: Vec<moro.Share> = Vec.new()
@@ -169,8 +178,9 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                 tell(updates, .Checking { at: i + 1, of: links.len() })
                 let listing = list_mega(api, share, { => stopped(cancel, 0) })?
                 if listing.len() > MAX_ROWS - b.items.len() { fail fault("Selection is larger than 20,000 files") }
+                let refresh = share_reference(share)
                 for item in mut listing {
-                    item.refresh = link.clone()
+                    item.refresh = refresh.clone()
                     b.push(item, mut seen)?
                 }
             } else if addr.provider == .Direct {

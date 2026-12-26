@@ -147,7 +147,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     let i = row.index
     if ui.list.stash {
         if action == FORGET {
-            s.unstash(db, bookmark_ids(s.q, row))?
+            s.unstash(bus, db, bookmark_ids(s.q, row))?
         } else if action == START_ROW {
             let ids = bookmark_ids(s.q, row)
             ui.start_selection(mut s, db, mut vault, ids)?

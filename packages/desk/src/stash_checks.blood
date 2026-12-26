@@ -8,7 +8,91 @@ fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
     preview(Origins {}, links, bus.updates, bus.answers, bus.cancel)
 }
 
+fn check_inspection_edits(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/inspections.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let a = "https://example.net/A"
+    let b = "https://example.net/B"
+    s.inspect(bus, db, mut vault, a, false, 0)?
+    s.inspect(bus, db, mut vault, b, true, 0)?
+    assert bus.tools.len() == 1
+    s.retry_saved(bus, db, mut vault, 1)?
+    assert !bus.stopped(0) && db.load(path)?.stash[1].state == .Blocked
+    let late = mock_listing(bus)?
+    let removed: Set<u64> = Set.new()
+    let _ = removed.insert(s.q.stash[0].id)
+    s.unstash(bus, db, removed)?
+    assert bus.stopped(0)
+    s.scan_done(bus, db, mut vault, move late)
+    s.tick(bus, db, mut vault)?
+    assert db.load(path)?.stash.len() == 1 && s.q.stash[0].state == .Blocked
+    assert bus.tools.len() == 0 && s.result.is_none()
+    s.restore(db)?
+    s.tick(bus, db, mut vault)?
+    let resumed = mock_listing(bus)?
+    assert resumed.items.len() == 1 && resumed.items[0].source.url == a
+    s.scan_done(bus, db, mut vault, move resumed)
+    s.tick(bus, db, mut vault)?
+    assert s.q.stash.len() == 2 && s.q.stash[0].state == .Blocked && bus.tools.len() == 0
+    // A canceled inspection is just a bookmark. Retry is explicit.
+    s.retry_saved(bus, db, mut vault, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    assert db.load(path)?.stash.len() == 2 && s.q.stash[1].state == .Ready
+    assert s.result.is_none() && bus.jobs.len() == 0
+}
+
+fn fixture_listing(mut s: Session, bus: Bus, db: Store, mut vault: Vault, url: str, move items: Vec<Item>) needs { Library } fails { Fault } {
+    s.inspect(bus, db, mut vault, url, false, 0)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected listing") }
+    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    assert links.len() == 1 && links[0] == url
+    for item in mut items { item.refresh = url.clone() }
+    s.scan_done(bus, db, mut vault, Batch { items, errors: Vec.new() })
+    assert s.notice.is_empty() && s.scanning == 0 && !s.inspection_blocked
+}
+
+fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/listings.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let first = Item { name: "Frame 1.png", host: "mega.nz", path: "Prints/Art", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let second = first.clone()
+    second.source.id = "File0002"
+    second.name = "Frame 2.png"
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
+    let one = s.q.stash[0].id
+    let two = s.q.stash[1].id
+    fixture_listing(mut s, bus, db, mut vault, "$link/file/File0001", [first.clone()])?
+    assert s.q.stash[1].state == .Ready
+    first.name = "Cover.png"
+    first.path = "Prints/Edited"
+    first.source.key = "NewKeyOnlyForTests"
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone()])?
+    let q = db.load(path)?
+    assert q.stash.len() == 2 && q.stash[0].id == one && q.stash[1].id == two
+    assert q.stash[0].name == "Cover.png" && q.stash[0].group == first.path
+    assert q.stash[0].item(mut vault)?.source.key == first.source.key
+    assert q.stash[1].state == .Blocked && (try q.stash[1].item(mut vault)).is_err()
+    fixture_listing(mut s, bus, db, mut vault, link, [first, second])?
+    let recovered = db.load(path)?
+    assert recovered.stash.len() == 2 && recovered.stash[1].state == .Ready
+    assert recovered.stash[1].id == two && bus.jobs.len() == 0
+}
+
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    check_inspection_edits(path)?
+    check_share_refresh(path)?
     let file = "$path/stash.db"
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
@@ -55,7 +139,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     let ids: Set<u64> = Set.new()
     let _ = ids.insert(s.q.stash[0].id)
     assert s.q.extras(ids).len() == 1
-    s.unstash(db, ids)?
+    s.unstash(bus, db, ids)?
     assert db.load(path)?.stash.len() == 2
     s.restore(db)?
     assert db.load(path)?.stash.len() == 3 && s.q.stash[0].item(mut vault)?.source.url == link

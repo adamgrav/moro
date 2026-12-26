@@ -127,7 +127,7 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
             item(list, if stat.selected == stat.files { "Deselect" } else { "Select" }, PRIMARY)
             if row.folder() { item(list, "Refresh Share", RETRY_LINK) }
         } else if e.state == .Checking {
-            item(list, if s.scanning == e.batch { "Cancel Inspection" } else { "Check Pending Links" }, RETRY_LINK)
+            item(list, if s.inspection_blocked { "Retry Inspection" } else { "Cancel Inspection" }, RETRY_LINK)
         } else {
             item(list, "Retry", RETRY_LINK)
             item(list, "Replace Link…", REPLACE_LINK)

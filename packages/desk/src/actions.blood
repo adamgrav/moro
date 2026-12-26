@@ -167,7 +167,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == RESET_PICK {
         ui.list.checked.clear()
     } else if action == DROP_SAVED && ui.list.stash {
-        s.unstash(db, ui.list.checked)?
+        s.unstash(bus, db, ui.list.checked)?
     } else if action == SAVE_TO {
         if choose_folder(ui.list.destination(s.q)) is .Some(path) {
             ui.list.save_to = io(try std.sys.Fs.resolve(path))?

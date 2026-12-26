@@ -134,7 +134,8 @@ priv fn valid_authority(text: str, scheme_start: u64, scheme_len: u64, end: u64)
 /// Extract http/https URLs from mixed text, unique by exact URL, in encounter order.
 pub fn links(text: str) -> Vec<str> {
     let n = text.len()
-    let limit: u64 = 20000
+    // Include a sentinel so callers can reject oversized pastes atomically.
+    let limit: u64 = 20001
     let seen: Set<str> = Set.new()
     let out: Vec<str> = Vec.new()
     loop (i: u64 = 0) {

@@ -20,6 +20,7 @@ struct Saved {
     issue: str = ""
     batch: u64 = 0
     replaces: u64 = 0
+    listing: str = ""
 }
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
@@ -38,10 +39,13 @@ fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Sav
     for saved in fresh { db.record(true, saved.id, std.json.encode(saved))? }
     db.run(c"COMMIT")?
     q.stash.retain({ entry => !drop.contains(entry.id) })
+    let reorder = false
     for saved in fresh {
+        if saved.id < q.next_id { reorder = true }
         q.next_id = std.num.max(q.next_id, saved.id + 1)
         q.stash.push(saved.clone())
     }
+    if reorder { q.stash.sort_by_key({ entry => entry.id }) }
 }
 
 fn saved_link(mut vault: Vault, id: u64, link: str, reason: str) -> Saved needs { Crypto, Keys } fails { Fault } {
@@ -107,6 +111,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         if entry.state == .Checking { let _ = pending.insert_str_view(entry.fingerprint) }
     }
     for link in links {
+        if link.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
         if pending.contains(digest(link)) { continue }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
@@ -147,9 +152,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let fresh: Vec<Saved> = Vec.new()
     let blocked: Map<str, u64> = Map.new()
     let known: Map<str, u64> = Map.new()
-    let listed: Set<str> = Set.new()
+    let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
-    for job in s.q.jobs { let _ = listed.insert_str_view(job.fingerprint) }
+    for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
         if entry.state == .Checking && entry.batch == s.scanning {
@@ -161,7 +166,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
                 deferred.state = .Blocked
                 fresh.push(move deferred)
             }
-        } else if entry.state == .Ready {
+        } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
         } else if entry.state == .Blocked {
             blocked.insert(entry.fingerprint.clone(), entry.id)
@@ -176,23 +181,55 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     batch.identify(s.scanning)
     let id = s.q.next()
     let duplicates: u64 = 0
+    let added: u64 = 0
+    let missing: u64 = 0
+    let observed: Set<str> = Set.new()
+    let listings: Set<str> = Set.new()
     for item in mut batch.items {
         let tag = fingerprint(item.source)
+        let listing = if item.refresh.is_empty() { "" } else { digest(item.refresh) }
+        if !listing.is_empty() { let _ = listings.insert_str_view(listing) }
+        let _ = observed.insert_str_view(tag)
+        if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
+        if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
         if listed.contains(tag) { item.listed = true; duplicates += 1; continue }
+        let target = id
+        let original = s.scanning
         if known.lookup_str(tag) is .Some(i) {
-            item = s.q.stash[i].item(mut vault)?
+            let previous = s.q.stash[i]
             duplicates += 1
-            continue
+            if listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing && previous.state == .Ready) {
+                item = previous.item(mut vault)?
+                continue
+            }
+            // Refresh in place. The seal is bound to the stable row ID.
+            target = previous.id
+            original = previous.batch
+            let _ = drop.insert(target)
+        } else {
+            id += 1
+            added += 1
         }
         let source = item.source.clone()
         if !source.folder.is_empty() { source.url = item.refresh.clone() }
-        fresh.push(Saved { id, state: .Ready, sealed: vault.seal(id, source)?, fingerprint: tag,
+        fresh.push(Saved { id: target, state: .Ready, sealed: vault.seal(target, source)?, fingerprint: tag,
             name: moro.save_name(item.name, 0), group: item.path.clone(), host: item.host.clone(),
-            size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: s.scanning })
-        item.saved_id = id
-        id += 1
+            size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original, listing })
+        item.saved_id = target
     }
-    let added = fresh.len()
+    // Only a successful enumeration of the same scope can make a child
+    // stale. A failed request or a different subtree says nothing about it.
+    if !listings.is_empty() {
+        for entry in s.q.stash {
+            if entry.state != .Ready || !listings.contains(entry.listing) || observed.contains(entry.fingerprint) { continue }
+            let stale = entry.clone()
+            stale.state = .Blocked
+            stale.issue = "No longer in this share"
+            let _ = drop.insert(stale.id)
+            fresh.push(move stale)
+            missing += 1
+        }
+    }
     let seen: Set<str> = Set.new()
     for miss in batch.failed {
         let tag = digest(miss.link)
@@ -203,7 +240,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
     s.q.edit_stash(db, drop, move fresh)?
-    let issues = batch.failed.len()
+    let issues = batch.failed.len() + missing
     s.banner = if issues > 0 { "$added saved · $issues need attention" }
         else if duplicates > 0 { "$added saved · $duplicates already listed" }
         else { "$added saved to Stash" }
@@ -212,9 +249,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
     let canceled = bus.stopped(0)
     bus.clear(0)
-    let review = s.reviews.remove(s.scanning)
     s.checking = ""
+    s.changed = true
+    if s.scanning == 0 { return }
+    let review = s.reviews.remove(s.scanning)
     s.complete_scan(db, mut vault, mut batch, canceled) catch { Fault { message, .. } => {
+        s.scanning = 0
         s.inspection_blocked = true
         s.notice = message.clone()
         return
@@ -224,17 +264,19 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
 }
 
 // Undo holds only sealed rows. A second edit replaces the undo slot.
-fn Session.unstash(mut s: Session, db: Store, ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
+fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { SQL, std.sys.Clock } fails { Fault } {
     let removed: Vec<Saved> = Vec.new()
+    let interrupt = false
     for entry in s.q.stash {
         if !ids.contains(entry.id) { continue }
         if entry.state == .Checking && s.scanning == entry.batch {
-            fail fault("Cancel the active inspection before removing this link.")
+            interrupt = true
         }
         removed.push(entry.clone())
     }
     if removed.is_empty() { return }
     s.q.edit_stash(db, ids, Vec.new())?
+    if interrupt { s.stop_listing(bus) }
     s.undo = move removed
     s.undo_until = seconds() + 12
     s.banner = if s.undo.len() == 1 { "Removed from Stash" } else { "${s.undo.len()} removed from Stash" }
@@ -252,7 +294,6 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, std.sys.Clock } fails
     }
     let n = saved.len()
     s.q.edit_stash(db, Set.new(), move saved)?
-    s.q.stash.sort_by_key({ entry => entry.id })
     s.undo.clear()
     s.banner = if n == 0 { "Already in the list" } else { "$n restored to Stash" }
     s.changed = true
@@ -264,16 +305,38 @@ fn Saved.needs_link(entry: Saved) -> bool {
         entry.issue == "MEGA denied access" || entry.issue == "Use the original Snahp domain"
 }
 
+// The tools lane still owns this request until Listed arrives. Discard its
+// entire late response and schedule any remaining sources from durable rows.
+fn Session.stop_listing(mut s: Session, bus: Bus) {
+    bus.interrupt(0)
+    s.scanning = 0
+    s.check_pending = true
+    s.checking = "Stopping inspection…"
+}
+
 fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64) needs { Library } fails { Fault } {
     let entry = s.q.stash[i].clone()
     if entry.state == .Checking {
-        if s.scanning == entry.batch { bus.interrupt(0) }
-        else { s.inspection_blocked = false; s.check_pending = true }
+        if s.inspection_blocked {
+            s.inspection_blocked = false
+            s.check_pending = true
+            s.changed = true
+            return
+        }
+        let drop: Set<u64> = Set.new()
+        let _ = drop.insert(entry.id)
+        entry.state = .Blocked
+        entry.issue = "Inspection canceled"
+        let active = entry.batch == s.scanning
+        s.q.edit_stash(db, drop, [entry])?
+        if active { s.stop_listing(bus) }
+        s.changed = true
+        s.banner = "Inspection stopped · Retry in Stash"
         return
     }
     let source = vault.open(entry.id, entry.sealed)?
     if source.url.is_empty() { fail fault("Paste the original share link to refresh it.") }
-    s.inspect(bus, db, mut vault, source.url, false, if entry.state == .Blocked { entry.id } else { 0 })?
+    s.inspect(bus, db, mut vault, source.url, false, if entry.state == .Blocked && entry.listing.is_empty() { entry.id } else { 0 })?
 }
 
 fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {

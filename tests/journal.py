@@ -19,6 +19,7 @@ def verify(binary):
         for db in path.glob("*.db*"):
             assert b"unrelated-paste-text" not in db.read_bytes()
             assert b"mega.nz/folder/no_key" not in db.read_bytes()
+            assert b"Folder01#AAAAAAAAAAAAAAAAAAAAAA" not in db.read_bytes()
             assert b"OnlyForTests" not in db.read_bytes()
             assert b"https://example.net" not in db.read_bytes()
     print("Queue, Stash, restart, transaction rollback and encryption checks passed")
