@@ -70,7 +70,16 @@ def serve(file, mode=""):
             assert path.path == "/cs"
             [item] = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(item)
-            assert item["a"] == "g" and item["p"] == "xxxxxxxx"
+            if item["a"] == "f":
+                assert parse_qs(path.query)["n"] == ["zzzzzzzz"]
+                assert item["r"] == 1 and item["c"] == 1
+                return self._send(200, {}, json.dumps([{"f": tree(file, mode)}]).encode())
+            assert item["a"] == "g"
+            if "n" in item:
+                assert parse_qs(path.query)["n"] == ["zzzzzzzz"]
+                assert item["n"] in ("xxxxxxxx", "yyyyyyyy")
+            else:
+                assert item["p"] == "xxxxxxxx"
             reply = {"s": len(file.data), "at": file.attr}
             if "g" in item:
                 assert item["ssl"] == 2
@@ -113,7 +122,7 @@ def serve(file, mode=""):
 def check(binary, file, mode="", expected=None):
     with serve(file, mode) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
-        (folder / "key").write_text(file.key)
+        (folder / "key").write_text("/file/xxxxxxxx#" + file.key)
         result = subprocess.run([binary, base, tmp, "mega"], capture_output=True, timeout=15)
         assert calls, result
         if expected is not None:
@@ -128,7 +137,46 @@ def check(binary, file, mode="", expected=None):
             assert not offsets
 
 
+SHARE = bytes(range(20, 36))
+
+
+def tree(file, mode):
+    def node(handle, parent, name=None):
+        directory = name is not None
+        raw = bytes(range(17, 33)) if directory else file.raw
+        envelope = b64(aes(raw, SHARE, "ecb"))
+        return {"h": handle, "p": parent, "t": int(directory),
+                "a": attr(name, raw) if directory else file.attr,
+                "k": "user:" + b64(bytes(len(raw))) + "/root0000:" + envelope,
+                "s": 0 if directory else len(file.data)}
+
+    return [node("xxxxxxxx", "subtree1"), node("root0000", "", "Vault"),
+            node("yyyyyyyy", "root0000"),
+            node("subtree1", "subtree1" if mode == "cycle" else "root0000", "../Shell")]
+
+
+def folders(binary, file):
+    for suffix, expected in (("", ["Vault/_Shell", "Vault"]),
+                             ("/file/yyyyyyyy", ["Vault"]),
+                             ("/folder/subtree1", ["_Shell"]),
+                             ("/file/abcdefgh", []), ("cycle", [])):
+        with serve(file, suffix) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = "/folder/zzzzzzzz#" + b64(SHARE)
+            (folder / "key").write_text(path if suffix == "cycle" else path + suffix)
+            result = subprocess.run([binary, base, tmp, "folder"], capture_output=True, timeout=10)
+            assert calls, result
+            if expected:
+                assert result.returncode == 0, (suffix, result)
+                assert result.stdout.decode().splitlines() == [p + "/" + file.name for p in expected], result
+                assert (folder / file.name).read_bytes() == file.data
+                assert len(calls) == 2 and offsets == [0]
+            else:
+                assert result.returncode == 1 and not offsets, result
+
+
 def verify(binary):
+    folders(binary, File(164761))
     for size in (0, 1, 15, 16, 17, 131072, 393215, 393216, 4718592):
         check(binary, File(size))
     file = File(7021001)

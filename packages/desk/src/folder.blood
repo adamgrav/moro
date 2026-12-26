@@ -1,0 +1,103 @@
+namespace desk
+
+struct Node {
+    id: str
+    parent: str
+    name: str
+    size: u64
+    key: str
+    dir: bool
+}
+
+fn read_node(json: std.json.Cursor, root: [u8]) -> Node needs { AES } fails { Fault, std.json.Bad } {
+    let dir = json.field("t")?.as_u64()? == 1
+    let id = json.field("h")?.as_str()?
+    let parent = json.str_or("p", "")?
+    if id.len() != 8 || unpack(id)?.len() != 6 { fail invalid_reply() }
+    let size = json.u64_or("s", 0)?
+    let attr = json.field("a")?.as_str()?
+    let keys = json.field("k")?.as_str()?
+    // Nodes may carry separate envelopes for the owner's and share's keys.
+    if keys.len() > 8192 || attr.len() > 65536 { fail invalid_reply() }
+    for option in std.text.split(keys, "/") {
+        let envelope = (std.text.split_once(option, ":") ?? continue).after
+        let encrypted = unpack(envelope) ?? continue
+        if encrypted.len() != (if dir { 16 } else { 32 }) { continue }
+        let raw = decode_blocks(root, encrypted.view_of(), true)?
+        let name = if dir {
+            attribute_name(raw.view_of(), attr) ?? continue
+        } else {
+            let key = FileKey.open(raw.view_of())?
+            attribute_name(key.aes.view_of(), attr) ?? continue
+        }
+        let key = if dir { "" } else { std.enc.base64_str(raw.view_of(), .UrlNoPad) }
+        return Node { id, parent, name, size, key, dir }
+    }
+    fail bad_key()
+}
+
+fn directory(file: Node, folders: Map<str, Node>, subtree: str) -> Option<str> fails { Fault } {
+    let path: Vec<str> = Vec.new()
+    let parent = file.parent.clone()
+    let included = subtree.is_empty()
+    while !parent.is_empty() {
+        let .Some(dir) = folders.get_view_str(parent) else {
+            // The public share's root can point at an inaccessible ancestor.
+            break
+        }
+        if path.len() >= 64 { fail fault("Invalid MEGA folder hierarchy") }
+        if parent == subtree { included = true }
+        path.push(dir.name.clone())
+        if parent == subtree { break }
+        parent = dir.parent.clone()
+    }
+    if !included { return .None }
+    path.reverse()
+    .Some(std.text.join(path, "/"))
+}
+
+fn expand(body: [u8], share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { AES } fails { Fault, std.json.Bad } {
+    let root = unpack(share.key)?
+    if root.len() != 16 { fail bad_key() }
+    let list = reply(body)?.field("f")?
+    let dirs: Map<str, Node> = Map.new()
+    let files: Vec<Node> = Vec.new()
+    let seen: Set<str> = Set.new()
+    while list.next_elem()? is .Some(entry) {
+        if stopped() { fail fault("Stopped") }
+        if seen.len() >= MAX_ROWS { fail fault("This folder contains more than 20,000 items") }
+        let node = read_node(entry, root.view_of())?
+        if !seen.insert_str_view(node.id) { fail invalid_reply() }
+        if node.dir {
+            dirs.insert(node.id.clone(), move node)
+        } else if share.child.is_empty() || share.subtree || node.id == share.child {
+            files.push(move node)
+        }
+    }
+    let out: Vec<Item> = Vec.new()
+    let subtree = if share.subtree { share.child.clone() } else { "" }
+    for file in files {
+        if directory(file, dirs, subtree)? is .Some(path) {
+            let source = Source { id: file.id.clone(), folder: share.handle.clone(), key: file.key.clone() }
+            out.push(Item { source, host: "mega.nz", name: file.name.clone(), size: file.size, path })
+        }
+    }
+    if out.is_empty() { fail fault("No files found in this MEGA selection") }
+    out
+}
+
+fn list_mega(api: str, share: moro.Share, stopped: () -> bool) -> Vec<Item> needs { Curl, AES, std.sys.Clock } fails { Fault } {
+    let w = Wire.open()?
+    defer Wire.close(move w)
+    if share.folder {
+        let body = command(w, api, share.handle, "[{\"a\":\"f\",\"c\":1,\"r\":1}]", stopped)?
+        return expand(body.view_of(), share, stopped) catch { std.json.Bad { .. } => fail invalid_reply(), _ => ? }
+    }
+    let raw = unpack(share.key)?
+    let key = FileKey.open(raw.view_of())?
+    let source = Source { id: share.handle.clone(), key: share.key.clone() }
+    let info = ticket(w, api, source, key, false, stopped)?
+    let out: Vec<Item> = Vec.new()
+    out.push(Item { source, host: "mega.nz", name: info.name, size: info.size })
+    out
+}

@@ -1,17 +1,33 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()
     if args.len() < 3 || !args[0].starts_with("http://127.0.0.1:") { return 2 }
     try {
         let folder = io(try std.sys.Fs.resolve(args[1]))?
+        if args[2] == "snahp" {
+            let links = snahp(args[0], { => false }, { q =>
+                if q.password { .Some(if q.retry { "s + à&=" } else { "wrong" }) }
+                else if q.image == "UE5H" { .Some("a+b") }
+                else { .None }
+            })?
+            io(try std.sys.Stdio.write_out(std.text.join(links, "\n")))?
+            return 0
+        }
         let stage = Stage.make(folder)?
         defer stage.discard()
-        if args[2] == "mega" {
-            let source = Source { id: "xxxxxxxx", key: std.sys.Fs.read_text("$folder/key") ?? fail bad_key() }
+        if args[2] == "mega" || args[2] == "folder" {
+            let path = std.sys.Fs.read_text("$folder/key") ?? fail bad_key()
+            let .Some(share) = moro.share(path) else { fail bad_key() }
+            let source = Source { id: share.handle.clone(), key: share.key.clone() }
+            if args[2] == "folder" {
+                let items = list_mega(args[0], share, { => false })?
+                for item in items { io(try std.sys.Stdio.write_out("${item.path}/${item.name}\n"))? }
+                source = items[0].source.clone()
+            }
             let receipt = mega(args[0], source, stage, { => false }, { _, _ => () }) catch {
                 Fault { quota: true, wait, .. } => fail fault("Quota $wait")
                 Fault { retry: true, .. } => mega(args[0], source, stage, { => false }, { _, _ => () })?

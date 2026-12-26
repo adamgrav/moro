@@ -1,0 +1,173 @@
+namespace desk
+
+// Walk a recovered HTML tree with the system reader. No web view, scripts,
+// resource loading, network access or external entity substitution.
+pub shareable extern service HTML {
+    fn parse(@ptr data: [u8], length: i32, url: u64, charset: std.ffi.CStr, flags: i32) -> u64 = "htmlReadMemory";
+    fn destroy(doc: u64) = "xmlFreeDoc";
+    fn walk(doc: u64) -> u64 = "xmlReaderWalker";
+    fn close(reader: u64) = "xmlFreeTextReader";
+    fn next(reader: u64) -> i32 = "xmlTextReaderRead";
+    fn depth(reader: u64) -> i32 = "xmlTextReaderDepth";
+    fn kind(reader: u64) -> i32 = "xmlTextReaderNodeType";
+    fn name(reader: u64) -> Option<str> = "xmlTextReaderConstName";
+    fn value(reader: u64) -> Option<str> = "xmlTextReaderConstValue";
+    fn attribute(reader: u64, name: std.ffi.CStr) -> i32 = "xmlTextReaderMoveToAttribute";
+    fn element(reader: u64) -> i32 = "xmlTextReaderMoveToElement";
+}
+
+struct Page {
+    password: bool = false
+    captcha: bool = false
+    image: str = ""
+    text: str = ""
+}
+
+fn attribute(reader: u64, name: std.ffi.CStr) -> str needs { HTML } {
+    if HTML.attribute(reader, name) != 1 { return "" }
+    let value = (HTML.value(reader) ?? "").clone()
+    let _ = HTML.element(reader)
+    value
+}
+
+fn read_page(bytes: [u8]) -> Page needs { HTML } fails { Fault } {
+    let bad = fault("Couldn't read the Snahp page")
+    if bytes.len() == 0 || bytes.len() > 4194304 { fail bad }
+    // RECOVER | NOERROR | NOWARNING | NONET
+    let doc = HTML.parse(bytes, bytes.len().to_i32(), 0, c"UTF-8", 2145)
+    if doc == 0 { fail bad }
+    defer HTML.destroy(doc)
+    let r = HTML.walk(doc)
+    if r == 0 { fail bad }
+    defer HTML.close(r)
+    let page = Page {}
+    let inside: i32 = -1
+    let skip: i32 = -1
+    let found = false
+    loop {
+        let next = HTML.next(r)
+        if next == 0 { break }
+        if next < 0 { fail bad }
+        let depth = HTML.depth(r)
+        if depth <= skip { skip = -1 }
+        if depth <= inside { inside = -1 }
+        if skip >= 0 { continue }
+        if HTML.kind(r) == 1 {
+            let tag = (HTML.name(r) ?? "").clone()
+            let id = std.text.ascii_lower_str(attribute(r, c"id"))
+            if tag == "script" || tag == "style" || tag == "noscript" || tag == "nav" || id == "nav" {
+                skip = depth
+                continue
+            }
+            if id == "content" && !found {
+                page = Page {}
+                found = true
+                inside = depth
+            }
+            if found && inside < 0 { continue }
+            if tag == "input" {
+                let name = std.text.ascii_lower_str(attribute(r, c"name"))
+                if name == "pass1" || std.text.ascii_lower_str(attribute(r, c"type")) == "password" { page.password = true }
+                if name == "security_code" { page.captcha = true }
+            } else if tag == "img" {
+                let src = attribute(r, c"src")
+                if page.image.is_empty() || std.text.ascii_lower_str(src).contains("captchasecurityimages") {
+                    page.image = move src
+                }
+            } else if tag == "a" {
+                let href = attribute(r, c"href")
+                if href.starts_with("//") { page.text.push("\nhttps:$href") }
+                else if moro.address(href).is_some() { page.text.push("\n$href") }
+            }
+        } else if HTML.kind(r) == 3 && (!found || inside >= 0) {
+            page.text.push("\n")
+            page.text.push(HTML.value(r) ?? "")
+        }
+    }
+    page
+}
+
+fn same_origin(base: str, ref: str) -> str fails { Fault } {
+    let reject = fault("Snahp requested an unexpected destination")
+    let .Some(addr) = moro.address(base) else { fail reject }
+    if ref.is_empty() || ref.contains("\\") || ref.starts_with("//") { fail reject }
+    if ref.starts_with("/") { return "${addr.origin}$ref" }
+    if moro.address(ref) is .Some(target) {
+        if target.origin != addr.origin { fail reject }
+        return ref.clone()
+    }
+    if ref.contains(":") { fail reject }
+    let path = addr.path[..std.text.find_byte_in(addr.path, 0, addr.path.len(), '?')]
+    let end = (std.text.rfind(path, "/") ?? 0) + 1
+    "${addr.origin}${path[..end]}$ref"
+}
+
+struct PageReply { url: str, body: std.bytes.Bytes }
+
+fn visit(w: Wire, start: str, post: str, stopped: () -> bool) -> PageReply needs { Curl } fails { Fault } {
+    let url = start.clone()
+    let form = post.clone()
+    for _ in 0..6 {
+        w.start(Request { url: url.clone(), post: form.clone(), cookies: true })?
+        let body = w.body(4194304, stopped)?
+        let code = w.status()
+        if code == 200 { return PageReply { url, body } }
+        if code == 301 || code == 302 || code == 303 || code == 307 || code == 308 {
+            url = same_origin(url, w.header(c"Location"))?
+            if code < 307 { form = "" }
+            continue
+        }
+        fail server_error(w, code)
+    }
+    fail fault("Too many Snahp redirects")
+}
+
+struct Challenge {
+    password: bool
+    retry: bool
+    image: str = ""
+}
+
+fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<str> needs { Curl, HTML } fails { Fault } {
+    let w = Wire.open()?
+    defer Wire.close(move w)
+    let page_url = url.clone()
+    let post = ""
+    let tried_pass = false
+    let tried_code = false
+    for _ in 0..12 {
+        let response = visit(w, page_url, post, stopped)?
+        let page = read_page(response.body.view_of())?
+        page_url = response.url
+        if page.password || page.captcha {
+            let prompt = Challenge { password: page.password, retry: if page.password { tried_pass } else { tried_code } }
+            if !page.password {
+                let image = visit(w, same_origin(page_url, page.image)?, "", stopped)?
+                prompt.image = std.enc.base64_str(image.body.view_of(), .Standard)
+                if prompt.image.is_empty() { fail fault("Missing Snahp verification image") }
+            }
+            let .Some(answer) = ask(prompt) else { fail fault("Canceled") }
+            if answer.is_empty() { fail fault("Canceled") }
+            post = if page.password { "Pass1=" } else { "security_code=" }
+            std.enc.push_percent(mut post, answer, .Form)
+            if page.password {
+                tried_pass = true
+                post.push("&Submit0=Submit")
+            } else {
+                tried_code = true
+                post.push("&submit1=Submit")
+            }
+            continue
+        }
+        let out: Vec<str> = Vec.new()
+        let decoded = moro.decoded_text(page.text)
+        for link in moro.links("${page.text}\n$decoded") {
+            let .Some(a) = moro.address(link) else { continue }
+            if a.provider == .Snahp || a.host == "daddyscripts.com" || a.host == "www.daddyscripts.com" { continue }
+            out.push(link.clone())
+        }
+        if out.is_empty() { fail fault("No download links found on this Snahp page") }
+        return out
+    }
+    fail fault("Too many verification attempts")
+}
