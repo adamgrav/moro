@@ -10,6 +10,7 @@ for check in asan ubsan tsan; do
     blood build desk.rig.main --dev "--$check" -o "$probe"
     python3 -B tests/session.py "$probe" "$MORO_7Z"
     python3 -B tests/soak_cases.py "$probe" "$MORO_7Z"
+    python3 -B tests/mega_reuse.py "$probe" --close 7
     if [[ $check != tsan ]]; then
         python3 -B tests/mega.py "$probe"
     fi

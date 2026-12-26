@@ -121,10 +121,43 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
 }
 
 fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
-    let raw = unpack(source.key)?
-    let key = FileKey.open(raw.view_of())?
     let w = Wire.open()?
     defer Wire.close(move w)
+    fetch_mega(w, api, source, stage, plan, stopped, progress)?
+}
+
+// Only MEGA requests share this worker-local connection cache. Open a new
+// request handle and obtain a fresh ticket per file. No web or inspection
+// stream, cookie jar or queued request belongs to this pool.
+linear struct MegaConnections { root: u64 = 0, route: u64 = 0 }
+
+fn MegaConnections.close(move c: MegaConnections) needs { Curl } {
+    let MegaConnections { root, .. } = move c
+    Curl.close(root)
+}
+
+fn MegaConnections.reset(mut c: MegaConnections) needs { Curl } {
+    Curl.close(c.root)
+    c.root = 0
+}
+
+fn MegaConnections.download(mut c: MegaConnections, api: str, job: Fetch, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+    if c.route != job.route { c.reset(); c.route = job.route }
+    if c.root == 0 {
+        c.root = Curl.open()
+        if c.root == 0 { fail fault("Couldn't open a network connection") }
+    }
+    errdefer c.reset()
+    let raw = Curl.peer(c.root, WINDOW)
+    if raw == 0 { fail fault("Couldn't open another network stream") }
+    let w = Wire { raw }
+    defer Wire.close(move w)
+    fetch_mega(w, api, job.source, job.stage, RangePlan { files: job.files }, stopped, progress)?
+}
+
+fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+    let raw = unpack(source.key)?
+    let key = FileKey.open(raw.view_of())?
     let info = ticket(w, api, source, key, true, stopped)?
     let fd = stage.open()?
     defer std.sys.Fs.close_quiet(move fd)

@@ -43,6 +43,7 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) {
         return
     }
     if was_offline || changed_route {
+        s.route += 1
         for j in mut s.q.jobs {
             if j.phase == .Waiting && j.wait_reason == .Transport {
                 j.after = 0

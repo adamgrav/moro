@@ -73,7 +73,9 @@ Stream *moro_net_new(void) {
     pool->multi = curl_multi_init();
     if (!pool->multi) { free(pool); return NULL; }
     // Separate connections for concurrent streams, even on HTTP/2 hosts.
-    if (curl_multi_setopt(pool->multi, CURLMOPT_PIPELINING, CURLPIPE_NOTHING) != CURLM_OK) {
+    // Keep at most eight storage connections and one API connection per pool.
+    if (curl_multi_setopt(pool->multi, CURLMOPT_PIPELINING, CURLPIPE_NOTHING) != CURLM_OK ||
+        curl_multi_setopt(pool->multi, CURLMOPT_MAXCONNECTS, 9L) != CURLM_OK) {
         curl_multi_cleanup(pool->multi);
         free(pool);
         return NULL;

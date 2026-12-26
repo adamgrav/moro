@@ -10,7 +10,7 @@ private final class Activity {
     private let network = NWPathMonitor()
     private var observers: [NSObjectProtocol] = []
     private var route: Int?
-    private var known = false
+    private var lastPath: NWPath?
     private var offline = false
     private var sleeping = false
     private var edges: UInt32 = 0
@@ -40,15 +40,16 @@ private final class Activity {
         network.pathUpdateHandler = { [weak self] path in
             MainActor.assumeIsolated {
                 guard let self else { return }
+                guard self.lastPath != path else { return }
                 let down = path.status == .unsatisfied
                 // A path may be reevaluated without a route change. A change
                 // of primary interface invalidates a stalled socket as well.
                 let current = path.availableInterfaces.first { path.usesInterfaceType($0.type) }?.index
-                let replaced = self.known && (down || self.route != current)
-                let changed = self.known
+                let changed = self.lastPath != nil
+                let replaced = changed && (down || self.route != current)
                 self.route = current
                 self.offline = down
-                self.known = true
+                self.lastPath = path
                 self.signal((changed ? 4 : 0) | (replaced ? 16 : 0))
             }
         }
@@ -67,7 +68,7 @@ private final class Activity {
 
     func take() -> UInt32 {
         defer { edges = 0 }
-        return edges | (offline ? 1 : 0) | (sleeping ? 2 : 0) | (known ? 0 : 128)
+        return edges | (offline ? 1 : 0) | (sleeping ? 2 : 0) | (lastPath == nil ? 128 : 0)
     }
 
     func hold(_ active: Bool) {

@@ -22,7 +22,7 @@ fn Batch.miss(mut b: Batch, link: str, message: str) {
 // both adapters to a private fixture without changing global URL handling.
 struct Origins { mega: str = MEGA_API, snahp: str = "" }
 
-struct Fetch { id: u64, source: Source, stage: Stage, files: u64 }
+struct Fetch { id: u64, source: Source, stage: Stage, files: u64, route: u64 }
 
 enum RequestWork {
     Inspect { links: Vec<str> }
@@ -88,6 +88,8 @@ fn tell(updates: std.sync.Channel<Update>, move update: Update) {
 }
 
 fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer } {
+    let cache = MegaConnections {}
+    defer MegaConnections.close(move cache)
     loop {
         let job = jobs.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
@@ -95,7 +97,7 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
         let outcome = if job.source.id.is_empty() {
             try direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
         } else {
-            try transfer_mega(origins.mega, job.source, job.stage, RangePlan { files: job.files }, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+            try cache.download(origins.mega, job, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
         }
         match move outcome {
             .Ok(receipt) => tell(updates, .Ready { id, receipt })

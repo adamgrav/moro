@@ -9,6 +9,7 @@ struct Meter {
 
 struct Session {
     q: Queue
+    route: u64 = 0
     decoder: Decoder
     speeds: moro.SpeedHistory = moro.SpeedHistory {}
     rates: Map<u64, Meter>
@@ -238,7 +239,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         let job = s.q.jobs[i]
         if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.q.quota_probe = job.id }
         let _ = s.writers.insert(job.id)
-        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files })
+        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), files, route: s.route })
     }
     for job in s.q.jobs {
         if job.phase != .Queued && job.phase != .Waiting { continue }
