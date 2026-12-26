@@ -1,13 +1,29 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
-pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML } {
+pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
     let args = std.os.args()
     if args.len() < 3 || !args[0].starts_with("http://127.0.0.1:") { return 2 }
     try {
         let folder = io(try std.sys.Fs.resolve(args[1]))?
+        if args[2] == "archive" || args[2] == "wrong" || args[2] == "stop" {
+            let bin = io(try std.sys.Fs.resolve(args[3]))?
+            let profile = io(try std.sys.Fs.resolve("resources/extract.sb"))?
+            let parts: Vec<Part> = Vec.new()
+            for item in io(try std.sys.Fs.list(folder))? {
+                if moro.volume(item.name).is_none() { continue }
+                let path = "$folder/${item.name}"
+                let s = io(try std.sys.Fs.lstat(path))?
+                let stage = Stage { file: s.inode, dev: s.dev }
+                parts.push(Part { path, stage, original: item.name.clone(), size: s.len })
+            }
+            let password = if args[2] == "wrong" { "wrong" } else { "password" }
+            let result = extract(Decoder { bin, profile }, Archive { dir: folder, parts }, password, { => args[2] == "stop" })?
+            io(try std.sys.Stdio.write_out(result))?
+            return 0
+        }
         if args[2] == "snahp" {
             let links = snahp(args[0], { => false }, { q =>
                 if q.password { .Some(if q.retry { "s + à&=" } else { "wrong" }) }

@@ -11,13 +11,14 @@ priv const MISSING: u64 = std.u64.MAX
 priv const SEEN: u64 = std.u64.MAX - 1
 
 /// Zero-based indices that order 1-based archive part numbers as 1..n.
-pub fn order_parts(numbers: [u64]) -> Result<Vec<u64>, PartsError> {
+pub fn order_parts(numbers: [u64]) -> Result<Vec<u64>, PartsError> from {} {
     let n = numbers.len()
     if n == 0 { return .Err(.Empty) }
     let slots = Vec.filled<u64>(n, MISSING)
     for i in 0..n {
         let part = numbers[i]
-        if part >= 1 && part <= n {
+        if part == 0 { return .Err(.Missing { number: 1 }) }
+        if part <= n {
             if slots[part - 1] == MISSING {
                 slots[part - 1] = i
             } else {

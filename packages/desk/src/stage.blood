@@ -90,12 +90,16 @@ fn Stage.publish(s: Stage, path: str, size: u64) -> bool needs { std.sys.Fs, Dis
     defer std.sys.Fs.close_quiet(move fd)
     let stat = io(try std.sys.Fs.stat_fd(fd))?
     if size != stat.len { fail fault("The verified file changed size") }
+    quarantine(fd)?
+    io(try std.sys.Fs.sync(fd, .Ordered))?
+    move_exclusive("${s.dir}/partial", path)?
+}
+
+fn quarantine(fd: std.os.Fd) needs { Disk, std.sys.Clock } fails { Fault } {
     let tag = "0081;"
     tag.push_hex_u64((std.sys.Clock.wall().ns / 1000000000).to_u64(), 8)
     tag.push(";Moro;")
     let _ = Disk.quarantine(fd.borrow().raw_fd(), c"com.apple.quarantine", tag, 0, 0) ?? fail fault("Couldn't mark this file as downloaded")
-    io(try std.sys.Fs.sync(fd, .Ordered))?
-    move_exclusive("${s.dir}/partial", path)?
 }
 
 /// Only remove the two files we created, never a user's final file.

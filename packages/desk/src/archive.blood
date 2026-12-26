@@ -1,0 +1,152 @@
+namespace desk
+
+pub shareable extern service Extract {
+    fn clone_file(fd: i32, at: i32, name: std.ffi.CStr, flags: i32) -> i32 = "fclonefileat";
+    fn mode(fd: i32, mode: u16) -> i32 = "fchmod";
+    fn space(dir: std.ffi.CStr) -> u64 = "moro_available";
+    fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8]) -> u64 = "moro_child_open";
+    fn poll(child: u64, mut err: [u8], mut used: u64) -> i32 = "moro_child_poll";
+    fn close(child: u64) = "moro_child_free";
+}
+
+bundle Extraction = { std.sys.Fs, std.sys.Random, std.sys.Clock, Extract, Disk }
+
+struct Decoder { bin: str, profile: str }
+struct Part { path: str, original: str, size: u64, stage: Stage }
+struct Archive { dir: str, parts: Vec<Part> }
+
+fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
+    let seq: Vec<u64> = Vec.new()
+    let group = ""
+    for p in archive.parts {
+        let .Some(v) = moro.volume(p.original) else { fail fault("Unsupported archive type") }
+        if group.is_empty() { group = v.group.clone() }
+        if group != v.group { fail fault("Choose parts from the same archive") }
+        seq.push(v.number)
+    }
+    match moro.order_parts(seq) {
+        .Ok(indices) => indices.clone()
+        .Err(.Missing { number }) => fail fault("Missing archive part $number")
+        .Err(.Duplicate { number }) => fail fault("Multiple copies of archive part $number")
+        .Err(.Empty) => fail fault("No files to extract")
+    }
+}
+
+// Use the original names even when a collision changed the saved filename.
+// 7-Zip sees only these snapshots. It cannot pick up a sibling from Downloads.
+fn snapshot(p: Part, input: str, stopped: () -> bool) needs { Extraction } fails { Fault } {
+    let changed = fault("An archive part changed")
+    if p.original != moro.save_name(p.original, 0) { fail changed }
+    let file = io(try std.sys.Fs.open(p.path, .ReadNonBlockNoFollow))?
+    defer std.sys.Fs.close_quiet(move file)
+    let s = io(try std.sys.Fs.stat_fd(file))?
+    if !p.stage.same(s) || s.len != p.size { fail changed }
+    let path = "$input/${p.original}"
+    provide { std.mem.Arena } {
+        let dest = std.ffi.CStr.from_str(path) ?? fail changed
+        if Extract.clone_file(file.borrow().raw_fd(), -2, dest, 0) == 0 { return }
+        if Extract.space(std.ffi.CStr.from_str(input) ?? fail changed) < s.len + 268435456 {
+            fail fault("Not enough space to stage this archive")
+        }
+    }
+    let out = io(try std.sys.Fs.open(path, .CreateNew))?
+    defer std.sys.Fs.close_quiet(move out)
+    let buf = std.bytes.Bytes.with_capacity(CHUNK)
+    let pos: u64 = 0
+    while pos < s.len {
+        if stopped() { fail fault("Stopped") }
+        buf.clear()
+        let n = io(try std.sys.Fs.read_at(file, pos, std.num.min(s.len - pos, CHUNK), mut buf))?
+        if n == 0 { fail changed }
+        io(try std.sys.Fs.write_all(out, buf.view_of()))?
+        pos += n
+    }
+}
+
+fn decode_archive(tool: Decoder, input: str, output: str, entry: str, password: str, stopped: () -> bool) needs { Extract, std.sys.Clock } fails { Fault } {
+    if password.len() >= 1024 || password.contains("\r") || password.contains("\n") || password.contains("\0") {
+        fail fault("Unsupported archive password")
+    }
+    let err = fault("Couldn't start the isolated extractor")
+    provide { std.mem.Arena } {
+        let dst = std.ffi.CStr.from_str(output) ?? fail err
+        let child = Extract.open(std.ffi.CStr.from_str(tool.profile) ?? fail err,
+            std.ffi.CStr.from_str(tool.bin) ?? fail err, std.ffi.CStr.from_str(input) ?? fail err,
+            dst, std.ffi.CStr.from_str("$input/$entry") ?? fail err, std.bytes.of_str("$password\n"))
+        if child == 0 { fail err }
+        defer Extract.close(child)
+        let log = std.bytes.Bytes.new()
+        let buf = std.bytes.Bytes.zeroed(32768)
+        loop {
+            if stopped() { fail fault("Stopped") }
+            let n: u64 = 0
+            let code = Extract.poll(child, mut buf.slice_mut(0, 32768), mut n)
+            if n > 0 && log.len() < 65536 { log.push_bytes(buf.view_range(0, n)) }
+            if code == 0 { return }
+            if code != -1 {
+                let reason = std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move log))
+                if reason.contains("password") || reason.contains("encrypted") {
+                    fail Fault { message: "Archive password required or incorrect", password: true }
+                }
+                if reason.contains("volume") || reason.contains("unexpected end") {
+                    fail fault("Missing or incomplete archive part")
+                }
+                if code < 0 || reason.contains("sandbox-exec") { fail err }
+                fail fault("Couldn't extract. Check the archive and all its parts.")
+            }
+            if Extract.space(dst) < 268435456 { fail fault("Not enough disk space for extraction") }
+            std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+        }
+    }
+}
+
+fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fault } {
+    let dirs: Vec<str> = Vec.new()
+    dirs.push(root.clone())
+    let count: u64 = 0
+    let invalid = fault("Unsafe item in archive")
+    while !dirs.is_empty() {
+        let path = dirs.pop() ?? break
+        if stopped() { fail fault("Stopped") }
+        for item in io(try std.sys.Fs.list(path))? {
+            count += 1
+            if count > 200000 { fail fault("Archive contains too many entries") }
+            if item.name.contains("/") || item.name == ".." || item.name == "." { fail invalid }
+            let child = "$path/${item.name}"
+            let stat = io(try std.sys.Fs.lstat(child))?
+            if stat.kind == .Dir { dirs.push(move child); continue }
+            if stat.kind != .File || stat.nlink != 1 { fail invalid }
+            let fd = io(try std.sys.Fs.open(child, .ReadNonBlockNoFollow))?
+            defer std.sys.Fs.close_quiet(move fd)
+            // Extract data, never grant executable permissions.
+            if Extract.mode(fd.borrow().raw_fd(), 384) != 0 { fail invalid }
+            quarantine(fd)?
+        }
+    }
+    if count == 0 { fail fault("Archive is empty") }
+}
+
+fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
+    let order = part_order(archive)?
+    let name = archive.parts[order[0]].original.clone()
+    let .Some(part) = moro.volume(name) else { fail fault("Unsupported archive") }
+    let work = "${archive.dir}/.moro-extract-${unique()?}"
+    io(try std.sys.Fs.create_dir_mode(work, 448))?
+    defer { std.sys.Fs.remove_tree(work) ?? () }
+    let input = "$work/input"
+    let output = "$work/output"
+    io(try std.sys.Fs.create_dir_mode(input, 448))?
+    io(try std.sys.Fs.create_dir_mode(output, 448))?
+    for i in order {
+        if stopped() { fail fault("Stopped") }
+        snapshot(archive.parts[i], input, stopped)?
+    }
+    decode_archive(tool, input, output, name, password, stopped)?
+    inspect_tree(output, stopped)?
+    for i in 0..10000 {
+        if stopped() { fail fault("Stopped") }
+        let path = "${archive.dir}/${moro.save_name(part.stem, i)}"
+        if move_exclusive(output, path)? { return path }
+    }
+    fail fault("Couldn't find a free folder name")
+}

@@ -14,6 +14,7 @@ test "reports the first bad part by number" {
 test "rejects empty and invalid part numbers" {
     assert(moro.order_parts([]) == .Err(.Empty))
     assert(moro.order_parts([2]) == .Err(.Missing { number: 1 }))
+    assert(moro.order_parts([1,0]) == .Err(.Missing { number: 1 }))
     assert(moro.order_parts([0]) == .Err(.Missing { number: 1 }))
 }
 

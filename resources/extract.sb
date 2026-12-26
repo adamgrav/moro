@@ -1,0 +1,11 @@
+; Only the bundled decoder can run. Its input contains private clones of the
+; selected parts. Only the new, unpublished output folder is writable.
+(version 1)
+(deny default)
+(import "system.sb")
+(allow process-exec (literal (param "BIN")))
+(allow file-read* (literal (param "BIN")) (subpath (param "SOURCE")) (subpath (param "OUT")) (literal "/dev/null"))
+(allow file-map-executable (literal (param "BIN")))
+(allow file-write* (subpath (param "OUT")))
+(deny file-write-create (vnode-type SYMLINK))
+(deny network*)
