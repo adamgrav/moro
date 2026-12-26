@@ -37,57 +37,66 @@ fn cast(path: u64, rgb: u64, alpha: f64, blur: f64, dy: f64) needs { Mac } {
     act(context, c"restoreGraphicsState")
 }
 
-// A segment cut from a blood orange, a single leaf and a download arrow.
-// Artwork uses a 256-point coordinate system, positive Y up.
-priv fn draw_citrus(tile: bool, tiny: bool) needs { Mac } {
-    if tile {
-        let board = Mac.round(Mac.cls(c"NSBezierPath"), Mac.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 25.0, 25.0, 206.0, 206.0, 47.0, 47.0)
-        cast(board, 0x4a1908, 0.26, 6.0, -3.0)
-        shade(board, 0xffe6cf, 0xfffef9, 100.0)
-    }
-    let rind = circle(128.0, 118.0, 75.0)
-    if tile { cast(rind, 0xb8380a, 0.32, 9.0, -5.0) }
-    shade(rind, 0xe1360c, 0xffb33e, 114.0)
-    if !tiny {
-        shade(circle(128.0, 118.0, 69.5), 0xffb367, 0xffe199, 101.0)
-    }
-    let pulp = circle(128.0, 118.0, if tiny { 66.0 } else { 65.5 })
-    shade(pulp, 0xbd1034, 0xff772e, 118.0)
-    if !tiny {
-        let sections = shape()
-        for (x, y) in [(66.0f64, 99.0f64), (74.0, 154.0), (114.0, 181.0), (160.0, 174.0),
-                (190.0, 139.0), (188.0, 94.0), (155.0, 59.0), (105.0, 57.0)] {
-            start(sections, 128.0, 118.0)
-            line(sections, x, y)
-        }
-        let tint = Mac.real(colour(0xffc270), Mac.sel(c"colorWithAlphaComponent:"), 0.5)
-        act(tint, c"setStroke")
-        real(sections, c"setLineWidth:", 2.7)
-        act(sections, c"stroke")
-    }
-    let leaf = shape()
-    start(leaf, 125.0, 188.0)
-    curve(leaf, 182.0, 214.0, 133.0, 214.0, 159.0, 222.0)
-    curve(leaf, 125.0, 188.0, 175.0, 188.0, 151.0, 179.0)
-    act(leaf, c"closePath")
-    if tile { cast(leaf, 0x462608, 0.22, 3.0, -1.5) }
-    shade(leaf, 0x07503a, 0x75b958, 115.0)
-    let arrow = shape()
-    start(arrow, 116.0, 155.0)
-    curve(arrow, 124.0, 163.0, 116.0, 161.0, 118.0, 163.0)
-    line(arrow, 132.0, 163.0)
-    curve(arrow, 140.0, 155.0, 138.0, 163.0, 140.0, 161.0)
-    line(arrow, 140.0, 116.0)
-    line(arrow, 155.0, 131.0)
-    curve(arrow, 170.0, 116.0, 165.0, 141.0, 180.0, 126.0)
-    line(arrow, 136.0, 82.0)
-    curve(arrow, 120.0, 82.0, 131.0, 77.0, 125.0, 77.0)
-    line(arrow, 86.0, 116.0)
-    curve(arrow, 101.0, 131.0, 76.0, 126.0, 91.0, 141.0)
-    line(arrow, 116.0, 116.0)
-    act(arrow, c"closePath")
-    if !tiny { cast(arrow, 0x8e0826, 0.36, 4.0, -2.0) }
-    shade(arrow, 0xffecd4, 0xffffff, 90.0)
+// Manta uses a 256-point artboard, in Quartz coordinates (positive y up).
+// Draw the same folded wing twice. Small representations omit the eye.
+priv fn wing(tiny: bool) needs { Mac } {
+    let head = shape()
+    start(head, 128.0, 171.0)
+    curve(head, 105.0, 189.0, 116.7, 171.0, 109.0, 177.0)
+    curve(head, 99.0, 165.0, 99.7, 185.0, 97.7, 177.0)
+    curve(head, 25.0, 199.0, 76.0, 164.0, 44.0, 189.0)
+    curve(head, 93.0, 95.0, 44.0, 162.0, 32.0, 99.0)
+    line(head, 128.0, 80.0)
+    act(head, c"closePath")
+    cast(head, 0x020b24, 0.30, 5.0, -5.0)
+    shade(head, 0x3571fc, 0xb0fff7, 90.0)
+
+    let fold = shape()
+    start(fold, 25.0, 199.0)
+    curve(fold, 54.0, 105.0, 29.0, 161.0, 38.7, 129.7)
+    curve(fold, 58.0, 74.0, 58.7, 93.7, 60.0, 83.3)
+    curve(fold, 100.0, 94.0, 68.7, 84.7, 82.7, 91.3)
+    line(fold, 128.0, 81.0)
+    curve(fold, 25.0, 199.0, 96.7, 121.0, 62.3, 160.3)
+    shade(fold, 0x2a1ab5, 0x479aff, 90.0)
+
+    let face = shape()
+    start(face, 25.0, 199.0)
+    curve(face, 128.0, 80.0, 57.0, 155.7, 91.3, 116.0)
+    line(face, 128.0, 145.0)
+    curve(face, 25.0, 199.0, 104.7, 145.0, 70.3, 163.0)
+    shade(face, 0x2266ff, 0x82eaff, 90.0)
+    let ridge = shape()
+    start(ridge, 25.0, 199.0)
+    curve(ridge, 128.0, 146.0, 54.3, 172.3, 88.7, 154.7)
+    line(ridge, 128.0, 137.0)
+    curve(ridge, 25.0, 199.0, 88.7, 147.0, 54.3, 167.7)
+    shade(ridge, 0x5edaed, 0xedffff, 90.0)
+    if !tiny { fill(circle(107.0, 162.0, 3.0), 0x112546) }
+}
+
+priv fn manta(ctx: u64, tiny: bool) needs { Mac, Graphics } {
+    let board = Mac.round(Mac.cls(c"NSBezierPath"), Mac.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 5.0, 5.0, 246.0, 246.0, 58.0, 58.0)
+    cast(board, 0x020b24, 0.27, 6.0, -3.0)
+    shade(board, 0x05091e, 0x18395d, 90.0)
+    let tail = shape()
+    start(tail, 118.0, 125.0)
+    curve(tail, 147.0, 69.0, 139.3, 105.7, 149.0, 87.0)
+    curve(tail, 96.0, 39.0, 146.0, 45.0, 116.0, 38.0)
+    curve(tail, 138.0, 74.0, 128.7, 47.0, 142.7, 58.3)
+    line(tail, 118.0, 98.0)
+    act(tail, c"closePath")
+    shade(tail, 0x3524ce, 0x479aff, 90.0)
+    wing(tiny)
+    Graphics.translate(ctx, 256.0, 0.0)
+    Graphics.scale(ctx, -1.0, 1.0)
+    wing(tiny)
+    let breast = shape()
+    start(breast, 96.0, 147.0)
+    line(breast, 128.0, 111.0)
+    line(breast, 160.0, 147.0)
+    curve(breast, 96.0, 147.0, 138.7, 139.7, 117.3, 139.7)
+    shade(breast, 0x3871fb, 0xb0fff7, 90.0)
 }
 
 fn bitmap(size: u64, tile: bool) -> u64 needs { Graphics, Mac } {
@@ -100,10 +109,10 @@ fn bitmap(size: u64, tile: bool) -> u64 needs { Graphics, Mac } {
     act(driver, c"saveGraphicsState")
     defer act(driver, c"restoreGraphicsState")
     set(driver, c"setCurrentContext:", Mac.two(driver, Mac.sel(c"graphicsContextWithCGContext:flipped:"), context, 0))
-    let scale = size.to_f64() / (if tile { 256.0 } else { 184.0 })
+    let scale = size.to_f64() / (if tile { 304.0 } else { 256.0 })
     Graphics.scale(context, scale, scale)
-    if !tile { Graphics.translate(context, -36.0, -38.0) }
-    draw_citrus(tile, size <= 48)
+    if tile { Graphics.translate(context, 24.0, 24.0) }
+    manta(context, size <= 32)
     let image = Graphics.image(context)
     defer Graphics.release_image(image)
     auto(one(alloc(c"NSBitmapImageRep"), c"initWithCGImage:", image))

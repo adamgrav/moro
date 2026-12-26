@@ -11,6 +11,7 @@ struct Session {
     q: Queue
     decoder: Decoder
     rates: Map<u64, Meter>
+    group_pauses: Map<u64, str> = Map.new()
     pending: Vec<u64>
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
@@ -99,9 +100,11 @@ fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: 
     if action == .Clear {
         if removed.contains(s.unpacking) { bus.interrupt(s.unpacking) }
         s.passwords.retain({ id, _ => !removed.contains(id) })
+        s.group_pauses.retain({ id, _ => !removed.contains(id) })
         s.q.jobs.retain({ j => !removed.contains(j.id) })
     } else {
         for i in indices {
+            if action != .Pause { let _ = s.group_pauses.remove(s.q.jobs[i].id) }
             if action == .Pause && s.q.jobs[i].phase == .Busy { bus.interrupt(s.q.jobs[i].id) }
             else { let _ = s.q.jobs[i].control(action) }
         }
@@ -141,6 +144,7 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
     db.write(id, "")?
     if s.unpacking == id { bus.interrupt(id) }
     let _ = s.passwords.remove(id)
+    let _ = s.group_pauses.remove(id)
     let _ = s.q.jobs.remove(i) ?? return
     s.changed = true
 }

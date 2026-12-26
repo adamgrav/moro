@@ -1,7 +1,181 @@
 namespace desk
 
+// All three outlines share the same disclosure, indentation and checkbox rules.
+fn disclosure(view: u64, x: f64, h: f64, tag: u64, name: str, closed: bool, t: Theme) needs { Mac } {
+    let r = frame(x, 0.0, 22.0, h)
+    symbol(view, r, if closed { "chevron.right" } else { "chevron.down" }, 10.5, 0.20, t.dim)
+    hit(view, r, tag, if closed { "Expand $name" } else { "Collapse $name" })
+}
+
+fn tickbox(parent: u64, x: f64, h: f64, tag: u64, name: str, count: u64, picked: u64) needs { Mac } {
+    let check = make(c"NSButton")
+    set(check, c"setTitle:", ns(""))
+    set(check, c"setButtonType:", 3)
+    set(check, c"setAllowsMixedState:", 1)
+    set(check, c"setState:", if picked == 0 { 0 } else if count == picked { 1 } else { std.u64.MAX })
+    set(check, c"setEnabled:", if count == 0 { 0 } else { 1 })
+    set(check, c"setAccessibilityLabel:", ns("Select $name"))
+    place(check, x, (h - 26.0) / 2.0, 25.0, 26.0)
+    connect(check, tag)
+    add(parent, check)
+}
+
+fn files_text(n: u64) -> str { if n == 1 { "1 file" } else { "$n files" } }
+
+fn size_label(n: u64, unknown: bool) -> str {
+    if !unknown { moro.size_text(n) }
+    else if n == 0 { "Unknown" }
+    else { "≥ ${moro.size_text(n)}" }
+}
+
+@derive(Copy)
+struct Summary {
+    files: u64 = 0
+    size: u64 = 0
+    bytes: u64 = 0
+    active: u64 = 0
+    waiting: u64 = 0
+    done: u64 = 0
+    paused: u64 = 0
+    issues: u64 = 0
+    selected: u64 = 0
+    unknown: bool = false
+}
+
+fn List.summary(list: List, q: Queue, row: moro.Branch) -> Summary {
+    let stat = Summary {}
+    let n = if row.folder() { row.members.len() } else { 1 }
+    stat.files = n
+    for at in 0..n {
+        let i = if row.folder() { row.members[at] } else { row.index }
+        if list.stash {
+            let e = q.stash[i]
+            stat.size += std.num.min(e.size, std.u64.MAX - stat.size)
+            if e.size == 0 { stat.unknown = true }
+            if list.checked.contains(e.id) { stat.selected += 1 }
+            if e.state == .Blocked { stat.issues += 1 }
+        } else {
+            let j = q.jobs[i]
+            stat.size += std.num.min(j.size, std.u64.MAX - stat.size)
+            stat.bytes += std.num.min(j.bytes, std.u64.MAX - stat.bytes)
+            if j.size == 0 && j.phase != .Done { stat.unknown = true }
+            match j.phase {
+                .Busy | .Publishing => { stat.active += 1 }
+                .Queued | .Waiting => { stat.waiting += 1 }
+                .Paused => { stat.paused += 1 }
+                .Done => { stat.done += 1 }
+                .Failed => ()
+            }
+            if attention(j) { stat.issues += 1 }
+        }
+    }
+    stat
+}
+
+fn Summary.status(st: Summary, closed: bool) -> str {
+    if closed && st.issues > 0 { return if st.issues == 1 { "1 issue" } else { "${st.issues} issues" } }
+    if st.active > 0 { return "${st.active} active" }
+    if st.waiting > 0 { return "${st.waiting} waiting" }
+    if st.paused > 0 { return "Paused" }
+    if st.issues > 0 { return "Needs attention" }
+    "Completed"
+}
+
+fn Saved.action(entry: Saved) -> str {
+    if entry.state == .Checking { return "Cancel" }
+    if entry.needs_link() { return "Replace…" }
+    if moro.provider(entry.host) == .Snahp { return "Unlock…" }
+    "Retry"
+}
+
+fn progress_cell(parent: u64, t: Theme, x: f64, st: Summary) needs { Mac } {
+    if st.unknown {
+        align(parent, frame(x, 11.0, 135.0, 18.0), if st.files > 1 { "${st.done} of ${st.files}" } else { moro.size_text(st.bytes) }, 12.0, 0.0, t.dim, 1)
+        return
+    }
+    let complete = st.done == st.files
+    let ratio = if complete { 1.0 } else if st.size == 0 { 0.0 } else { std.f64.min(1.0, st.bytes.to_f64() / st.size.to_f64()) }
+    if !complete {
+        let _ = box(parent, frame(x, 17.0, 89.0, 4.0), t.track, 2.0)
+        if ratio > 0.0 { let _ = box(parent, frame(x, 17.0, std.f64.max(3.0, 89.0 * ratio), 4.0), if st.active > 0 { t.primary } else { t.soft }, 2.0) }
+    }
+    align(parent, frame(x + 92.0, 11.0, 43.0, 18.0), "${(ratio * 100.0).to_u64()}%", 12.0, 0.0, t.dim, 1)
+}
+
+fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str) needs { Mac } {
+    let tag = ROW + slot * 10
+    let i = row.index
+    let folder = row.folder()
+    let selected = list.current(s.q, row)
+    let stash = list.stash
+    let blocked = stash && !folder && s.q.stash[i].state != .Ready
+    let closed = list.closed(row.key)
+    let left = 16.0 + std.f64.min(230.0, row.depth.to_f64() * 20.0)
+    let edge = w - (if stash { 323.0 } else { 470.0 })
+    let ink = if blocked && st.issues > 0 { t.red } else { t.ink }
+    paint(parent, t.base, 0.0)
+    if row.section {
+        symbol(parent, frame(22.0, 0.0, 18.0, HEIGHT), "folder", 13.0, 0.0, t.dim)
+        caption(parent, frame(48.0, 11.0, w - 80.0, 19.0), name, 12.0, 0.18, t.dim)
+        return
+    }
+    if selected || (stash && st.selected == st.files) || (folder && row.depth == 0) {
+        let _ = box(parent, frame(12.0, 1.0, w - 24.0, HEIGHT - 2.0), if selected { t.active }
+            else if st.selected > 0 { t.selected } else { t.well }, 7.0)
+    } else { let _ = box(parent, frame(19.0, HEIGHT - 1.0, w - 38.0, 1.0), t.rule, 0.0) }
+    if row.depth > 0 { let _ = box(parent, frame(left - 9.0, 0.0, 1.0, HEIGHT), t.rule, 0.0) }
+    if folder { disclosure(parent, left, HEIGHT, tag + 3, name, closed, t) }
+    let x = left + 23.0
+    if stash && !blocked {
+        tickbox(parent, x, HEIGHT, tag + 4, name, st.files, st.selected)
+        x += 28.0
+    }
+    let (icon, tint) = if folder { ("folder.fill", t.ocean) }
+        else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
+        else { file_shape(name, t) }
+    symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
+    let title = label(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, 13.0, if folder { 0.32 } else { 0.02 }, ink)
+    set(title, c"setLineBreakMode:", 5)
+    let amount = size_label(st.size, st.unknown)
+    if stash {
+        let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0, if blocked { ink } else { t.dim })
+        if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, s.q.stash[i].action()) }
+        else { align(parent, frame(w - 161.0, 11.0, 95.0, 19.0), amount, 12.0, 0.0, t.dim, 1) }
+    } else {
+        let finished = st.done == st.files
+        let shade = if st.issues > 0 && (!folder || closed || st.active == 0) { t.red } else if finished { t.mint } else { t.dim }
+        let mark = if shade == t.red { "exclamationmark.triangle" } else if finished { "checkmark.circle" } else { "" }
+        let offset = if mark.is_empty() { 0.0 } else { 21.0 }
+        if !mark.is_empty() { symbol(parent, frame(edge, 0.0, 16.0, HEIGHT), mark, 13.0, 0.1, shade) }
+        caption(parent, frame(edge + offset, 11.0, 127.0 - offset, 19.0), status, 12.0, 0.1, shade)
+        progress_cell(parent, t, w - 335.0, st)
+        align(parent, frame(w - 195.0, 11.0, 96.0, 19.0), amount, 12.0, 0.0, t.dim, 1)
+        if folder {
+            let hold = st.active + st.waiting > 0
+            if hold || st.paused > 0 {
+                tool(parent, frame(w - 83.0, 3.0, 31.0, 32.0), tag + 1,
+                    if hold { "pause.fill" } else { "play.fill" }, if hold { "Pause folder" } else { "Resume folder" }, t.dim)
+            }
+        } else {
+            let (action, help) = row_button(s.q.jobs[i], s.extracting(s.q.jobs[i]))
+            tool(parent, frame(w - 83.0, 3.0, 31.0, 32.0), tag + 1, action, help, t.dim)
+        }
+    }
+    let right = if blocked { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
+    let info = if folder { "$name, ${files_text(st.files)}, $amount, $status" }
+        else if stash { "$name, $status" } else { "$name, $status, $amount" }
+    hit(parent, frame(x, 0.0, right - x, HEIGHT), tag, info)
+    let tip = if stash { "${s.q.stash[i].group}/$name · $status" }
+        else if folder { info.clone() } else {
+            let j = s.q.jobs[i]
+            "${j.host} · ${moro.size_text(j.bytes)} / $amount · ${j.issue}"
+        }
+    set(get(get(parent, c"subviews"), c"lastObject"), c"setToolTip:", ns(tip))
+    tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
+}
+
 fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, std.sys.Clock } {
-    let n = list.indices.len()
+    let n = list.tree.visible.len()
     let content = std.f64.max(h, n.to_f64() * HEIGHT)
     let doc_size = rect(list.doc, c"frame")
     if doc_size.w != w || doc_size.h != content { place(list.doc, 0.0, 0.0, w, content) }
@@ -25,19 +199,36 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             list.cells[slot].signature = ""
             continue
         }
-        let i = list.indices[pos]
-        let j = s.q.jobs[i]
-        let selected = j.id == list.selected
-        let status = state_text(s, j, now)
-        let (action, _) = row_button(j, s.extracting(j))
-        let token = "$action/$pos/${j.id}/${j.bytes}/${j.size}/$selected/${s.rate(j.id)}/$status/${j.name}/${j.issue}"
-        list.cells[slot].index = i
+        let index = list.tree.visible[pos]
+        let branch = list.tree.rows[index]
+        let i = branch.index
+        let st = list.summary(s.q, branch)
+        let selected = list.current(s.q, branch)
+        let name = if !branch.key.is_empty() { branch.name.clone() }
+            else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
+        let status = if branch.section { "" } else if branch.folder() {
+            if list.stash { files_text(st.files) } else { st.status(list.closed(branch.key)) }
+        } else if list.stash {
+            let e = s.q.stash[i]
+            match e.state {
+                .Ready => host_name(e.host)
+                .Checking => if s.inspection_blocked { "Inspection interrupted" } else if s.scanning == e.batch { "Checking…" } else { "Waiting to check" }
+                .Blocked => e.issue.clone()
+            }
+        } else {
+            let job = s.q.jobs[i]
+            let rate = s.rate(job.id)
+            if job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
+            else { state_text(s, job, now) }
+        }
+        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.issues}/${st.unknown}"
+        list.cells[slot].index = index
         if list.cells[slot].signature == token { continue }
         list.cells[slot].signature = move token
         set(row, c"setHidden:", 0)
         place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)
         erase(row)
-        paint_row(row, s, j, slot, w, t, selected, now)
+        paint_entry(row, list, s, branch, slot, w, t, st, status, name)
     }
 }
 
@@ -50,17 +241,14 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
     if resize { ui.resize(t, r.w, r.h) }
     if query != ui.list.query {
         ui.list.query = query.clone()
+        ui.list.search_folded.clear()
         ui.list.scroll_to(0.0)
         s.changed = true
     }
     if s.changed || resize {
         ui.list.refresh(s.q)
-        if resize || ui.nav_page != ui.list.page { ui.navigation(t) }
-        ui.counts()
-        let active = ui.list.counts[1] + ui.list.counts[2] > 0
-        let paused = ui.list.counts[3] > 0
-        let fresh = ui.list.counts[0] == 0
-        let signature = "${ui.list.page}:${ui.list.sort}:${ui.list.indices.len()}:$active:$paused:$fresh:${query.is_empty()}"
+        let list = ui.list
+        let signature = "${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
         if ui.header_key != signature {
             ui.header_key = move signature
             ui.header(t)
@@ -69,5 +257,5 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
         s.changed = false
     }
     ui.foot(s, t)
-    ui.list.rows(s, t, r.w - SIDE, r.h - TOP - FOOT)
+    ui.list.rows(s, t, r.w, r.h - TOP - FOOT)
 }

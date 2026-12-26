@@ -1,6 +1,7 @@
 namespace desk
 
-const ROW_H: f64 = 47.0
+const ROW_H: f64 = 34.0
+const EXPAND_REVIEW: u64 = 11000
 
 // Use the same boundaries as Queue.add_to and family. Choosing more
 // parts is always explicit, including when a filter hides the other rows.
@@ -13,8 +14,8 @@ fn Sheet.group_parts(mut p: Sheet, batch: Batch) -> bool {
         let .Some(v) = moro.volume(item.name) else { continue }
         found = true
         if v.series == .Single { continue }
-        let kind = if v.series == .Rar { "rar" } else if v.series == .Part { "part" } else { "split" }
-        let key = "$kind/${item.source.folder}/${item.path}/${v.group}"
+        let scope = if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }
+        let key = volume_key(scope, item.path, item.name)
         let id = ids.lookup_str(key) ?? (i + 1)
         if id == i + 1 { ids.insert(key, id) }
         p.families[i] = id
@@ -28,11 +29,11 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     let message = if available == 0 {
         "Already in your list. To download a file again, remove its existing row first."
     } else if batch.errors.is_empty() {
-        "Choose what to download. Files already in the list are skipped."
+        "Saved in Stash. Start any selection now or keep the whole import for later."
     } else {
-        "${batch.errors.len()} skipped   ·   ${batch.errors[0]}"
+        "${batch.errors.len()} need attention in Stash   ·   ${batch.errors[0]}"
     }
-    let p = sheet(t, .Review, Point { x: 652.0, y: 545.0 }, "Review Downloads", message, "Download")
+    let p = sheet(t, .Review, Point { x: 652.0, y: 545.0 }, "Review Pasted Links", message, "Download")
     let search = make(c"NSSearchField")
     set(search, c"setPlaceholderString:", ns("Filter by file or folder"))
     place(search, 25.0, 90.0, 336.0, 28.0)
@@ -44,7 +45,7 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
         set(p.matching, c"setEnabled:", 0)
         set(p.uncheck, c"setEnabled:", 0)
     }
-    for item in batch.items { p.keep.push(!item.listed) }
+    p.keep = Vec.filled<bool>(batch.items.len(), false)
     let (scroll, doc) = scroller(p.pane)
     p.scroll = scroll
     p.doc = doc
@@ -53,7 +54,7 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
     place(scroll, 25.0, 132.0, 602.0, h)
     let _ = box(p.pane, frame(26.0, 131.0, 600.0, 1.0), t.rule, 0.0)
     let _ = box(p.pane, frame(26.0, 132.0 + h, 600.0, 1.0), t.rule, 0.0)
-    for _ in 0..8 {
+    for _ in 0..11 {
         p.list.push(view(doc))
         p.row.push(0)
     }
@@ -71,7 +72,7 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
         p.secret = field
         caption(p.pane, frame(328.0, 433.0, 299.0, 22.0), "For these archives only. Never saved.", 12.0, 0.0, t.dim)
     }
-    p.summary = label(p.pane, frame(26.0, 503.0, 364.0, 24.0), "", 13.0, 0.22, t.ink)
+    p.summary = label(p.pane, frame(26.0, 503.0, 326.0, 24.0), "", 13.0, 0.22, t.ink)
     p.label = "\n"
     p.render(batch, t)
     p.totals(batch)
@@ -115,12 +116,18 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         set(p.matching, c"setTitle:", ns(if query.is_empty() { "Select All" } else { "Select Matches" }))
         set(p.uncheck, c"setTitle:", ns(if query.is_empty() { "Deselect All" } else { "Clear Matches" }))
         p.matches.clear()
+        p.tree = moro.Outline {}
+        p.closed.clear()
         for i in 0..batch.items.len() {
             let item = batch.items[i]
             if query.is_empty() || std.text.lower(item.name).contains(query) || std.text.lower(item.path).contains(query) ||
-                item.host.contains(query) { p.matches.push(i) }
+                item.host.contains(query) {
+                p.matches.push(i)
+                p.tree.add(i, if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }, item.path, false)
+            }
         }
-        let h = std.f64.max(rect(p.scroll, c"frame").h, p.matches.len().to_f64() * ROW_H)
+        p.tree.flatten(p.closed)
+        let h = std.f64.max(rect(p.scroll, c"frame").h, p.tree.visible.len().to_f64() * ROW_H)
         place(p.doc, 0.0, 0.0, 602.0, h)
         let clip = get(p.scroll, c"contentView")
         let _ = Mac.pair(clip, Mac.sel(c"scrollToPoint:"), 0.0, 0.0)
@@ -134,42 +141,65 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
     for slot in 0..p.list.len() {
         let v = p.list[slot]
         let n = start + slot
-        if n >= p.matches.len() {
+        if n >= p.tree.visible.len() {
             set(v, c"setHidden:", 1)
             continue
         }
-        let index = p.matches[n]
-        p.row[slot] = index
-        let item = batch.items[index]
+        let id = p.tree.visible[n]
+        p.row[slot] = id
+        let branch = p.tree.rows[id]
+        let folder = branch.folder()
+        let item = batch.items[branch.index]
+        let name = if folder { branch.name.clone() } else { item.name.clone() }
+        let bytes: u64 = 0
+        let unknown = false
+        let count: u64 = 0
+        let picked: u64 = 0
+        let indices = row_indices(branch)
+        for i in indices {
+            if batch.items[i].listed { continue }
+            count += 1
+            if p.keep[i] { picked += 1 }
+            bytes += std.num.min(batch.items[i].size, std.u64.MAX - bytes)
+            if batch.items[i].size == 0 { unknown = true }
+        }
         erase(v)
         set(v, c"setHidden:", 0)
         place(v, 0.0, n.to_f64() * ROW_H, 602.0, ROW_H)
-        let check = make(c"NSButton")
-        set(check, c"setTitle:", ns(""))
-        set(check, c"setButtonType:", 3)
-        set(check, c"setState:", if p.keep[index] { 1 } else { 0 })
-        if item.listed { set(check, c"setEnabled:", 0) }
-        set(check, c"setAccessibilityLabel:", ns(item.name))
-        place(check, 1.0, 10.0, 27.0, 26.0)
-        connect(check, CHOOSE + slot)
-        add(v, check)
-        let title = label(v, frame(32.0, 5.0, 453.0, 20.0), item.name, 13.0, 0.25, if item.listed { t.dim } else { t.ink })
+        let left = std.f64.min(160.0, branch.depth.to_f64() * 18.0)
+        if folder {
+            if branch.depth == 0 { let _ = box(v, frame(0.0, 1.0, 598.0, ROW_H - 2.0), t.well, 6.0) }
+            disclosure(v, left, ROW_H, EXPAND_REVIEW + slot, name, p.closed.contains(branch.key), t)
+        }
+        tickbox(v, left + 22.0, ROW_H, CHOOSE + slot, name, count, picked)
+        let (icon, tint) = if folder { ("folder.fill", t.ocean) } else { file_shape(name, t) }
+        symbol(v, frame(left + 50.0, 0.0, 19.0, ROW_H), icon, 14.0, 0.1, tint)
+        let title = label(v, frame(left + 75.0, 8.0, 335.0 - left, 19.0), name, 12.5,
+            if folder { 0.32 } else { 0.04 }, if count == 0 { t.dim } else { t.ink })
         set(title, c"setLineBreakMode:", 5)
-        let host = host_name(item.host)
-        let source = if item.path.is_empty() { host.clone() } else { "$host   ·   ${item.path}" }
-        caption(v, frame(32.0, 24.0, 453.0, 17.0), source, 11.5, 0.0, t.dim)
-        let amount = if item.listed { "Already in list" } else if item.size == 0 { "—" } else { moro.size_text(item.size) }
-        align(v, frame(490.0, 15.0, 98.0, 20.0), amount, 12.5, 0.0, t.dim, 1)
-        let _ = box(v, frame(31.0, 46.0, 571.0, 1.0), t.rule, 0.0)
-        if !item.listed { hit(v, frame(29.0, 0.0, 561.0, ROW_H), CHOOSE + slot, "Toggle ${item.name}") }
+        let contents = if folder { files_text(indices.len()) } else { host_name(item.host) }
+        caption(v, frame(417.0, 9.0, 78.0, 18.0), contents, 11.5, 0.02, t.dim)
+        let amount = if count == 0 { "Already listed" } else { size_label(bytes, unknown) }
+        align(v, frame(496.0, 9.0, 92.0, 18.0), amount, 12.0, 0.11, t.dim, 1)
+        let _ = box(v, frame(left + 22.0, ROW_H - 1.0, 574.0 - left, 1.0), t.rule, 0.0)
+        if count > 0 { hit(v, frame(left + 49.0, 0.0, 544.0 - left, ROW_H), CHOOSE + slot, "Toggle $name") }
     }
 }
 
 fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac } {
-    if action >= CHOOSE && action < CHOOSE + p.row.len() {
-        let i = p.row[action - CHOOSE]
-        if batch.items[i].listed { return }
-        p.keep[i] = !p.keep[i]
+    if action >= EXPAND_REVIEW && action < EXPAND_REVIEW + p.row.len() {
+        p.tree.toggle(mut p.closed, p.row[action - EXPAND_REVIEW])
+        p.tree.flatten(p.closed)
+        let h = std.f64.max(rect(p.scroll, c"frame").h, p.tree.visible.len().to_f64() * ROW_H)
+        place(p.doc, 0.0, 0.0, 602.0, h)
+    } else if action >= CHOOSE && action < CHOOSE + p.row.len() {
+        let branch = p.tree.rows[p.row[action - CHOOSE]]
+        let members = row_indices(branch)
+        let all = true
+        for i in members {
+            if !batch.items[i].listed && !p.keep[i] { all = false; break }
+        }
+        for i in members { p.keep[i] = !batch.items[i].listed && !all }
     } else if action == SELECT_PARTS {
         for i in p.extra { p.keep[i] = true }
     } else if action == SELECT_ALL || action == SELECT_NONE {
@@ -188,8 +218,8 @@ fn Sheet.chosen(p: Sheet, batch: Batch) -> Vec<Item> {
         if !p.keep[i] { continue }
         let item = batch.items[i].clone()
         // Only a shared folder has a stable identity across separate pastes.
-        if p.families[i] != 0 && !item.source.folder.is_empty() {
-            item.known_parts = counts[p.families[i]]
+        if p.families[i] != 0 {
+            item.known_parts = std.num.max(item.known_parts, counts[p.families[i]])
         }
         out.push(move item)
     }

@@ -28,9 +28,13 @@ fn Window.click(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: 
 // Events are posted to this private NSApplication only. They never use
 // accessibility permissions or send keyboard input to the user's desktop.
 priv fn test_key(win: u64, code: u16, cmd: bool, repeat: bool) -> u64 needs { Mac } {
+    key_with_flags(win, code, if cmd { 1048576 } else { 0 }, repeat)
+}
+
+priv fn key_with_flags(win: u64, code: u16, flags: u64, repeat: bool) -> u64 needs { Mac } {
     let chars = ns(match code { 49 => " ", 9 => "v", 12 => "q", 125 => "\u{f701}", _ => "\r" })
     Mac.key_event(Mac.cls(c"NSEvent"), Mac.sel(c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:"),
-        10, 0.0, 0.0, if cmd { 1048576 } else { 0 }, 0.0, get(win, c"windowNumber"), 0, chars, chars, if repeat { 1 } else { 0 }, code)
+        10, 0.0, 0.0, flags, 0.0, get(win, c"windowNumber"), 0, chars, chars, if repeat { 1 } else { 0 }, code)
 }
 
 fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, origin: str) needs { Interface } fails { Fault } {
@@ -62,15 +66,16 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     }
     ui.questions(mut s)
     assert ui.sheet.mode == .Review && ui.sheet.keep.len() == 2
-    ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
-    assert !ui.sheet.keep[1]
+    ui.click(mut s, bus, db, mut vault, CHOOSE)?
+    assert ui.sheet.keep[0] && !ui.sheet.keep[1]
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
     assert s.q.jobs.len() == 1
     ui.click(mut s, bus, db, mut vault, HOLD_ALL)?
     assert s.q.jobs[0].phase == .Paused
-    ui.click(mut s, bus, db, mut vault, FILTER + 3)?
+    ui.handle(mut s, bus, db, mut vault, FILTER + 3)?
+    ui.show(mut s)
     assert ui.list.indices.len() == 1
-    ui.click(mut s, bus, db, mut vault, ROW + 1)?
+    ui.click(mut s, bus, db, mut vault, ROW + 11)?
     assert s.q.jobs[0].phase == .Queued
     let pump = EventPump {}
     set(ui.id, c"orderFront:", 0)
@@ -81,9 +86,10 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
         if s.q.jobs[0].phase == .Done { break }
     }
     ui.show(mut s)
-    ui.click(mut s, bus, db, mut vault, FILTER + 4)?
+    ui.handle(mut s, bus, db, mut vault, FILTER + 4)?
+    ui.show(mut s)
     assert ui.list.indices.len() == 1
-    ui.click(mut s, bus, db, mut vault, ROW)?
+    ui.click(mut s, bus, db, mut vault, ROW + 10)?
     assert ui.list.selected == s.q.jobs[0].id
     assert ui.keyboard(s, test_key(ui.id, 49, false, true)) && pop_action() == 0
     assert ui.keyboard(s, test_key(ui.id, 36, false, false)) && pop_action() == INFO
@@ -106,7 +112,7 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
 // Run a protected page, a shared folder and automatic extraction through
 // the production event loop. Only the fixture host supplies test answers.
 fn paste_fixture(ui: Window) needs { Mac } {
-    let _ = Mac.two(desktop(), Mac.sel(c"postEvent:atStart:"), test_key(ui.id, 9, true, false), 0)
+    let _ = Mac.two(desktop(), Mac.sel(c"postEvent:atStart:"), key_with_flags(ui.id, 9, 1048576 + 131072, false), 0)
 }
 
 // Cancel halts inspection of the whole paste. Skipping one challenge
@@ -182,7 +188,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             selected = batch.items.len() - 1
             if second {
                 assert batch.items[selected].listed && !ui.sheet.keep[selected]
-                assert ui.sheet.chosen(batch).len() == selected
+                assert ui.sheet.chosen(batch).is_empty()
             }
             ui.click(mut s, bus, db, mut vault, SELECT_NONE)?
             set(ui.sheet.input, c"setStringValue:", ns(if split && !second { "part1" } else { "Film." }))
@@ -193,7 +199,7 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
                 assert !ui.sheet.keep[selected] && ui.sheet.chosen(filtered).len() == selected - 1
             }
             if selected > 1 && (!split || second) {
-                ui.click(mut s, bus, db, mut vault, CHOOSE)?
+                ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
                 assert ui.sheet.extra.len() == 1
                 ui.click(mut s, bus, db, mut vault, SELECT_PARTS)?
                 assert ui.sheet.extra.is_empty()

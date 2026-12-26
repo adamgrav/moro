@@ -1,0 +1,215 @@
+namespace desk
+
+fn row_indices(row: moro.Branch) -> Vec<u64> {
+    if row.folder() { return row.members.clone() }
+    [row.index]
+}
+
+fn bookmark_ids(q: Queue, row: moro.Branch) -> Set<u64> {
+    let ids: Set<u64> = Set.new()
+    for i in row_indices(row) { let _ = ids.insert(q.stash[i].id) }
+    ids
+}
+
+fn List.destination(list: List, q: Queue) -> str {
+    if list.save_to.is_empty() { q.prefs.destination.clone() } else { list.save_to.clone() }
+}
+
+fn Window.page(mut ui: Window, saved: bool) needs { Mac } {
+    ui.list.stash = saved
+    ui.filter(0)
+}
+
+fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, move chosen: Set<u64>) needs { Interface } fails { Fault } {
+    if chosen.is_empty() { return }
+    let rest = s.q.extras(chosen)
+    if !rest.is_empty() {
+        let panel = make(c"NSAlert")
+        set(panel, c"setMessageText:", ns("Include the remaining archive parts?"))
+        set(panel, c"setInformativeText:", ns("Stash has ${rest.len()} more matching volume(s), including any hidden by your filter. Extraction needs the full set in one folder."))
+        set(panel, c"addButtonWithTitle:", ns("Include Remaining Parts"))
+        set(panel, c"addButtonWithTitle:", ns("Only Selected"))
+        let cancel = one(panel, c"addButtonWithTitle:", ns("Cancel"))
+        set(cancel, c"setKeyEquivalent:", ns("\u{1b}"))
+        let decision = get(panel, c"runModal")
+        if decision == 1000 { for id in rest { let _ = chosen.insert(id) } }
+        else if decision != 1001 { return }
+    }
+    let path = ui.list.destination(s.q)
+    s.start_saved(db, mut vault, chosen, path)?
+    for id in chosen.items_view() { let _ = ui.list.checked.remove(id) }
+    ui.list.save_to = ""
+    ui.page(false)
+}
+
+fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], scope: str, pause: bool) needs { SQL } fails { Fault } {
+    let chosen: Vec<u64> = Vec.new()
+    for i in indices {
+        let j = s.q.jobs[i]
+        if j.removing { continue }
+        if pause {
+            if (category(j) == 1 || category(j) == 2) && !bus.stopped(j.id) { chosen.push(i) }
+        } else if j.phase == .Paused {
+            if s.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { chosen.push(i) }
+        }
+    }
+    if !pause && chosen.is_empty() {
+        for i in indices {
+            if s.q.jobs[i].phase == .Paused && !s.q.jobs[i].removing { chosen.push(i) }
+        }
+    }
+    s.control(bus, db, chosen, if pause { .Pause } else { .Resume })?
+    if pause {
+        for i in chosen { s.group_pauses.insert(s.q.jobs[i].id, scope.clone()) }
+    }
+}
+
+// Stop all affected writers only after their removal intent is durable.
+// A busy job keeps its lane and its stage until acknowledge() runs.
+fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { SQL, std.sys.Fs } fails { Fault } {
+    let pending: Set<u64> = Set.new()
+    let done: Set<u64> = Set.new()
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for i in indices {
+        let j = s.q.jobs[i].clone()
+        if s.extracting(j) || (j.pending && j.phase == .Done) {
+            fail fault("Wait for extraction to finish or stop it before removing these files.")
+        }
+        if j.phase == .Done || j.stage.dir.is_empty() {
+            db.write(j.id, "")?
+            let _ = done.insert(j.id)
+        } else {
+            j.removing = true
+            db.save(j)?
+            let _ = pending.insert(j.id)
+        }
+    }
+    db.run(c"COMMIT")?
+    s.changed = true
+    s.schedule = true
+    for i in indices {
+        let j = s.q.jobs[i]
+        if !pending.contains(j.id) { continue }
+        if j.phase == .Busy { bus.interrupt(j.id) }
+        else {
+            j.stage.discard()
+            let _ = done.insert(j.id)
+        }
+        s.q.jobs[i].removing = true
+    }
+    s.q.jobs.retain({ j => !done.contains(j.id) })
+    s.passwords.retain({ id, _ => !done.contains(id) })
+    s.group_pauses.retain({ id, _ => !done.contains(id) })
+    if !pending.is_empty() {
+        db.run(c"BEGIN IMMEDIATE")?
+        for id in pending.items_view() { if done.contains(id) { db.write(id, "")? } }
+        db.run(c"COMMIT")?
+    }
+}
+
+fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { Interface } fails { Fault } {
+    let partial: u64 = 0
+    let unfinished: u64 = 0
+    let running = false
+    for i in indices {
+        let j = s.q.jobs[i]
+        if s.extracting(j) || (j.pending && j.phase == .Done) { fail fault("An archive is still pending or extracting. Wait for it or stop extraction first.") }
+        if j.phase == .Done { continue }
+        unfinished += 1
+        if category(j) <= 2 { running = true }
+        partial += std.num.min(j.bytes, std.u64.MAX - partial)
+    }
+    let completed = indices.len() - unfinished
+    let panel = make(c"NSAlert")
+    let title = if unfinished == 0 { "Clear ${files_text(completed)} from history?" }
+        else if unfinished == 1 { "Stop and remove one transfer?" } else { "Stop and remove $unfinished transfers?" }
+    let message = if partial > 0 { "About ${moro.size_text(partial)} of partial data will be discarded. " }
+        else if unfinished > 0 { "Unfinished downloads will be discarded. " } else { "" }
+    if completed > 0 && unfinished > 0 { message.push("$completed completed history entries will also be cleared. ") }
+    message.push("Completed files and extracted folders stay on disk.")
+    set(panel, c"setMessageText:", ns(title))
+    set(panel, c"setInformativeText:", ns(message))
+    let cancel = one(panel, c"addButtonWithTitle:", ns("Cancel"))
+    set(cancel, c"setKeyEquivalent:", ns("\u{1b}"))
+    let remove = one(panel, c"addButtonWithTitle:", ns(if unfinished == 0 { "Clear History" } else { "Stop and Remove" }))
+    if unfinished > 0 { set(remove, c"setHasDestructiveAction:", 1) }
+    if running { set(panel, c"addButtonWithTitle:", ns("Pause Instead")) }
+    let answer = get(panel, c"runModal")
+    if answer == 1001 { s.remove_group(bus, db, indices)? }
+    if answer == 1002 { s.control(bus, db, indices, .Pause)? }
+}
+
+fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, index: u64, action: u64) needs { Interface } fails { Fault } {
+    if index >= ui.list.tree.rows.len() { return }
+    let row = ui.list.tree.rows[index]
+    if row.section { return }
+    let i = row.index
+    if ui.list.stash {
+        if action == FORGET {
+            s.unstash(db, bookmark_ids(s.q, row))?
+        } else if action == START_ROW {
+            let ids = bookmark_ids(s.q, row)
+            ui.start_selection(mut s, db, mut vault, ids)?
+        } else if action == REPLACE_LINK || (action == PRIMARY && s.q.stash[i].needs_link()) {
+            let panel = paste_sheet(theme(ui.dark))
+            panel.retry = s.q.stash[i].id
+            set(panel.submit, c"setTitle:", ns("Replace Link"))
+            ui.present(move panel)
+        } else if action == RETRY_LINK || (action == PRIMARY && s.q.stash[i].state != .Ready) {
+            s.retry_saved(bus, db, mut vault, i)?
+        } else if action == PRIMARY {
+            let indices = row_indices(row)
+            ui.list.pick(s.q, indices, false)
+        } else if action == INFO {
+            let entry = s.q.stash[i]
+            let message = if row.folder() { files_text(row.members.len()) }
+                else if !entry.issue.is_empty() { entry.issue.clone() }
+                else { "${entry.group}\n${size_label(entry.size, entry.size == 0)}" }
+            let _ = alert(if row.folder() { row.name.clone() } else { entry.name.clone() }, "${host_name(entry.host)}\n$message", "")
+        }
+        return
+    }
+    if row.folder() {
+        let group = row.members.clone()
+        if action == PRIMARY {
+            let stat = ui.list.summary(s.q, row)
+            s.group_control(bus, db, group, row.key, stat.active + stat.waiting > 0)?
+        } else if action == FORGET {
+            s.confirm_remove(bus, db, group)?
+        } else if action == INFO {
+            let _ = alert(row.name, "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
+        } else if action == PRIORITY { s.control(bus, db, group, .Promote)? }
+    } else { ui.file_action(mut s, bus, db, i, action)? }
+}
+
+fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
+    let slot = (action - ROW) / 10
+    if slot >= ui.list.cells.len() || ui.list.cells[slot].signature.is_empty() { return }
+    let index = ui.list.cells[slot].index
+    if index >= ui.list.tree.rows.len() || ui.list.tree.rows[index].section { return }
+    ui.list.focus(s.q, index)
+    set(ui.id, c"makeFirstResponder:", 0)
+    let key = (action - ROW) % 10
+    let folder = ui.list.tree.rows[index].folder()
+    if key == 2 {
+        let cell = ui.list.cells[slot].view
+        outline_menu(ui.list, s, index, cell, rect(cell, c"bounds").w - 58.0, 31.0)
+    } else if key == 3 || (key == 0 && folder) {
+        ui.list.collapse(index)
+    } else if key == 1 || key == 4 || ui.list.stash {
+        ui.outline_action(mut s, bus, db, mut vault, index, PRIMARY)?
+    } else {
+        let id = ui.list.selected
+        let time = std.sys.Clock.now()
+        if ui.last_click == id && time - ui.last_time < 450000000 {
+            ui.last_click = 0
+            let i = ui.list.tree.rows[index].index
+            if s.q.jobs[i].phase == .Done { reveal(s.q.jobs[i].reveal_path()) }
+            else { ui.file_action(mut s, bus, db, i, INFO)? }
+        } else {
+            ui.last_click = id
+            ui.last_time = time
+        }
+    }
+}

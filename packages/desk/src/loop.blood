@@ -20,7 +20,7 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
         if editor || !ui.list.query.is_empty() {
             set(ui.search, c"setStringValue:", ns(""))
             set(ui.id, c"makeFirstResponder:", 0)
-        } else { ui.list.selected = 0 }
+        } else { ui.list.selected = 0; ui.list.selected_folder = "" }
         return true
     }
     if editor {
@@ -31,13 +31,33 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
         }
         return false
     }
-    if cmd && code == 9 { send_action(PASTE); return true }
+    if cmd && code == 9 && flags & (262144 + 524288) == 0 {
+        send_action(if flags & 131072 != 0 { QUICK } else { PASTE })
+        return true
+    }
+    if cmd && code == 6 && flags & 131072 == 0 && !s.undo.is_empty() { send_action(UNDO_DROP); return true }
+    if cmd && code == 0 && ui.list.stash { send_action(PICK_MATCHES); return true }
+    if cmd && (code == 18 || code == 19) { send_action(if code == 18 { DOWNLOADS } else { STASH }); return true }
     if cmd { return false }
     if code == 125 || code == 126 {
         ui.list.step(s.q, code == 126)
         return true
     }
-    if ui.list.selected != 0 {
+    if (code == 51 || code == 117) && ui.list.stash && ui.list.picked > 0 {
+        if !repeated { send_action(DROP_SAVED) }
+        return true
+    }
+    if ui.list.selected != 0 || !ui.list.selected_folder.is_empty() {
+        if code == 123 || code == 124 {
+            if ui.list.selection(s.q) is .Some(i) {
+                let key = ui.list.tree.rows[i].key.clone()
+                if !key.is_empty() && ui.list.closed(key) == (code == 124) {
+                    ui.list.collapse(i)
+                    send_action(REDRAW)
+                }
+            }
+            return true
+        }
         if repeated && (code == 49 || code == 51 || code == 117 || code == 36 || code == 76) { return true }
         if code == 49 { send_action(PRIMARY); return true }
         if code == 51 || code == 117 { send_action(FORGET); return true }
@@ -50,13 +70,15 @@ fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac
     if ui.sheet.mode != .Closed || get(event, c"window") != ui.id { return false }
     let point = Mac.point(event, Mac.sel(c"locationInWindow"))
     let y = ui.height - point.y
-    if point.x < SIDE || y < TOP || y >= ui.height - FOOT { return false }
+    if y < TOP || y >= ui.height - FOOT { return false }
     let top = std.f64.max(0.0, y - TOP + ui.list.y)
     let index = (top / HEIGHT).to_u64()
-    if index >= ui.list.indices.len() { return false }
-    let j = s.q.jobs[ui.list.indices[index]]
-    ui.list.selected = j.id
-    file_menu(s, j, ui.root, point.x, y)
+    if index >= ui.list.tree.visible.len() { return false }
+    let at = ui.list.tree.visible[index]
+    if ui.list.tree.rows[at].section { return false }
+    ui.list.focus(s.q, at)
+    outline_menu(ui.list, s, at, ui.root, point.x, y)
+    send_action(REDRAW)
     true
 }
 
@@ -85,7 +107,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     let working = pending || busy > 0 || !s.checking.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
     let delay = if std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if working { 0.065 }
-        else if s.wake != 0 { 0.9 }
+        else if s.wake != 0 || !s.undo.is_empty() { 0.9 }
         else { 10.0 }
     let event = poll(delay)
     if event != 0 {

@@ -35,6 +35,8 @@ struct Sheet {
     summary: u64 = 0
     list: Vec<u64> = Vec.new()
     row: Vec<u64> = Vec.new()
+    tree: moro.Outline = moro.Outline {}
+    closed: Set<str> = Set.new()
     matches: Vec<u64> = Vec.new()
     keep: Vec<bool> = Vec.new()
     label: str = ""
@@ -68,11 +70,13 @@ fn sheet(t: Theme, mode: Panel, size: Point, title: str, message: str, ok: str) 
         caption(pane, frame(26.0, 58.0, w - 52.0, 22.0), message, 13.0, 0.0, t.dim)
     }
     let _ = box(pane, frame(0.0, h - 68.0, w, 1.0), t.rule, 0.0)
-    if mode != .Details {
+    if mode == .Review {
+        let _ = native_button(pane, frame(w - 294.0, h - 53.0, 142.0, 34.0), DISMISS, "Save for Later")
+    } else if mode != .Details {
         let _ = native_button(pane, frame(w - 242.0, h - 53.0, 90.0, 34.0), DISMISS, "Cancel")
     }
     let submit = native_button(pane, frame(w - 142.0, h - 53.0, 122.0, 34.0), ACCEPT, ok)
-    set(submit, c"setBezelColor:", colour(t.fruit))
+    set(submit, c"setBezelColor:", colour(t.primary))
     set(submit, c"setKeyEquivalent:", ns("\r"))
     if mode == .Paste { set(submit, c"setKeyEquivalentModifierMask:", 1048576) }
     Sheet { mode, window: win, pane, submit }
@@ -97,7 +101,7 @@ fn Sheet.close(mut panel: Sheet, window: u64) needs { Mac } {
 
 fn paste_sheet(t: Theme) -> Sheet needs { Mac } {
     let p = sheet(t, .Paste, Point { x: 576.0, y: 380.0 }, "Add Links",
-        "Paste links or text containing them. You can choose files next.", "Check Links")
+        "Moro saves recognized links in Stash before opening review.", "Check Links")
     let scroll = make(c"NSScrollView")
     place(scroll, 26.0, 93.0, 524.0, 172.0)
     set(scroll, c"setHasVerticalScroller:", 1)

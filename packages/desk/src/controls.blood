@@ -11,7 +11,7 @@ struct Theme {
     rule: u64
     track: u64
     accent: u64
-    fruit: u64
+    primary: u64
     active: u64
     selected: u64
     mint: u64
@@ -23,13 +23,13 @@ struct Theme {
 fn theme(dark: bool) -> Theme {
     if dark {
         return Theme { dark, base: 0x202123, side: 0x191a1c, well: 0x2c2d30, ink: 0xf6f5f2,
-            dim: 0xb4b3b0, soft: 0x949597, rule: 0x353639, track: 0x414245, accent: 0xff956b,
-            fruit: 0xf35a2d, active: 0x472e26, selected: 0x382a26, mint: 0x66c79e,
+            dim: 0xb4b3b0, soft: 0x949597, rule: 0x353639, track: 0x414245, accent: 0x99b9ff,
+            primary: 0x526de4, active: 0x304068, selected: 0x29324d, mint: 0x66c79e,
             red: 0xff7970, grape: 0xbe9bec, ocean: 0x74b3f3 }
     }
     Theme { dark, base: 0xffffff, side: 0xf5f5f4, well: 0xf3f4f5, ink: 0x232326,
-        dim: 0x626368, soft: 0x75767b, rule: 0xe9e9e9, track: 0xe7e7e7, accent: 0xba3b14,
-        fruit: 0xeb5022, active: 0xffe6d9, selected: 0xfff4ee, mint: 0x188358,
+        dim: 0x626368, soft: 0x75767b, rule: 0xe9e9e9, track: 0xe7e7e7, accent: 0x394fc0,
+        primary: 0x3e57cc, active: 0xdee8ff, selected: 0xebf1ff, mint: 0x188358,
         red: 0xca3d36, grape: 0x8e59be, ocean: 0x327bc1 }
 }
 
@@ -146,7 +146,7 @@ fn tool(parent: u64, r: Rect, tag: u64, name: str, hint: str, tint: u64) needs {
 }
 
 fn primary(parent: u64, r: Rect, tag: u64, title: str, t: Theme) needs { Mac } {
-    let bg = box(parent, r, t.fruit, r.h / 2.0)
+    let bg = box(parent, r, t.primary, r.h / 2.0)
     symbol(bg, frame(12.0, 0.0, 18.0, r.h), "plus", 13.0, 0.45, 0xffffff)
     caption(bg, frame(34.0, r.h / 2.0 - 8.5, r.w - 39.0, 18.0), title, 13.0, 0.36, 0xffffff)
     hit(bg, frame(0.0, 0.0, r.w, r.h), tag, title)

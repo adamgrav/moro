@@ -52,7 +52,11 @@ fn menus() needs { Mac } {
     let _ = choice(main, "Quit Moro", TERMINATE, "q")
     let file = section(bar, "File")
     let _ = choice(file, "Add Links…", ADD, "n")
-    item(file, "Paste Links", PASTE)
+    item(file, "Paste into Stash", PASTE)
+    item(file, "Paste and Review…     ⇧⌘V", QUICK)
+    separator(file)
+    let _ = choice(file, "Downloads", DOWNLOADS, "1")
+    let _ = choice(file, "Stash", STASH, "2")
     let _ = choice(file, "Open Download Folder", BROWSE, "o")
     separator(file)
     standard(file, "Close Window", c"performClose:", "w")
@@ -65,7 +69,7 @@ fn menus() needs { Mac } {
     standard(edit, "Paste", c"paste:", "v")
     standard(edit, "Select All", c"selectAll:", "a")
     separator(edit)
-    let _ = choice(edit, "Search Downloads", FOCUS, "f")
+    let _ = choice(edit, "Search", FOCUS, "f")
     let transfer = section(bar, "Downloads")
     item(transfer, "Pause All", HOLD_ALL)
     item(transfer, "Resume All", PLAY_ALL)
@@ -88,6 +92,57 @@ fn popup(list: u64, view: u64, x: f64, y: f64) needs { Mac } {
     let _ = Mac.popup(list, Mac.sel(c"popUpMenuPositioningItem:atLocation:inView:"), 0, x, y, view)
 }
 
+fn paste_menu(ui: Window) needs { Mac } {
+    let list = menu("Paste")
+    item(list, "Save to Stash     ⌘V", PASTE)
+    item(list, "Paste and Review…     ⇧⌘V", QUICK)
+    separator(list)
+    item(list, "Add Links…     ⌘N", ADD)
+    popup(list, ui.top, ui.width - 192.0, 49.0)
+}
+
+fn filter_menu(ui: Window) needs { Mac } {
+    let list = menu("Filter")
+    for i in 0..8 {
+        if ui.list.stash && (i == 3 || i == 4) { continue }
+        if i == 6 { separator(list) }
+        let row = choice(list, status_filter(ui.list.stash, i), FILTER + i, "")
+        if ui.list.page == i { set(row, c"setState:", 1) }
+    }
+    popup(list, ui.top, ui.width - 296.0, 104.0)
+}
+
+fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64) needs { Mac } {
+    let row = table.tree.rows[index]
+    if row.section { return }
+    let i = row.index
+    if !table.stash && !row.folder() { file_menu(s, s.q.jobs[i], parent, x, y); return }
+    let list = menu("Actions")
+    let stat = table.summary(s.q, row)
+    let suffix = if row.folder() { " (${stat.files})" } else { "" }
+    if table.stash {
+        let e = s.q.stash[i]
+        if e.state == .Ready {
+            item(list, "Download$suffix", START_ROW)
+            item(list, if stat.selected == stat.files { "Deselect" } else { "Select" }, PRIMARY)
+            if row.folder() { item(list, "Refresh Share", RETRY_LINK) }
+        } else if e.state == .Checking {
+            item(list, if s.scanning == e.batch { "Cancel Inspection" } else { "Check Pending Links" }, RETRY_LINK)
+        } else {
+            item(list, "Retry", RETRY_LINK)
+            item(list, "Replace Link…", REPLACE_LINK)
+        }
+    } else {
+        if stat.active + stat.waiting > 0 { item(list, "Pause Folder", PRIMARY) }
+        else if stat.paused > 0 { item(list, "Resume Folder", PRIMARY) }
+        if stat.waiting + stat.paused > 0 { item(list, "Move to Front", PRIORITY) }
+    }
+    item(list, "Details…", INFO)
+    separator(list)
+    item(list, if table.stash { "Remove from Stash$suffix" } else { "Remove from Downloads$suffix…" }, FORGET)
+    popup(list, parent, x, y)
+}
+
 fn sort_menu(ui: Window) needs { Mac } {
     let order = menu("Sort")
     let options: Vec<str> = ["Queue order", "Name", "Size", "Status"]
@@ -95,7 +150,7 @@ fn sort_menu(ui: Window) needs { Mac } {
         let row = choice(order, options[i], SORT + i, "")
         if ui.list.sort == i { set(row, c"setState:", 1) }
     }
-    popup(order, ui.top, ui.width - SIDE - 157.0, TOP - 12.0)
+    popup(order, ui.top, ui.width - 146.0, 104.0)
 }
 
 fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {

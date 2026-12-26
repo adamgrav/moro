@@ -1,9 +1,8 @@
 namespace desk
 
-const SIDE: f64 = 210.0
-const TOP: f64 = 112.0
-const FOOT: f64 = 43.0
-const HEIGHT: f64 = 76.0
+const TOP: f64 = 150.0
+const FOOT: f64 = 54.0
+const HEIGHT: f64 = 38.0
 
 const ADD: u64 = 1
 const PASTE: u64 = 2
@@ -16,6 +15,24 @@ const ORDER: u64 = 8
 const CLEAR: u64 = 9
 const CANCEL_LOOKUP: u64 = 10
 const HELP: u64 = 11
+const DOWNLOADS: u64 = 60
+const STASH: u64 = 61
+const QUICK: u64 = 62
+const PASTE_MENU: u64 = 63
+const FILTER_MENU: u64 = 64
+const FOLD: u64 = 65
+const PICK_MATCHES: u64 = 66
+const RESET_PICK: u64 = 67
+const START_SAVED: u64 = 68
+const DROP_SAVED: u64 = 69
+const UNDO_DROP: u64 = 70
+const SAVE_TO: u64 = 71
+const REPLACE_LINK: u64 = 72
+const RETRY_LINK: u64 = 73
+const SHOW_MATCHES: u64 = 74
+const START_ROW: u64 = 75
+const HIDE_BANNER: u64 = 76
+const REDRAW: u64 = 77
 const FILTER: u64 = 100
 const ROW: u64 = 1000
 
@@ -24,6 +41,19 @@ struct Cell { view: u64, signature: str = "", index: u64 = 0 }
 struct Title { name: str, folded: str }
 
 struct List {
+    stash: bool = false
+    selected_folder: str = ""
+    checked: Set<u64> = Set.new()
+    picked: u64 = 0
+    picked_bytes: u64 = 0
+    unknown: bool = false
+    hidden: u64 = 0
+    imports: u64 = 0
+    issues: u64 = 0
+    tree: moro.Outline = moro.Outline {}
+    folded: Set<str> = Set.new()
+    search_folded: Set<str> = Set.new()
+    save_to: str = ""
     titles: Vec<Title> = Vec.new()
     alphabetic: Vec<u64> = Vec.new()
     scroll: u64
@@ -48,7 +78,7 @@ fn filter_name(i: u64) -> str {
         5 => "Needs Attention"
         6 => "MEGA"
         7 => "Web"
-        _ => "All Downloads"
+        _ => "All statuses"
     }
 }
 
@@ -90,7 +120,7 @@ fn List.names(mut list: List, q: Queue) {
         list.alphabetic.clear()
     }
     for i in 0..q.jobs.len() {
-        let name = q.jobs[i].name
+        let name = q.jobs[i].title()
         if i < list.titles.len() && list.titles[i].name == name { continue }
         let title = Title { name: name.clone(), folded: std.text.lower(name) }
         if i >= list.titles.len() { list.titles.push(move title) }
@@ -103,16 +133,14 @@ fn List.names(mut list: List, q: Queue) {
     }
 }
 
-fn List.refresh(mut list: List, q: Queue) {
-    list.names(q)
-    list.indices.clear()
+fn List.downloads(mut list: List, q: Queue) {
+    if !list.stash { list.names(q) }
     list.counts = Vec.filled<u64>(8, 0)
     let query = std.text.lower(list.query.trim())
     let promoted: Vec<u64> = Vec.new()
     let rest: Vec<u64> = Vec.new()
     let done: Vec<u64> = Vec.new()
     list.mega_waiting = false
-    let found = false
     for at in 0..q.jobs.len() {
         let i = if list.sort == 1 { list.alphabetic[at] } else { at }
         let j = q.jobs[i]
@@ -124,17 +152,17 @@ fn List.refresh(mut list: List, q: Queue) {
         if group == 2 && provider == 6 { list.mega_waiting = true }
         let needs_help = attention(j)
         if needs_help && group != 5 { list.counts[5] += 1 }
+        if list.stash { continue }
         let page = list.page
         if page != 0 && page != provider && page != group && !(page == 5 && needs_help) { continue }
         if !query.is_empty() && !list.titles[i].folded.contains(query) && !j.host.contains(query) &&
-            !std.text.lower(j.group).contains(query) { continue }
-        if list.selected == j.id { found = true }
+            !std.text.lower(j.group).contains(query) && !std.text.lower(j.folder).contains(query) && !std.text.lower(j.issue).contains(query) { continue }
         if list.sort == 1 || group == 1 { list.indices.push(i) }
         else if group == 2 && j.priority > 0 { promoted.push(i) }
         else if group == 4 { done.push(i) }
         else { rest.push(i) }
     }
-    if !found { list.selected = 0 }
+    if list.stash { return }
     for i in promoted { list.indices.push(i) }
     for i in rest { list.indices.push(i) }
     done.reverse()
@@ -150,22 +178,150 @@ fn List.scroll_to(list: List, y: f64) needs { Mac } {
     set(list.scroll, c"reflectScrolledClipView:", clip)
 }
 
+fn Job.title(job: Job) -> str {
+    if job.phase == .Done && !job.target.is_empty() {
+        return (std.path.file_name(job.target) ?? job.name).clone()
+    }
+    job.name.clone()
+}
+
+fn List.filtered(list: List) -> bool { list.page != 0 || !list.query.is_empty() }
+
+fn List.collapse(mut list: List, index: u64) {
+    if list.filtered() {
+        if index == std.u64.MAX { list.tree.toggle_all(mut list.search_folded) }
+        else { list.tree.toggle(mut list.search_folded, index) }
+    } else {
+        if index == std.u64.MAX { list.tree.toggle_all(mut list.folded) }
+        else { list.tree.toggle(mut list.folded, index) }
+    }
+}
+
+fn List.closed(list: List, key: str) -> bool {
+    if list.filtered() { list.search_folded.contains(key) } else { list.folded.contains(key) }
+}
+
+fn List.saved(mut list: List, q: Queue) {
+    list.indices.clear()
+    let roots: Set<str> = Set.new()
+    let ready: Set<u64> = Set.new()
+    list.issues = 0
+    list.picked = 0
+    list.picked_bytes = 0
+    list.unknown = false
+    let query = std.text.lower(list.query.trim())
+    let shown: u64 = 0
+    for i in 0..q.stash.len() {
+        let entry = q.stash[i]
+        if entry.state == .Blocked { list.issues += 1 }
+        let _ = roots.insert(if entry.group.is_empty() { "file/${entry.id}" }
+            else { "${entry.collection}/${std.text.split(entry.group, "/")[0]}" })
+        if !list.stash { continue }
+        let picked = entry.state == .Ready && list.checked.contains(entry.id)
+        if picked {
+            let _ = ready.insert(entry.id)
+            list.picked += 1
+            if entry.size == 0 { list.unknown = true }
+            list.picked_bytes += std.num.min(entry.size, std.u64.MAX - list.picked_bytes)
+        }
+        if list.page == 5 && entry.state != .Blocked { continue }
+        if list.page == 1 && entry.state != .Ready { continue }
+        if list.page == 2 && entry.state != .Checking { continue }
+        if list.page == 6 && entry.host != "mega.nz" { continue }
+        if list.page == 7 && entry.host == "mega.nz" { continue }
+        if !query.is_empty() && !std.text.lower(entry.name).contains(query) && !entry.host.contains(query) &&
+            !std.text.lower(entry.group).contains(query) && !std.text.lower(entry.issue).contains(query) { continue }
+        list.indices.push(i)
+        if picked { shown += 1 }
+    }
+    list.imports = roots.len()
+    if list.stash {
+        list.checked = move ready
+        list.hidden = list.picked - shown
+    }
+}
+
+fn List.refresh(mut list: List, q: Queue) {
+    list.saved(q)
+    list.downloads(q)
+    list.tree = moro.Outline {}
+    if list.stash {
+        for i in list.indices {
+            let e = q.stash[i]
+            list.tree.add(i, e.collection, e.group, false)
+        }
+    } else {
+        for i in list.indices {
+            let j = q.jobs[i]
+            list.tree.add(i, j.folder, j.group, true)
+        }
+    }
+    if list.filtered() { list.tree.flatten(list.search_folded) }
+    else { list.tree.flatten(list.folded) }
+    if list.selection(q).is_none() {
+        list.selected = 0
+        list.selected_folder = ""
+    }
+}
+
+fn List.current(list: List, q: Queue, row: moro.Branch) -> bool {
+    if row.section { return false }
+    if row.folder() { return row.key == list.selected_folder }
+    list.selected != 0 && list.selected == (if list.stash { q.stash[row.index].id } else { q.jobs[row.index].id })
+}
+
+fn List.selection(list: List, q: Queue) -> Option<u64> {
+    if list.selected == 0 && list.selected_folder.is_empty() { return .None }
+    for i in list.tree.visible {
+        if list.current(q, list.tree.rows[i]) { return .Some(i) }
+    }
+    .None
+}
+
+fn List.focus(mut list: List, q: Queue, index: u64) {
+    let row = list.tree.rows[index]
+    list.selected_folder = row.key.clone()
+    list.selected = if row.folder() || row.section { 0 }
+        else if list.stash { q.stash[row.index].id } else { q.jobs[row.index].id }
+}
+
 fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
-    let n = list.indices.len()
-    if n == 0 { return }
+    let n = list.tree.visible.len()
     let pos: u64 = 0
     for i in 0..n {
-        if q.jobs[list.indices[i]].id == list.selected {
-            if up { pos = if i == 0 { 0 } else { i - 1 } }
-            else { pos = std.num.min(i + 1, n - 1) }
+        if list.current(q, list.tree.rows[list.tree.visible[i]]) {
+            if up {
+                if i == 0 { return }
+                pos = i - 1
+                if list.tree.rows[list.tree.visible[pos]].section {
+                    if pos == 0 { return }
+                    pos -= 1
+                }
+            } else { pos = i + 1 }
             break
         }
     }
-    list.selected = q.jobs[list.indices[pos]].id
+    while pos < n && list.tree.rows[list.tree.visible[pos]].section { pos += 1 }
+    if pos >= n { return }
+    list.focus(q, list.tree.visible[pos])
     let viewport = rect(get(list.scroll, c"contentView"), c"bounds")
     let y = pos.to_f64() * HEIGHT
     if y < viewport.y { list.scroll_to(y) }
     else if y + HEIGHT > viewport.y + viewport.h { list.scroll_to(y + HEIGHT - viewport.h) }
+}
+
+fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
+    let all = true
+    for i in indices {
+        let e = q.stash[i]
+        if e.state == .Ready && !list.checked.contains(e.id) { all = false; break }
+    }
+    for i in indices {
+        let e = q.stash[i]
+        if e.state != .Ready { continue }
+        if clear || all { let _ = list.checked.remove(e.id) }
+        else { let _ = list.checked.insert(e.id) }
+    }
 }
 
 fn state_text(s: Session, j: Job, now: u64) -> str {
@@ -198,7 +354,7 @@ fn file_shape(name: str, t: Theme) -> (str, u64) {
     if moro.volume(name).is_some() { return ("shippingbox.fill", 0xda8836) }
     if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" { return ("film.fill", t.grape) }
     if ext == "wav" || ext == "mp3" || ext == "flac" || ext == "aiff" || ext == "m4a" { return ("waveform", t.mint) }
-    if ext == "jpg" || ext == "png" || ext == "heic" || ext == "tiff" || ext == "dng" { return ("photo.fill", t.ocean) }
+    if ext == "jpg" || ext == "png" || ext == "heic" || ext == "tif" || ext == "tiff" || ext == "dng" { return ("photo.fill", t.ocean) }
     if ext == "pdf" { return ("doc.text.fill", t.red) }
     if ext == "dmg" || ext == "iso" { return ("externaldrive.fill", t.soft) }
     ("doc.fill", t.ocean)
@@ -220,51 +376,4 @@ fn row_button(j: Job, extracting: bool) -> (str, str) {
         .Paused => ("play.fill", "Resume")
         .Waiting | .Failed => ("arrow.clockwise", "Retry")
     }
-}
-
-fn paint_row(parent: u64, s: Session, j: Job, slot: u64, w: f64, t: Theme, selected: bool, now: u64) needs { Mac } {
-    let tag = ROW + slot * 10
-    let bg = if selected { t.selected } else { t.base }
-    paint(parent, bg, 0.0)
-    let (icon, tint) = file_shape(j.name, t)
-    let plate = box(parent, frame(25.0, 18.0, 40.0, 40.0), t.well, 11.0)
-    let wash = Mac.real(colour(tint), Mac.sel(c"colorWithAlphaComponent:"), if t.dark { 0.18 } else { 0.105 })
-    set(get(plate, c"layer"), c"setBackgroundColor:", get(wash, c"CGColor"))
-    symbol(plate, frame(0.0, 0.0, 40.0, 40.0), icon, 19.0, 0.0, tint)
-    let width = std.f64.min(219.0, w * 0.28)
-    let x = w - width - 122.0
-    let title = label(parent, frame(79.0, 18.0, x - 96.0, 21.0), j.name, 14.0, 0.235, t.ink)
-    set(title, c"setLineBreakMode:", 5)
-    let source = host_name(j.host)
-    let total = if j.size > 0 || j.phase == .Done { moro.size_text(j.size) } else { "Unknown size" }
-    let size = if j.bytes > 0 && j.phase != .Done { "${moro.size_text(j.bytes)} of $total" } else { total.clone() }
-    let sub = if !j.issue.is_empty() && j.issue != WAIT_PARTS && j.phase != .Waiting { j.issue.clone() }
-        else if !j.group.is_empty() { "$source  ·  $size  ·  ${j.group}" }
-        else { "$source  ·  $size" }
-    caption(parent, frame(79.0, 41.0, x - 96.0, 18.0), sub, 12.0, 0.0, if attention(j) { t.red } else { t.dim })
-    let status = state_text(s, j, now)
-    if j.phase == .Busy || (j.phase == .Paused && j.bytes > 0) {
-        let active = j.phase == .Busy
-        let accent = if active { t.fruit } else { t.soft }
-        let rate = s.rate(j.id)
-        let left = if active && rate > 0 { "${moro.size_text(rate)}/s" } else { status.clone() }
-        caption(parent, frame(x, 20.0, width - 76.0, 17.0), left, 12.0, 0.25, if active { t.ink } else { t.dim })
-        let ratio = if j.size > 0 { std.f64.min(1.0, j.bytes.to_f64() / j.size.to_f64()) } else { 0.0 }
-        let percent = if j.size == 0 { "" } else { "${(ratio * 100.0).to_u64()}%" }
-        let detail = if active && rate > 0 { status.clone() } else { percent.clone() }
-        align(parent, frame(x + 54.0, 20.0, width - 54.0, 17.0), detail, 12.0, 0.0, t.dim, 1)
-        let _ = box(parent, frame(x, 46.0, width, 5.0), t.track, 2.5)
-        if ratio > 0.0 { let _ = box(parent, frame(x, 46.0, std.f64.max(5.0, width * ratio), 5.0), accent, 2.5) }
-    } else {
-        let shade = if attention(j) { t.red } else if s.extracting(j) { t.accent } else if j.phase == .Done { t.mint } else { t.dim }
-        let mark = if attention(j) { "exclamationmark.circle" } else if s.extracting(j) { "shippingbox" }
-            else if j.phase == .Done { "checkmark.circle.fill" } else { filter_symbol(category(j)) }
-        symbol(parent, frame(x - 1.0, 25.0, 18.0, 26.0), mark, 13.5, 0.18, shade)
-        caption(parent, frame(x + 22.0, 29.0, width - 20.0, 19.0), status, 13.0, 0.14, shade)
-    }
-    let _ = box(parent, frame(25.0, HEIGHT - 1.0, w - 50.0, 1.0), t.rule, 0.0)
-    hit(parent, frame(0.0, 0.0, w - 93.0, HEIGHT), tag, "${j.name}, $source, $size, $status")
-    let (action, help) = row_button(j, s.extracting(j))
-    tool(parent, frame(w - 91.0, 20.0, 35.0, 36.0), tag + 1, action, help, t.dim)
-    tool(parent, frame(w - 54.0, 20.0, 34.0, 36.0), tag + 2, "ellipsis", "More actions", t.dim)
 }

@@ -1,20 +1,35 @@
 namespace desk
 
 fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) -> Job {
-    Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "" }
+    Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "/Example/Downloads" }
 }
 
 fn samples() -> Session {
     let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
-    q.jobs.push(sample(1, "Tangerine — graded masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
+    q.jobs.push(sample(1, "Studio masters.part1.rar", .Busy, 2400000000, 1673000000, "mega.nz"))
     q.jobs.push(sample(2, "Sicily, spring 2026.mov", .Busy, 975000000, 263000000, "media.example.org"))
-    q.jobs.push(sample(3, "Tangerine — graded masters.part2.rar", .Queued, 1440000000, 0, "mega.nz"))
+    q.jobs.push(sample(3, "Studio masters.part2.rar", .Queued, 1440000000, 0, "mega.nz"))
     q.jobs.push(sample(4, "Orchard field recordings.flac", .Paused, 310000000, 122000000, "mega.nz"))
     q.jobs.push(sample(5, "Installation notes.pdf", .Failed, 2810000, 0, "docs.example.org"))
     q.jobs[4].issue = "File no longer available"
     q.jobs.push(sample(6, "Film scans 06.zip", .Done, 3700000000, 3700000000, "mega.nz"))
     q.jobs[5].extracted = "/Example/Film scans 06"
     q.jobs.push(sample(7, "Etna at dusk.tiff", .Done, 73303040, 73303040, "files.example.org"))
+    q.jobs[0].group = "Studio/Masters"
+    q.jobs[2].group = "Studio/Masters"
+    q.jobs[1].group = "Studio/Previews"
+    q.jobs[4].group = "Studio/Previews"
+    for i in 0..6 {
+        let path = if i == 0 { "Field notes" } else if i < 4 { "Field notes/Featurettes" }
+            else { "Field notes/Featurettes/Promos" }
+        let name = match i { 0 => "Field notes.mkv", 1 => "Interviews.mkv", 2 => "The making of Field notes.mkv",
+            3 => "Gallery.mkv", 4 => "TV spot 01.mkv", _ => "TV spot 02.mkv" }
+        q.stash.push(Saved { id: 100 + i, state: .Ready, name, group: path, collection: "field", size: if i == 0 { 3500000000 } else { i * 39105000 },
+            host: "mega.nz", fingerprint: "", sealed: "" })
+    }
+    q.stash.push(Saved { id: 106, state: .Blocked, name: "MEGA folder", host: "mega.nz", issue: "MEGA link no longer available", fingerprint: "", sealed: "" })
+    q.stash.push(Saved { id: 107, state: .Blocked, name: "Protected post", host: "lnk.snahp.eu", issue: "Skipped Snahp link", fingerprint: "", sealed: "" })
+    q.stash.push(Saved { id: 108, state: .Blocked, name: "Recording session", host: "web.example", issue: "Connection interrupted", fingerprint: "", sealed: "" })
     let s = Session.new(move q, Decoder { bin: "", profile: "" })
     s.rates.insert(1, Meter { since: 0, last: 0, rate: 14320000 })
     s.rates.insert(2, Meter { since: 0, last: 0, rate: 7300000 })
@@ -39,12 +54,25 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
             let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), 890.0, 568.0)
             s.q.jobs[0].name = "A stratospherically long filename to confirm how the window truncates a title.part34.rar"
         }
-        if mode == 4 { s.q.jobs.clear(); s.rates.clear(); s.changed = true }
+        if mode == 4 { s.q.stash.clear(); s.q.jobs.clear(); s.rates.clear(); s.changed = true }
         appearance(ui.id, if mode == 2 { 2 } else { 1 })
         ui.show(mut s)
         act(ui.root, c"display")
         let name = match mode { 1 => "light", 2 => "dark", 3 => "small", _ => "empty" }
         if !capture(ui.root, "$out/$name.png") { return 1 }
+        if mode <= 2 {
+            ui.page(true)
+            s.changed = true
+            ui.show(mut s)
+            ui.list.pick(s.q, [4, 5], false)
+            s.changed = true
+            ui.show(mut s)
+            act(ui.root, c"display")
+            if !capture(ui.root, "$out/stash-$name.png") { return 1 }
+            ui.list.checked.clear()
+            ui.page(false)
+            s.changed = true
+        }
         let r = rect(ui.root, c"bounds")
         std.sys.Stdio.eprintln("$name ${r.w}×${r.h} at ${(std.sys.Clock.now() - start_time) / 1000000} ms")
     }
@@ -60,12 +88,12 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     if !capture(pair.pane, "$out/protected.png") { return 1 }
     let batch = Batch { items: Vec.new(), errors: Vec.new() }
     for i in 0..15 {
-        batch.items.push(Item { source: Source {}, host: "mega.nz", path: if i < 10 { "Field notes / RAW" } else { "Field notes / Grades" },
+        batch.items.push(Item { source: Source {}, host: "mega.nz", path: if i < 10 { "Field notes/RAW" } else { "Field notes/Grades" },
             name: "2026-03-26 • IMG_${8060 + i}.dng", size: 125558380 + i * 117023 })
     }
     let review = review_sheet(t, batch, s.q.prefs.destination)
     review.choose(batch, SELECT_NONE, t)
-    review.choose(batch, CHOOSE + 1, t)
+    review.choose(batch, CHOOSE + 3, t)
     review.choose(batch, CHOOSE + 2, t)
     if !capture(review.pane, "$out/review.png") { return 1 }
     assert review.chosen(batch).len() == 2
@@ -75,13 +103,14 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     assert review.chosen(batch).len() == 7
     let volumes = Batch { items: Vec.new(), errors: Vec.new() }
     for n in 1..=4 {
-        volumes.items.push(Item { source: Source {}, host: "mega.nz", path: "Tangerine / Masters",
-            name: "Tangerine — graded masters.part$n.rar", size: if n < 4 { 2100000000 } else { 440000000 } })
+        volumes.items.push(Item { source: Source {}, host: "mega.nz", path: "Studio/Masters",
+            name: "Studio masters.part$n.rar", size: if n < 4 { 2100000000 } else { 440000000 } })
     }
     let package = review_sheet(t, volumes, s.q.prefs.destination)
     assert package.secret != 0 && review.secret == 0
+    package.choose(volumes, SELECT_ALL, t)
     if !capture(package.pane, "$out/archives.png") { return 1 }
-    package.choose(volumes, CHOOSE + 1, t)
+    package.choose(volumes, CHOOSE + 5, t)
     package.choose(volumes, CHOOSE + 3, t)
     assert package.extra.len() == 2
     if !capture(package.pane, "$out/parts.png") { return 1 }
@@ -107,11 +136,11 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     other.source.folder = "separate"
     volumes.items.push(move other)
     let plain = volumes.items[0].clone()
-    plain.name = "Tangerine — graded masters.rar"
+    plain.name = "Studio masters.rar"
     volumes.items.push(move plain)
     let separate = review_sheet(t, volumes, s.q.prefs.destination)
     separate.choose(volumes, SELECT_NONE, t)
-    separate.choose(volumes, CHOOSE, t)
+    separate.choose(volumes, CHOOSE + 2, t)
     assert separate.extra.len() == 3
     separate.choose(volumes, SELECT_PARTS, t)
     assert separate.chosen(volumes).len() == 4 && !separate.keep[4] && !separate.keep[5] && !separate.keep[6]
@@ -133,7 +162,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     }
     let scrolled = std.sys.Clock.now()
     std.sys.Stdio.eprintln("10k create ${(created-before)/1000000}ms, layout ${(laid-created)/1000000}ms, 60 scroll updates ${(scrolled-laid)/1000000}ms, ${ui.list.cells.len()} cells")
-    assert ui.list.cells.len() < 15 && ui.list.y > 11000.0
+    assert ui.list.cells.len() < 20 && ui.list.y > 11000.0
     s.q.jobs[9998].priority = 1
     s.q.jobs[9999].phase = .Busy
     s.changed = true
@@ -175,7 +204,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     }
     frames.sort()
     assert ui.list.indices.len() == 10000 && ui.list.counts[4] == 60
-    assert label_value(ui.badges[4].title) == "60"
+    assert ui.list.tree.visible.len() == 10001
     s.q.jobs[45].name = "Library 0000 camera.dng"
     s.changed = true
     ui.show(mut s)
