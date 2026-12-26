@@ -107,6 +107,26 @@ fn Job.control(mut j: Job, action: Control) -> bool {
     true
 }
 
+fn Job.damaged(j: Job) -> bool {
+    j.phase == .Failed && j.wait_reason == .Partial && !j.removing && !j.sealed.is_empty()
+}
+
+// Explicit user choice only. Leave the old bytes alone. Keep the existing
+// download ID, destination identity, sealed source and any MEGA wait.
+fn Session.start_over(mut s: Session, db: Store, i: u64) needs { SQL, Disk } fails { Fault } {
+    let j = s.q.jobs[i].clone()
+    if !j.damaged() || s.writers.contains(j.id) { return }
+    j.mount()?
+    j.stage = Stage {}
+    j.bytes = 0
+    j.target = ""
+    if !j.control(.Resume) { return }
+    db.save(j)?
+    s.q.jobs[i] = move j
+    s.changed = true
+    s.schedule = true
+}
+
 // Commit the entire edit before changing the live queue or signaling workers.
 // Pause keeps each lane reserved until its worker acknowledges the stop.
 fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control) needs { SQL } fails { Fault } {

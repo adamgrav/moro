@@ -247,7 +247,7 @@ fn check_modified_file(path: str) needs { Library } fails { Fault } {
     defer Vault.close(move vault)
     let q = db.load(path)?
     let sample = Item { name: "modified.bin", host: "example.net", source: Source { url: "https://example.net/edit" } }
-    assert q.add(db, mut vault, [sample])? == 1
+    assert q.add(db, mut vault, [sample.clone()])? == 1
     let _ = q.jobs[0].prepare(db, mut vault)?
     let j = q.jobs[0].clone()
     j.phase = .Publishing
@@ -271,6 +271,31 @@ fn check_modified_file(path: str) needs { Library } fails { Fault } {
     let fresh = db.load(path)?
     fresh.recover(db)?
     assert fresh.jobs[0].phase == .Failed && fresh.jobs[0].issue.contains("changed")
+    assert (std.sys.Fs.read_text(j.target) ?? "") == "two"
+    let s = Session.new(move fresh, Decoder { bin: "", profile: "" })
+    assert s.q.jobs[0].damaged()
+    let (_, action) = row_button(s.q.jobs[0], false)
+    assert action == "Retry or Start Over…"
+    // A failed journal write leaves the old reference and file intact.
+    db.run(c"CREATE TRIGGER reject_restart BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    if (try s.start_over(db, 0)).is_ok() { fail fault("Unexpected restart") }
+    assert s.q.jobs[0].damaged() && db.load(path)?.jobs[0].stage.dir == j.stage.dir
+    db.run(c"DROP TRIGGER reject_restart")?
+    s.q.prefs.mega_after = seconds() + 1800
+    s.start_over(db, 0)?
+    assert s.q.jobs[0].phase == .Queued && s.q.jobs[0].bytes == 0 && s.q.jobs[0].stage.dir.is_empty()
+    assert s.q.prefs.mega_after > seconds() && s.schedule && s.changed
+    let restored = db.load(path)?
+    assert restored.jobs[0].stage.dir.is_empty() && restored.jobs[0].id == j.id
+    let source = restored.jobs[0].prepare(db, mut vault)?
+    assert restored.jobs[0].stage.dir != j.stage.dir && source.url == sample.source.url
+    if true {
+        let fd = restored.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("new"))?
+    }
+    restored.jobs[0].publish(db, Receipt { size: 3, name: "" })?
+    assert (std.sys.Fs.read_text("$path/modified-1.bin") ?? "") == "new"
     assert (std.sys.Fs.read_text(j.target) ?? "") == "two"
     j.stage.discard()
 }

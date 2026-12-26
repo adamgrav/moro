@@ -92,7 +92,7 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
     if fresh {
         job.stage = Stage.make(dest)?
     } else {
-        if (std.path.parent(job.stage.dir) ?? "") != dest { fail fault("The partial file moved") }
+        if (std.path.parent(job.stage.dir) ?? "") != dest { fail damaged("The partial file moved") }
         let fd = job.stage.open()?
         defer std.sys.Fs.close_quiet(move fd)
         job.bytes = io(try std.sys.Fs.stat_fd(fd))?.len
@@ -124,7 +124,7 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {
     let dir = job.destination()?
-    if (std.path.parent(job.stage.dir) ?? "") != dir { fail fault("The partial file moved") }
+    if (std.path.parent(job.stage.dir) ?? "") != dir { fail damaged("The partial file moved") }
     if !receipt.name.is_empty() { job.name = moro.save_name(receipt.name, 0) }
     job.stage.modified = receipt.modified
     job.size = receipt.size
@@ -183,6 +183,7 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
         } else {
             job.phase = .Failed
             job.issue = "The partial file is missing or changed"
+            job.wait_reason = .Partial
         }
         db.save(job)?
     }
@@ -194,7 +195,7 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     if problem.required != 0 { job.size = problem.required }
     job.phase = .Failed
     job.after = 0
-    job.wait_reason = .Other
+    job.wait_reason = if problem.reason == .Partial { .Partial } else { .Other }
     if !problem.retry { return }
     let local = problem.reason == .Volume || problem.reason == .Storage
     if !problem.quota && !local {

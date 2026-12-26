@@ -5,7 +5,7 @@ fn Session.outcome(mut s: Session, result: moro.Outcome) needs { std.sys.Clock }
 }
 
 fn Session.failed(mut s: Session, db: Store, i: u64, issue: Fault) needs { SQL, std.sys.Clock, Disk } fails { Fault } {
-    if issue.reason == .Storage && (try s.q.jobs[i].mount()).is_err() {
+    if (issue.reason == .Storage || issue.reason == .Partial) && (try s.q.jobs[i].mount()).is_err() {
         s.q.failed(db, i, missing_volume())?
     } else { s.q.failed(db, i, issue)? }
     s.q.defer_folder(i)

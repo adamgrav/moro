@@ -127,16 +127,17 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
             expected = good
             offset = start
             // A hard stop can leave extra bytes after the latest
-            // checkpoint. Only discard it once a valid response is available.
+            // checkpoint. Discard them only after a valid response.
             if length_on_disk > bytes { io(try std.sys.Fs.truncate(fd, bytes))? }
         } else if status == 200 {
-            // Invalidate the old prefix before installing a validator for a new object.
-            io(try std.sys.Fs.truncate(fd, 0))?
-            if length_on_disk > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
-            crc = 0
+            // Commit a zero offset before truncation. A crash on either
+            // side must not pair a previous checksum with an empty file.
             let name = if suggested.is_empty() { "" } else { moro.save_name(suggested, 0) }
             record = Validator { endpoint, tag, size: length ?? 0, name }
             record.store(stage)?
+            io(try std.sys.Fs.truncate(fd, 0))?
+            if length_on_disk > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            crc = 0
         } else if status == 416 && resume {
             resume = false
             continue
@@ -158,7 +159,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
                 // A completed prefix re-requests the last byte. It is already
                 // included in the running checksum.
                 let last = io(try std.sys.Fs.read_exact_at(fd, offset, 1))?
-                if n != 1 || last.view_of()[0] != buf.view_of()[0] { fail fault("The last byte of the file changed") }
+                if n != 1 || last.view_of()[0] != buf.view_of()[0] { fail damaged("The last byte of the file changed") }
             } else {
                 write_block(fd, offset, buf.view_range(0, n))?
                 if !record.tag.is_empty() { crc = Disk.crc32(crc, buf.view_range(0, n)) }

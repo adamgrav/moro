@@ -101,11 +101,16 @@ fn Stage.same(s: Stage, info: std.sys.Stat) -> bool {
         (s.modified == 0 || info.modified.ns == s.modified)
 }
 
+fn damaged(message: str) -> Fault { Fault { message: message.clone(), reason: .Partial } }
+
 fn Stage.open(s: Stage) -> std.os.Fd needs { Disk, std.sys.Fs } fails { Fault } {
-    if !s.owned() { fail fault("The staging folder changed") }
-    let fd = io(try std.sys.Fs.open("${s.dir}/partial", .ReadWriteNoFollow))?
+    if !s.owned() { fail damaged("The staging folder changed") }
+    let path = "${s.dir}/partial"
+    let .Some(stat) = present(path) else { fail damaged("The partial file is missing") }
+    if !s.same(stat) { fail damaged("The partial file changed") }
+    let fd = io(try std.sys.Fs.open(path, .ReadWriteNoFollow))?
     errdefer std.sys.Fs.close_quiet(move fd)
-    if !s.same(io(try std.sys.Fs.stat_fd(fd))?) { fail fault("The partial file changed") }
+    if !s.same(io(try std.sys.Fs.stat_fd(fd))?) { fail damaged("The partial file changed") }
     fd
 }
 
@@ -118,7 +123,7 @@ fn Stage.publish(s: Stage, path: str, size: u64) -> bool needs { std.sys.Fs, Dis
     let fd = s.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let stat = io(try std.sys.Fs.stat_fd(fd))?
-    if size != stat.len { fail fault("The verified file changed size") }
+    if size != stat.len { fail damaged("The verified file changed size") }
     quarantine(fd)?
     io(try std.sys.Fs.sync(fd, .Ordered))?
     move_exclusive("${s.dir}/partial", path)?

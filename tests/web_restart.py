@@ -17,6 +17,7 @@ def verify(binary):
     chunk = 1024 * 1024
     data = b"".join(bytes([n]) * chunk for n in range(24))
     seen = []
+    reject_reset = threading.Event()
     release = threading.Event()
 
     class Handler(_Handler):
@@ -27,6 +28,13 @@ def verify(binary):
             headers = {"ETag": '"v1"'}
             if offset:
                 assert self.headers["If-Range"] == '"v1"'
+                if reject_reset.is_set():
+                    # The origin ignores If-Range. Fail the atomic checkpoint
+                    # replacement after validation and before any data loss.
+                    saved_record = partial.with_name("validator")
+                    saved_record.rename(partial.with_name("original-record"))
+                    saved_record.mkdir()
+                    return self._send(200, {"ETag": '"v2"'}, b"replacement")
                 headers["Content-Range"] = f"bytes {offset}-{len(data)-1}/{len(data)}"
                 return self._send(206, headers, data[offset:])
             self._send(200, headers, data[:21*chunk], length=len(data))
@@ -77,8 +85,16 @@ def verify(binary):
                     assert output.read(1) == b"X"
                     output.seek(chunk)
                     output.write(data[chunk:chunk+1])
+                reject_reset.set()
+                failed = subprocess.run(cmd, capture_output=True, timeout=8)
+                assert failed.returncode and seen == [0, saved]
+                assert partial.read_bytes() == data[:21*chunk], "lost prefix before replacing its validator"
+                current = partial.with_name("validator")
+                current.rmdir()
+                partial.with_name("original-record").rename(current)
+                reject_reset.clear()
                 subprocess.run(cmd, check=True, timeout=8)
-                assert seen == [0, saved], seen
+                assert seen == [0, saved, saved], seen
                 result = root / "result.bin"
                 assert hashlib.sha256(result.read_bytes()).digest() == hashlib.sha256(data).digest()
                 assert not list(root.glob(".moro-*"))
@@ -86,7 +102,7 @@ def verify(binary):
             release.set()
             server.shutdown()
             thread.join()
-    print("Web crash checkpoint, same-inode edit rejection and verified prefix resume passed")
+    print("Web checkpoint, edit detection, failed full-response reset and verified resume passed")
 
 
 if __name__ == "__main__":

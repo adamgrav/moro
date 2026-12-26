@@ -130,6 +130,18 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
     let job = s.q.jobs[i].clone()
     if action == PRIMARY {
         if s.extracting(job) { bus.interrupt(s.unpacking); return }
+        if job.damaged() {
+            let panel = make(c"NSAlert")
+            set(panel, c"setMessageText:", ns("Can’t resume ${job.name}"))
+            set(panel, c"setInformativeText:", ns("${job.issue}\n\nRetry if you restored the original partial. Starting over downloads the entire file again and leaves existing files untouched."))
+            set(panel, c"addButtonWithTitle:", ns("Retry"))
+            set(panel, c"addButtonWithTitle:", ns("Start Over"))
+            let cancel = one(panel, c"addButtonWithTitle:", ns("Cancel"))
+            set(cancel, c"setKeyEquivalent:", ns("\u{1b}"))
+            let answer = get(panel, c"runModal")
+            if answer == 1001 { s.start_over(db, i)?; return }
+            if answer != 1000 { return }
+        }
         match job.phase {
             .Busy | .Queued | .Publishing => s.control(bus, db, [i], .Pause)?
             .Done => {
