@@ -140,22 +140,30 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
         let page = read_page(response.body.view_of())?
         page_url = response.url
         if page.password || page.captcha {
-            let prompt = Challenge { password: page.password, retry: if page.password { tried_pass } else { tried_code } }
-            if !page.password {
-                let image = visit(w, same_origin(page_url, page.image)?, "", stopped)?
-                prompt.image = std.enc.base64_str(image.body.view_of(), .Standard)
-                if prompt.image.is_empty() { fail fault("Missing Snahp verification image") }
-            }
-            let .Some(answer) = ask(prompt) else { fail fault("Canceled") }
-            if answer.is_empty() { fail fault("Canceled") }
-            post = if page.password { "Pass1=" } else { "security_code=" }
-            std.enc.push_percent(mut post, answer, .Form)
+            // Challenges can be staged or share a form. Collect each answer
+            // from the user and make just one submission for this page.
+            post = ""
             if page.password {
-                tried_pass = true
+                let prompt = Challenge { password: true, retry: tried_pass }
+                let .Some(answer) = ask(prompt) else { fail fault("Canceled") }
+                if answer.is_empty() { fail fault("Canceled") }
+                post.push("Pass1=")
+                std.enc.push_percent(mut post, answer, .Form)
                 post.push("&Submit0=Submit")
-            } else {
-                tried_code = true
+                tried_pass = true
+            }
+            if page.captcha {
+                let image = visit(w, same_origin(page_url, page.image)?, "", stopped)?
+                let encoded = std.enc.base64_str(image.body.view_of(), .Standard)
+                if encoded.is_empty() { fail fault("Missing Snahp verification image") }
+                let prompt = Challenge { password: false, retry: tried_code, image: encoded }
+                let .Some(code) = ask(prompt) else { fail fault("Canceled") }
+                if code.is_empty() { fail fault("Canceled") }
+                if !post.is_empty() { post.push("&") }
+                post.push("security_code=")
+                std.enc.push_percent(mut post, code, .Form)
                 post.push("&submit1=Submit")
+                tried_code = true
             }
             continue
         }

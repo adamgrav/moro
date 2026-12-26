@@ -17,6 +17,10 @@ def verify(binary):
     class Handler(_Handler):
         def do_GET(self):
             visits.append(self.path)
+            if self.path == "/both":
+                return self._send(200, {"Set-Cookie": "acc=1; Path=/"},
+                                  b'<div id=content><input name=Pass1><input name=security_code>'
+                                  b'<img src="/done/CaptchaSecurityImages.php?q=1&amp;b=3"></div>')
             if self.path == "/jump":
                 return self._send(302, {"Location": "https://example.com/refuse"})
             if self.path == "/image":
@@ -31,8 +35,15 @@ def verify(binary):
             self._send(200, {"Set-Cookie": "acc=2; Path=/"}, b"PNG")
 
         def do_POST(self):
-            assert self.path == "/done/page"
             form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            if self.path == "/both":
+                if self.headers.get("Cookie") != "acc=2" or form.get("security_code") != ["a+b"]:
+                    return self._send(400, {})
+                if form.get("Pass1") == ["wrong"]:
+                    return self.do_GET()
+                assert form["Pass1"] == [secret]
+                return self._send(200, {}, b'<div id=content>https://example.net/archive.zip</div>')
+            assert self.path == "/done/page"
             if "Pass1" in form:
                 assert self.headers["Cookie"] == "acc=1"
                 assert form["Submit0"] == ["Submit"]
@@ -66,9 +77,13 @@ def verify(binary):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                for path in ("/start", "/jump", "/image"):
+                for path in ("/start", "/jump", "/image", "/both"):
                     url = f"http://127.0.0.1:{server.server_port}" + path
                     result = subprocess.run([binary, url, tmp, "snahp"], capture_output=True, timeout=5)
+                    if path == "/both":
+                        assert result.returncode == 0 and result.stdout == b"https://example.net/archive.zip", result
+                        assert visits.count("/done/CaptchaSecurityImages.php?q=1&b=3") == 3
+                        continue
                     if path != "/start":
                         assert result.returncode == 1 and b"destination" in result.stderr, result
                         continue
