@@ -1,0 +1,80 @@
+namespace moro
+
+pub struct Share {
+    pub handle: str
+    pub key: str
+    pub folder: bool
+    pub child: str = ""
+    pub subtree: bool = false
+}
+
+fn find_byte(s: str, c: u8) -> Option<u64> {
+    for i in 0..s.len() {
+        if s.byte(i) == c { return .Some(i) }
+    }
+    .None
+}
+
+fn b64url(s: str, len: u64) -> bool {
+    if s.len() != len { return false }
+    for i in 0..len {
+        let b = s.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') ||
+            (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+fn legacy(rest: str, folder: bool) -> Option<Share> {
+    let .Some(bang) = find_byte(rest, '!') else { return .None }
+    let handle = rest[0..bang]
+    let key = rest[bang + 1..rest.len()]
+    let key_len = if folder { 22 } else { 43 }
+    if !b64url(handle, 8) || !b64url(key, key_len) { return .None }
+    .Some(Share { handle: handle.clone(), key: key.clone(), folder: folder })
+}
+
+pub fn share(path: str) -> Option<Share> {
+    let .Some(hash) = find_byte(path, '#') else { return .None }
+    let before = path[0..hash]
+    let frag = path[hash + 1..path.len()]
+    let base = if find_byte(before, '?') is .Some(q) { before[0..q] } else { before }
+    if frag.starts_with("!") {
+        if base != "/" { return .None }
+        let rest = frag[1..frag.len()].clone()
+        return legacy(rest, false)
+    }
+    if frag.starts_with("F!") {
+        if base != "/" { return .None }
+        let rest = frag[2..frag.len()].clone()
+        return legacy(rest, true)
+    }
+    if base.starts_with("/file/") {
+        let id = base[6..base.len()]
+        if !b64url(id, 8) || !b64url(frag, 43) { return .None }
+        return .Some(Share { handle: id.clone(), key: frag.clone(), folder: false })
+    }
+    if base.starts_with("/folder/") {
+        let id = base[8..base.len()]
+        if !b64url(id, 8) { return .None }
+        let slash = match find_byte(frag, '/') {
+            .Some(s) => s,
+            .None => {
+                if !b64url(frag, 22) { return .None }
+                return .Some(Share { handle: id.clone(), key: frag.clone(), folder: true })
+            },
+        }
+        let key = frag[0..slash]
+        if !b64url(key, 22) { return .None }
+        let tail = frag[slash + 1..frag.len()]
+        let is_sub = tail.starts_with("folder/")
+        if is_sub || tail.starts_with("file/") {
+            let skip = if is_sub { 7 } else { 5 }
+            let child = tail[skip..tail.len()]
+            if !b64url(child, 8) { return .None }
+            return .Some(Share { handle: id.clone(), key: key.clone(), folder: true, child: child.clone(), subtree: is_sub })
+        }
+    }
+    .None
+}

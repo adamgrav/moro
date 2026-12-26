@@ -1,0 +1,83 @@
+namespace moro.tests
+
+fn k43() -> str { "A".repeat(43) }
+fn k22() -> str { "b".repeat(22) }
+
+test "modern file and folder shares" {
+    let fk = k43()
+    let f = moro.share("/file/AbCd_12-#$fk")
+    assert(f is .Some)
+    let f = f.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(f.handle == "AbCd_12-")
+    assert(f.key == fk)
+    assert(!f.folder)
+    assert(f.child.is_empty())
+    assert(!f.subtree)
+
+    let dk = k22()
+    let d = moro.share("/folder/AbCd_12-#$dk")
+    assert(d is .Some)
+    let d = d.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(d.handle == "AbCd_12-")
+    assert(d.key == dk)
+    assert(d.folder)
+    assert(d.child.is_empty())
+    assert(!d.subtree)
+}
+
+test "folder child paths and query" {
+    let dk = k22()
+    let file = moro.share("/folder/AAAAAAAA?rev=1#$dk/file/BBBBBBBB")
+    assert(file is .Some)
+    let file = file.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(file.folder && file.child == "BBBBBBBB" && !file.subtree)
+
+    let sub = moro.share("/folder/AAAAAAAA#$dk/folder/CCCCCCCC")
+    assert(sub is .Some)
+    let sub = sub.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(sub.folder && sub.child == "CCCCCCCC" && sub.subtree)
+}
+
+test "legacy shares" {
+    let fk = k43()
+    let f = moro.share("/?x=1#!DDDDDDDD!$fk")
+    assert(f is .Some)
+    let f = f.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(f.handle == "DDDDDDDD" && f.key == fk && !f.folder)
+
+    let dk = k22()
+    let d = moro.share("/#F!EEEEEEEE!$dk")
+    assert(d is .Some)
+    let d = d.unwrap_or(moro.Share { handle: "", key: "", folder: false })
+    assert(d.handle == "EEEEEEEE" && d.key == dk && d.folder)
+}
+
+test "reject malformed shares" {
+    let fk = k43()
+    let dk = k22()
+    assert(moro.share("/file/AAAAAAAA").is_none())
+    assert(moro.share("/file/AAAAAAA#$fk").is_none())
+    assert(moro.share("/file/AAAAAAAA#${k22()}").is_none())
+    assert(moro.share("/file/AAAAAAAA#${fk}=").is_none())
+    assert(moro.share("/file/AAAAAAAA#$fk/file/BBBBBBBB").is_none())
+    assert(moro.share("/folder/AAAAAAAA#${fk}").is_none())
+    assert(moro.share("/folder/AAAAAAAA/file/BBBBBBBB#$dk").is_none())
+    assert(moro.share("/folder/AAAAAAAA#$dk/").is_none())
+    assert(moro.share("/folder/AAAAAAAA#$dk/file/BBBBBBB").is_none())
+    assert(moro.share("/folder/AAAAAAAA#$dk/folder/BBBBBBBB/extra").is_none())
+    assert(moro.share("/folder/AAAAAAAA#$dk/other/BBBBBBBB").is_none())
+    assert(moro.share("/folder/AAAAAAAA#$dk/file/BBBBBBBB/").is_none())
+    assert(moro.share("/#!AAAAAAAA#$fk").is_none())
+    assert(moro.share("/#!AAAAAAAA#$dk").is_none())
+    assert(moro.share("/#F!AAAAAAAA#$fk").is_none())
+    assert(moro.share("/other#!AAAAAAAA!$fk").is_none())
+    assert(moro.share("/file/AAAAAAAA#${fk} ").is_none())
+    assert(moro.share("/file/AAAAAAAA#${k43().replace("A", "+")}").is_none())
+    assert(moro.share("/file/AAAAAAAé#$fk").is_none())
+    assert(moro.share("/file/AAAAAAAA#é").is_none())
+    let long_utf8 = "é".repeat(500)
+    assert(moro.share("/file/${long_utf8}#$fk").is_none())
+    assert(moro.share("/#F!AAAAAAAA!$dk!x").is_none())
+    assert(moro.share("/#!AAAAAAAA!").is_none())
+    assert(moro.share("/file/AAAAAAAA#${fk}?x=1").is_none())
+}
