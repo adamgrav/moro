@@ -16,6 +16,9 @@ def verify(binary, decoder):
     blob = io.BytesIO()
     with zipfile.ZipFile(blob, "w") as archive:
         archive.writestr("Notes/readme.txt", "Moro")
+    other = io.BytesIO()
+    with zipfile.ZipFile(other, "w") as archive:
+        archive.writestr("Notes/readme.txt", "Second")
     offsets = []
 
     class Handler(_Handler):
@@ -30,6 +33,8 @@ def verify(binary, decoder):
                 return self._send(200, {}, data[:1024])
             if self.path == "/Pack.zip":
                 return self._send(200, {}, blob.getvalue())
+            if self.path == "/other/Pack.zip":
+                return self._send(200, {}, other.getvalue())
             if self.path == "/gone":
                 return self._send(404, {})
             assert self.path == "/slow.bin"
@@ -68,7 +73,9 @@ def verify(binary, decoder):
                         assert (folder / "slow.bin").read_bytes() == data
                         assert (folder / "a.bin").read_bytes() == data[:1024]
                         assert not (folder / "gone").exists()
-                        assert (folder / "Pack" / "Notes" / "readme.txt").read_text() == "Moro"
+                        assert {(folder / name / "Notes" / "readme.txt").read_text()
+                                for name in ("Pack", "Pack-1")} == {"Moro", "Second"}
+                        assert (folder / "Pack-1.zip").is_file()
                         assert not list(folder.glob(".moro-*"))
                     elif mode == "remove":
                         assert not (folder / "slow.bin").exists()

@@ -15,7 +15,7 @@ def verify(binary):
         assert not list(path.glob(".moro-*"))
         assert (path / "Batch.part2.rar").read_bytes() == b"new"
         assert (path / "Batch.part3.rar").read_bytes() == b"old"
-        assert (path / "Batch.part3-1.rar").read_bytes() == b"new"
+        assert (path / "Batch-1.part3.rar").read_bytes() == b"new"
         for db in path.glob("state.db*"):
             assert b"OnlyForTests" not in db.read_bytes()
             assert b"https://example.net" not in db.read_bytes()

@@ -1,10 +1,13 @@
 namespace desk
 
+const WAIT_PARTS: str = "Waiting for all archive parts"
+
 fn family(job: Job, other: Job) -> bool {
-    if job.folder != other.folder || job.group != other.group { return false }
+    if job.id == other.id { return true }
+    if job.collection != other.collection || job.folder != other.folder || job.group != other.group { return false }
     let .Some(a) = moro.volume(job.name) else { return false }
     let .Some(b) = moro.volume(other.name) else { return false }
-    a.group == b.group
+    a.series != .Single && a.series == b.series && a.group == b.group
 }
 
 fn Queue.archive(q: Queue, i: u64) -> Archive fails { Fault } {
@@ -12,7 +15,7 @@ fn Queue.archive(q: Queue, i: u64) -> Archive fails { Fault } {
     let parts: Vec<Part> = Vec.new()
     for job in q.jobs {
         if !family(entry, job) { continue }
-        if job.phase != .Done { fail fault("Waiting for all archive parts") }
+        if job.phase != .Done { fail fault(WAIT_PARTS) }
         parts.push(Part { original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
     }
     let dir = std.path.parent(entry.target) ?? fail fault("Missing archive location")

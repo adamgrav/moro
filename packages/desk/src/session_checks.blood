@@ -22,7 +22,7 @@ fn check_session(folder: str, origin: str, bin: str, mode: str) needs { Library,
 }
 
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
-    let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin"
+    let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
     s.inspect(bus, input)
     let start = std.sys.Clock.now()
     let paused = false
@@ -31,8 +31,8 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
         if std.sys.Clock.now() - start > 10000000000 { fail fault("Workers stalled") }
         s.tick(bus, db, mut vault)?
         if s.result is .Some(batch) {
-            assert batch.errors.is_empty() && batch.items.len() == 4
-            assert s.q.add(db, mut vault, batch.items)? == 4
+            assert batch.errors.is_empty() && batch.items.len() == 5
+            assert s.q.add(db, mut vault, batch.items)? == 5
             s.schedule = true
             s.result = .None
         }
@@ -50,14 +50,15 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
                 s.control(bus, db, [0], .Promote)?
                 resumed = true
             }
-            if s.q.jobs[0].phase == .Done && !s.q.jobs[2].extracted.is_empty() && s.q.jobs[3].phase == .Failed {
+            if s.q.jobs[0].phase == .Done && !s.q.jobs[2].extracted.is_empty() &&
+                s.q.jobs[3].phase == .Failed && !s.q.jobs[4].extracted.is_empty() {
                 assert resumed && busy == 0
                 assert s.q.jobs[1].phase == .Done
                 s.forget(bus, db, 3)?
                 return
             }
-            for i in 0..3 {
-                if s.q.jobs[i].phase == .Failed || (i == 2 && !s.q.jobs[i].issue.is_empty()) {
+            for i in [0u64, 1, 2, 4] {
+                if s.q.jobs[i].phase == .Failed || ((i == 2 || i == 4) && !s.q.jobs[i].issue.is_empty()) {
                     fail fault(s.q.jobs[i].issue)
                 }
             }

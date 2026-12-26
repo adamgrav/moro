@@ -70,7 +70,7 @@ fn category(job: Job) -> u64 {
     }
 }
 
-fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.issue.is_empty()) }
+fn attention(job: Job) -> bool { job.phase == .Failed || (job.phase == .Done && !job.issue.is_empty() && job.issue != WAIT_PARTS) }
 
 fn List.refresh(mut list: List, q: Queue) {
     list.indices.clear()
@@ -145,7 +145,8 @@ fn state_text(s: Session, j: Job, now: u64) -> str {
         .Queued | .Waiting => if j.priority > 0 { "Up next" } else { "Queued" }
         .Failed => "Needs attention"
         .Paused => "Paused"
-        .Done => if !j.issue.is_empty() { "Check archive" }
+        .Done => if j.issue == WAIT_PARTS { "Waiting for parts" }
+            else if !j.issue.is_empty() { "Check archive" }
             else if j.extracted.is_empty() { "Completed" } else { "Extracted" }
     }
 }
@@ -190,7 +191,7 @@ fn paint_row(parent: u64, s: Session, j: Job, slot: u64, w: f64, t: Theme, selec
     let source = host_name(j.host)
     let total = if j.size > 0 || j.phase == .Done { moro.size_text(j.size) } else { "Unknown size" }
     let size = if j.bytes > 0 && j.phase != .Done { "${moro.size_text(j.bytes)} of $total" } else { total.clone() }
-    let sub = if !j.issue.is_empty() && j.phase != .Waiting { j.issue.clone() }
+    let sub = if !j.issue.is_empty() && j.issue != WAIT_PARTS && j.phase != .Waiting { j.issue.clone() }
         else if !j.group.is_empty() { "$source  ·  $size  ·  ${j.group}" }
         else { "$source  ·  $size" }
     caption(parent, frame(79.0, 41.0, x - 96.0, 18.0), sub, 12.0, 0.0, if attention(j) { t.red } else { t.dim })

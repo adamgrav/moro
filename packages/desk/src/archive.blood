@@ -111,6 +111,7 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
         let path = dirs.pop() ?? break
         if stopped() { fail fault("Stopped") }
         for item in io(try std.sys.Fs.list(path))? {
+            if stopped() { fail fault("Stopped") }
             count += 1
             if count > 200000 { fail fault("Archive contains too many entries") }
             if item.name.contains("/") || item.name == ".." || item.name == "." { fail invalid }
