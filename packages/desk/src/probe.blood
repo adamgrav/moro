@@ -25,6 +25,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
         if args[2].starts_with("volume-") { volume_checks(folder, args[2])?; return 0 }
         if args[2].starts_with("space-") { storage_checks(folder, args[2])?; return 0 }
         if args[2].ends_with("-archive") { archive_checkpoint(folder, args[2], args[3])?; return 0 }
+        if args[2] == "web-restart" { restart_web(folder, args[0])?; return 0 }
         if args[2] == "restart" { restart_check(folder, args[0])?; return 0 }
         if args[2] == "journal" { journal_checks(folder)?; stash_checks(folder)?; return 0; }
         if args[2] == "measure" { measure_queue(folder, std.num.parse_u64(args[3]) ?? return 2)?; return 0; }
@@ -90,7 +91,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             let fd = stage.open()?
             defer std.sys.Fs.close_quiet(move fd)
             io(try std.sys.Fs.write_all(fd, std.bytes.of_str("old")) )?
-            let record = Validator { tag: args[2].clone(), endpoint: digest(args[0]), size: if args[0].ends_with("/tail") { 3 } else { 0 } }
+            let record = Validator { saved: 3, checksum: Disk.crc32(0, std.bytes.of_str("old")), tag: args[2].clone(), endpoint: digest(args[0]), size: if args[0].ends_with("/tail") { 3 } else { 0 } }
             io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(std.json.encode(record))))?
         }
         if args[2] == "swap" {

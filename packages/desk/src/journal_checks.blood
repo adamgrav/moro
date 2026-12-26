@@ -106,6 +106,7 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     sharing_checks(seconds())
     check_connections(path)?
     check_store_pressure(path)?
+    check_modified_file(path)?
     check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }
@@ -214,4 +215,62 @@ fn restart_check(path: str, api: str) needs { Library, Transfer } fails { Fault 
     let receipt = mega(api, source, q.jobs[0].stage, { => false }, { _, _ => () })?
     q.jobs[0].publish(db, receipt)?
     assert db.load(path)?.jobs[0].phase == .Done
+}
+
+// Preserve job identity and a temporary key across the two test processes.
+fn restart_web(path: str, url: str) needs { Library, Transfer } fails { Fault } {
+    let db = Store.open("$path/web.db")?
+    defer Store.close(move db)
+    let secret = io(try std.sys.Fs.read_regular_bounded_nofollow("$path/test-key", 32))?
+    assert secret.len() == 32
+    let vault = Vault { key: secret, temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(path)?
+    q.recover(db)?
+    if q.jobs.is_empty() {
+        let item = Item { name: "result.bin", host: "127.0.0.1", source: Source { url: url.clone() } }
+        assert q.add(db, mut vault, [item])? == 1
+    }
+    assert q.jobs.len() == 1 && q.jobs[0].phase == .Queued
+    let source = q.jobs[0].prepare(db, mut vault)?
+    let receipt = direct(source.url, q.jobs[0].stage, { => false }, { _, _ => () })?
+    q.jobs[0].publish(db, receipt)?
+    assert db.load(path)?.jobs[0].phase == .Done
+}
+
+// Preserve same-inode user edits across the interruption between a successful
+// rename and the last database write. A subsequent launch cannot adopt them.
+fn check_modified_file(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/modified.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(path)?
+    let sample = Item { name: "modified.bin", host: "example.net", source: Source { url: "https://example.net/edit" } }
+    assert q.add(db, mut vault, [sample])? == 1
+    let _ = q.jobs[0].prepare(db, mut vault)?
+    let j = q.jobs[0].clone()
+    j.phase = .Publishing
+    j.size = 3
+    j.target = "$path/modified.bin"
+    if true {
+        let fd = j.stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("one"))?
+        j.stage.modified = io(try std.sys.Fs.stat_fd(fd))?.modified.ns
+    }
+    db.save(j)?
+    assert j.stage.publish(j.target, j.size)?
+    assert j.stage.done(j.target, j.size)
+    std.sys.Clock.sleep(std.time.Duration { ns: 10000000 })
+    if true {
+        let fd = io(try std.sys.Fs.open(j.target, .ReadWriteNoFollow))?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("two"))?
+    }
+    let fresh = db.load(path)?
+    fresh.recover(db)?
+    assert fresh.jobs[0].phase == .Failed && fresh.jobs[0].issue.contains("changed")
+    assert (std.sys.Fs.read_text(j.target) ?? "") == "two"
+    j.stage.discard()
 }

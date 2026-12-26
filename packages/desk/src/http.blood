@@ -3,7 +3,14 @@ namespace desk
 bundle Transfer = { std.sys.Fs, std.sys.Clock, Curl, Disk, Crypto }
 
 @derive(std.Json)
-struct Validator { tag: str = "", endpoint: str = "", size: u64 = 0, name: str = "" }
+struct Validator {
+    tag: str = ""
+    endpoint: str = ""
+    size: u64 = 0
+    name: str = ""
+    saved: u64 = 0
+    checksum: u32 = 0
+}
 
 // A tag is meaningful only for the same resource. Keep a digest of the final
 // URL so signed redirect destinations never land in the partial directory.
@@ -17,6 +24,7 @@ fn validator_at(path: str) -> Validator needs { std.sys.Fs } {
 }
 
 struct Receipt {
+    modified: i64 = 0
     name: str
     size: u64
 }
@@ -81,13 +89,16 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
     let fd = stage.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let checkpoint = "${stage.dir}/validator"
-    let bytes = io(try std.sys.Fs.stat_fd(fd))?.len
-    let previous = if bytes > 0 { validator_at(checkpoint) } else { Validator {} }
+    let length_on_disk = io(try std.sys.Fs.stat_fd(fd))?.len
+    let previous = validator_at(checkpoint)
+    let crc = previous.checksum
+    let bytes = previous.saved
     let validator = moro.strong_tag(previous.tag)
     let wire = Wire.open()?
     defer Wire.close(move wire)
     let buf = std.bytes.Bytes.zeroed(WINDOW)
-    let resume = !validator.is_empty()
+    let resume = bytes > 0 && !validator.is_empty()
+    if resume { previous.verify(fd, length_on_disk, stopped)? }
     // A crash can land after the last write but before publication. Request
     // the final byte again so the usual strong-validator checks still apply.
     let start = if bytes > 0 && bytes == previous.size { bytes - 1 } else { bytes }
@@ -101,6 +112,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         let tag = moro.strong_tag(wire.header(c"ETag"))
         let length: Option<u64> = try std.num.parse_u64(wire.header(c"Content-Length"))
         let suggested = moro.disposition(wire.header(c"Content-Disposition"))
+        let record = previous.clone()
         let offset: u64 = 0
         let expected = length
         if status == 206 {
@@ -114,13 +126,17 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
             if suggested.is_empty() { suggested = previous.name.clone() }
             expected = good
             offset = start
+            // A hard stop can leave extra bytes after the latest
+            // checkpoint. Only discard it once a valid response is available.
+            if length_on_disk > bytes { io(try std.sys.Fs.truncate(fd, bytes))? }
         } else if status == 200 {
             // Invalidate the old prefix before installing a validator for a new object.
             io(try std.sys.Fs.truncate(fd, 0))?
-            if bytes > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            if length_on_disk > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            crc = 0
             let name = if suggested.is_empty() { "" } else { moro.save_name(suggested, 0) }
-            let record = Validator { endpoint, tag, size: length ?? 0, name }
-            io(try std.sys.Fs.write_atomic(checkpoint, std.bytes.of_str(std.json.encode(record))))?
+            record = Validator { endpoint, tag, size: length ?? 0, name }
+            record.store(stage)?
         } else if status == 416 && resume {
             resume = false
             continue
@@ -131,12 +147,27 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         stage.check_space(total, offset)?
         progress(offset, total)
         let reported = std.sys.Clock.now()
+        // Pause, stop and ordinary disconnects preserve the exact offset.
+        // On a process kill the last committed checkpoint is still usable.
+        errdefer { record.mark(stage, crc, offset) ?? () }
         while n > 0 {
             if expected.is_some() && (offset > total || n > total - offset) {
                 fail fault("Reply longer than the advertised file")
             }
-            write_block(fd, offset, buf.view_range(0, n))?
+            if offset < record.saved {
+                // A completed prefix re-requests the last byte. It is already
+                // included in the running checksum.
+                let last = io(try std.sys.Fs.read_exact_at(fd, offset, 1))?
+                if n != 1 || last.view_of()[0] != buf.view_of()[0] { fail fault("The last byte of the file changed") }
+            } else {
+                write_block(fd, offset, buf.view_range(0, n))?
+                if !record.tag.is_empty() { crc = Disk.crc32(crc, buf.view_range(0, n)) }
+            }
             offset += n
+            let interval = if record.saved == 0 { CHUNK } else { 16777216 }
+            if !record.tag.is_empty() && offset - record.saved >= interval {
+                record.mark(stage, crc, offset)?
+            }
             let now = std.sys.Clock.now()
             if now - reported >= 125000000 {
                 progress(offset, total)
@@ -146,6 +177,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         }
         if expected.is_some() && offset != total { fail temporary() }
         io(try std.sys.Fs.sync(fd, .Ordered))?
-        return Receipt { name: suggested, size: offset }
+        record.mark(stage, crc, offset)?
+        return Receipt { name: suggested, size: offset, modified: io(try std.sys.Fs.stat_fd(fd))?.modified.ns }
     }
 }

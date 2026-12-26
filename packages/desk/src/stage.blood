@@ -1,6 +1,7 @@
 namespace desk
 
 pub shareable extern service Disk {
+    fn crc32(value: u32, block: [u8]) -> u32 = "moro_crc32";
     fn busy(output: std.ffi.CStr) -> i32 = "moro_output_busy";
     fn identify(dir: std.ffi.CStr, mut dev: u64, mut inode: u64, mut token: [u8]) -> i32 = "moro_root";
     fn issue(code: i32) -> i32 = "moro_disk_issue";
@@ -53,6 +54,7 @@ struct Stage {
     dir: str = ""
     folder: u64 = 0
     file: u64 = 0
+    modified: i64 = 0
     dev: u64 = 0
 }
 
@@ -95,7 +97,8 @@ fn Stage.owned(s: Stage) -> bool needs { std.sys.Fs } {
 }
 
 fn Stage.same(s: Stage, info: std.sys.Stat) -> bool {
-    info.kind == .File && info.dev == s.dev && info.inode == s.file && info.nlink == 1
+    info.kind == .File && info.dev == s.dev && info.inode == s.file && info.nlink == 1 &&
+        (s.modified == 0 || info.modified.ns == s.modified)
 }
 
 fn Stage.open(s: Stage) -> std.os.Fd needs { Disk, std.sys.Fs } fails { Fault } {

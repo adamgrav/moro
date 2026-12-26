@@ -10,6 +10,7 @@ blood build desk.rig.main --release -o .work/probe
 blood build desk.smoke.main --release -o .work/smoke
 python3 -B -m unittest discover -s tests
 python3 -B tests/transfer.py .work/probe
+python3 -B tests/web_restart.py .work/probe
 python3 -B tests/mega.py .work/probe
 python3 -B tests/snahp.py .work/probe
 python3 -B tests/journal.py .work/probe

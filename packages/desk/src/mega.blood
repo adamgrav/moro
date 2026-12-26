@@ -211,5 +211,5 @@ fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stoppe
         fail fault("MEGA integrity check failed. Retry to start over.")
     }
     io(try std.sys.Fs.sync(fd, .Ordered))?
-    Receipt { name: info.name, size }
+    Receipt { name: info.name, size, modified: io(try std.sys.Fs.stat_fd(fd))?.modified.ns }
 }

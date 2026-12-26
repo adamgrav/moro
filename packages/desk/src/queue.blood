@@ -96,6 +96,7 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
         let fd = job.stage.open()?
         defer std.sys.Fs.close_quiet(move fd)
         job.bytes = io(try std.sys.Fs.stat_fd(fd))?.len
+        job.stage.modified = 0
     }
     if job.stage.dev != job.root.device { fail missing_volume() }
     if job.wait_reason == .Storage { job.stage.check_space(job.size, job.bytes)? }
@@ -125,6 +126,7 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
     let dir = job.destination()?
     if (std.path.parent(job.stage.dir) ?? "") != dir { fail fault("The partial file moved") }
     if !receipt.name.is_empty() { job.name = moro.save_name(receipt.name, 0) }
+    job.stage.modified = receipt.modified
     job.size = receipt.size
     job.pending = job.pending && moro.volume(job.name).is_some()
     job.phase = .Publishing

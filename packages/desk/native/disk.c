@@ -1,5 +1,6 @@
 // macOS identity for an existing download root. Returning a volume UUID is
 // optional. Without one Blood requires the original device number as well.
+#include <arm_acle.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -58,4 +59,22 @@ int moro_disk_issue(int code) {
         default:
             return 0;
     }
+}
+
+// Standard IEEE CRC-32 over an owned partial. This only detects accidental
+// local edits between requests. It has no role in MEGA authentication.
+uint32_t moro_crc32(uint32_t value, const uint8_t *bytes, size_t count) {
+    value = ~value;
+    while (count >= sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes, sizeof word);
+        value = __crc32d(value, word);
+        bytes += sizeof word;
+        count -= sizeof word;
+    }
+    while (count) {
+        value = __crc32b(value, *bytes++);
+        count--;
+    }
+    return ~value;
 }

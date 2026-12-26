@@ -1,0 +1,32 @@
+namespace desk
+
+// An ETag identifies a remote representation. Use CRC-32 separately to
+// detect accidental changes to the saved prefix before issuing a Range.
+fn Validator.verify(record: Validator, fd: std.os.Fd, length: u64, stopped: () -> bool) needs { Disk, std.sys.Fs } fails { Fault } {
+    let changed = fault("The saved web download changed. Check the partial before retrying.")
+    if record.saved > length || (record.size > 0 && record.saved > record.size) { fail changed }
+    let buf = std.bytes.Bytes.with_capacity(CHUNK)
+    let pos: u64 = 0
+    let crc: u32 = 0
+    while pos < record.saved {
+        if stopped() { fail canceled() }
+        buf.clear()
+        let count = io(try std.sys.Fs.read_at(fd, pos, std.num.min(CHUNK, record.saved - pos), mut buf))?
+        if count == 0 { fail changed }
+        crc = Disk.crc32(crc, buf.view_of())
+        pos += count
+    }
+    if crc != record.checksum { fail changed }
+}
+
+fn Validator.store(record: Validator, stage: Stage) needs { Disk, std.sys.Fs } fails { Fault } {
+    if !stage.owned() { fail fault("The staging folder changed") }
+    io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(std.json.encode(record))))?
+}
+
+fn Validator.mark(mut record: Validator, stage: Stage, crc: u32, offset: u64) needs { Disk, std.sys.Fs } fails { Fault } {
+    if record.tag.is_empty() || offset <= record.saved { return }
+    record.checksum = crc
+    record.saved = offset
+    record.store(stage)?
+}

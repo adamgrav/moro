@@ -18,6 +18,7 @@ for check in asan ubsan tsan; do
         /usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/slow_decoder.c -o .work/slow-decoder
         python3 -B tests/archive_restart.py "$probe" "$MORO_7Z" .work/slow-decoder
         python3 -B tests/transfer.py "$probe"
+        python3 -B tests/web_restart.py "$probe"
         python3 -B tests/snahp.py "$probe"
         blood build desk.smoke.main --dev --asan -o .work/ui-asan
         python3 -B tests/smoke.py .work/ui-asan
