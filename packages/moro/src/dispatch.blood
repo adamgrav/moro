@@ -1,0 +1,38 @@
+namespace moro
+
+pub struct Candidate {
+    pub host: str,
+    pub priority: u64 = 0,
+    pub after: u64 = 0,
+    pub active: bool = false,
+}
+
+pub fn choose(jobs: [Candidate], per_host: u64, now: u64) -> Option<u64> {
+    let active_counts: Map<str, u64> = Map.new()
+    for job in jobs {
+        if job.active {
+            let count = active_counts.lookup(job.host) ?? 0
+            active_counts.insert_str_view(job.host, count + 1)
+        }
+    }
+    let best: Option<u64> = .None
+    let best_priority: u64 = 0
+    let best_load: u64 = 0
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        if job.active || job.after > now { continue }
+        let load = active_counts.lookup(job.host) ?? 0
+        if per_host != 0 && load >= per_host { continue }
+        let better = match best {
+            .None => true,
+            .Some(_) => job.priority > best_priority ||
+                (job.priority == best_priority && load < best_load),
+        }
+        if better {
+            best = .Some(i)
+            best_priority = job.priority
+            best_load = load
+        }
+    }
+    best
+}
