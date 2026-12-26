@@ -50,15 +50,15 @@ fn prefix(s: str, max_bytes: u64) -> str {
 /// Form one safe visible macOS filename component.
 pub fn save_name(raw: str, suffix: u64) -> str {
     let name = trim_name(clean(raw))
+    if suffix == 0 && name.len() <= MAX_NAME_BYTES { return name }
     let tag = if suffix == 0 { "" } else { "-$suffix" }
 
     if volume(name) is .Some(v) {
         let cut = v.stem.len()
-        if cut > 0 && name.len() - cut > 1 && name.len() - cut <= MAX_EXT_BYTES {
+        if name.len() - cut <= MAX_EXT_BYTES {
             let compound = name[cut..].clone()
-            let stem = name[..cut].clone()
             let budget = MAX_NAME_BYTES - tag.len() - compound.len()
-            return "${prefix(stem, budget)}$tag$compound"
+            return "${prefix(v.stem, budget)}$tag$compound"
         }
     }
 

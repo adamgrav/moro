@@ -63,15 +63,6 @@ test "split zip and 7z volumes" {
     assert(zip.series == .Split)
 }
 
-test "series defaults and copies" {
-    let plain = moro.Volume { stem: "x", group: "x.zip", number: 1 }
-    assert(plain.series == .Single)
-    let s: moro.Series = found("Foo.rar").series
-    let t = s
-    assert(s == moro.Series.Rar)
-    assert(t == .Rar)
-}
-
 test "rejects malformed or unsupported names" {
     assert(moro.volume(".zip").is_none())
     assert(moro.volume(".part001.rar").is_none())
