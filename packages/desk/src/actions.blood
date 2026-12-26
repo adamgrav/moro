@@ -60,7 +60,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     if mode == .Paste && ok {
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
-        s.inspect(bus, db, mut vault, raw, ui.sheet.retry == 0, ui.sheet.retry)?
+        s.inspect(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry)?
+        if ui.list.stash { ui.filter(0) }
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
@@ -82,7 +83,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
             s.remember(added, secret)
             if added == 0 { s.notice = "Those files are already in your list." }
             s.schedule = true
-            s.banner = ""
+            let first = if added > 0 { s.q.jobs[s.q.jobs.len() - added].id } else { 0 }
+            s.feedback("", first, false)
             ui.page(false)
         }
         s.result = .None
@@ -146,6 +148,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     s.changed = true
     if action == DOWNLOADS || action == STASH {
         ui.page(action == STASH)
+        s.locate_now = !s.banner.is_empty() && s.locate_stash == ui.list.stash
         s.banner = ""
     } else if action == PASTE_MENU {
         paste_menu(ui)
@@ -185,16 +188,21 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             paste_text(board)
         }
         else { "" }
-        if text.is_empty() { ui.present(paste_sheet(theme(ui.dark))) }
+        let review = action == ADD || action == QUICK
+        if text.is_empty() { ui.present(draft_sheet(theme(ui.dark), review, 0, "")) }
         else {
-            s.inspect(bus, db, mut vault, text, action == QUICK, 0)?
+            s.inspect(bus, db, mut vault, text, review, 0) catch { Fault { message, .. } => {
+                let draft = draft_sheet(theme(ui.dark), review, 0, message)
+                if text.len() <= 4194304 { set(draft.input, c"setString:", ns(text)) }
+                ui.present(move draft)
+                return
+            } }
             if ui.list.stash { ui.filter(0) }
         }
     } else if action == SETTINGS {
         ui.present(settings_sheet(theme(ui.dark), s.q.prefs))
     } else if action == BROWSE {
-        let url = file_url(s.q.prefs.destination)
-        set(get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace"), c"openURL:", url)
+        browse_folder(s.q.prefs.destination)?
     } else if action == FOCUS {
         set(ui.id, c"makeFirstResponder:", ui.search)
         set(ui.search, c"selectText:", 0)
@@ -213,7 +221,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             s.control(bus, db, all, .Clear)?
         }
     } else if action == HELP {
-        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search downloads\n↑ ↓   Select a file\nSpace   Pause or resume\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
+        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching Stash files\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
     } else if action >= FILTER && action < FILTER + 8 {
         ui.filter(action - FILTER)
     } else if action >= ROW && action < CHOOSE {

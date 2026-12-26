@@ -22,6 +22,10 @@ struct Session {
     undo: Vec<Saved> = Vec.new()
     undo_until: u64 = 0
     banner: str = ""
+    banner_until: u64 = 0
+    locate: u64 = 0
+    locate_stash: bool = true
+    locate_now: bool = false
     checking: str = ""
     result: Option<Batch> = .None
     prompt: Option<Challenge> = .None
@@ -265,7 +269,11 @@ fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { L
     }
     if !s.undo.is_empty() && seconds() >= s.undo_until {
         s.undo.clear()
+        s.changed = true
+    }
+    if !s.banner.is_empty() && s.banner_until != 0 && seconds() >= s.banner_until {
         s.banner = ""
+        s.locate = 0
         s.changed = true
     }
     s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {

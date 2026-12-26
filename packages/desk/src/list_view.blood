@@ -43,6 +43,7 @@ struct Title { name: str, folded: str }
 struct List {
     stash: bool = false
     selected_folder: str = ""
+    scroll_row: u64 = 0
     checked: Set<u64> = Set.new()
     picked: u64 = 0
     picked_bytes: u64 = 0
@@ -287,6 +288,32 @@ fn List.focus(mut list: List, q: Queue, index: u64) {
     list.selected_folder = row.key.clone()
     list.selected = if row.folder() || row.section { 0 }
         else if list.stash { q.stash[row.index].id } else { q.jobs[row.index].id }
+}
+
+// Resolve the durable ID only after rebuilding the outline. Opening one
+// path must leave every unrelated disclosure in the state the user chose.
+fn List.locate_id(mut list: List, q: Queue, id: u64) {
+    if id == 0 || list.filtered() { return }
+    let found = for i in list.indices {
+        if id == (if list.stash { q.stash[i].id } else { q.jobs[i].id }) { break i }
+    } else { std.u64.MAX }
+    if found == std.u64.MAX { return }
+    let changed = false
+    for row in list.tree.rows {
+        if !row.folder() || !list.folded.contains(row.key) { continue }
+        for i in row.members {
+            if i == found { let _ = list.folded.remove(row.key); changed = true; break }
+        }
+    }
+    if changed { list.tree.flatten(list.folded) }
+    for pos in 0..list.tree.visible.len() {
+        let n = list.tree.visible[pos]
+        let row = list.tree.rows[n]
+        if !row.key.is_empty() || row.index != found { continue }
+        list.focus(q, n)
+        list.scroll_row = pos + 1
+        break
+    }
 }
 
 fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {

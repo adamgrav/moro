@@ -101,6 +101,8 @@ fn Sheet.totals(mut p: Sheet, batch: Batch) needs { Mac } {
         let count = p.extra.len()
         set(p.parts, c"setHidden:", if count == 0 { 1 } else { 0 })
         let title = if count == 1 { "Include 1 More Part" } else { "Include $count More Parts" }
+        set(p.submit, c"setTitle:", ns(if count > 0 { "Only Selected" } else { "Download" }))
+        set(p.submit, c"setToolTip:", ns(if count > 0 { "Download these parts. Extraction will wait for the rest." } else { "Start the selected files" }))
         set(p.parts, c"setTitle:", ns(title))
         set(p.parts, c"setToolTip:", ns("Select all available parts of the chosen archives, including hidden rows"))
     }

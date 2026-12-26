@@ -175,6 +175,7 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
         for link in moro.links("${page.text}\n$decoded") {
             let .Some(a) = moro.address(link) else { continue }
             if a.provider == .Snahp || a.host == "daddyscripts.com" || a.host == "www.daddyscripts.com" { continue }
+            if link.len() > 32768 { fail fault("A link on this page is longer than 32 KB") }
             out.push(link.clone())
         }
         if out.is_empty() { fail fault("No download links found on this Snahp page") }

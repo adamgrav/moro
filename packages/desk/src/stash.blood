@@ -23,6 +23,15 @@ struct Saved {
     listing: str = ""
 }
 
+// Cap total retained string storage too. Very long signed URLs and deeply
+// nested paths must not defeat the row limit. Leave the original list intact.
+const STASH_BYTES: u64 = 134217728
+
+fn Saved.cost(e: Saved) -> u64 {
+    e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.collection.len() +
+        e.issue.len() + e.fingerprint.len() + e.listing.len()
+}
+
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
     let last = if q.jobs.is_empty() { 0 } else { q.jobs[q.jobs.len() - 1].id }
     std.num.max(q.next_id, std.num.max(last + 1, seconds() * 1000000))
@@ -31,7 +40,10 @@ fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
 // Commit the entire edit before changing the view or starting inspection.
 fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>) needs { SQL } fails { Fault } {
     let kept: u64 = 0
-    for entry in q.stash { if !drop.contains(entry.id) { kept += 1 } }
+    let bytes: u64 = 0
+    for entry in q.stash { if !drop.contains(entry.id) { kept += 1; bytes += entry.cost() } }
+    for entry in fresh { bytes += entry.cost() }
+    if bytes > STASH_BYTES { fail fault("Stash is full. Remove some saved links and try again.") }
     if kept + fresh.len() > MAX_ROWS { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
@@ -97,6 +109,15 @@ fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
     }
 }
 
+fn Session.feedback(mut s: Session, message: str, id: u64, stash: bool) needs { std.sys.Clock } {
+    s.banner = message.clone()
+    s.banner_until = seconds() + 10
+    s.locate = id
+    s.locate_stash = stash
+    s.locate_now = id != 0
+    s.changed = true
+}
+
 fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64) needs { Library } fails { Fault } {
     if text.len() > 4194304 { fail fault("Paste up to 4 MB of text at once") }
     let encoded = moro.decoded_text(text)
@@ -106,25 +127,35 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     if links.len() > MAX_ROWS { fail fault("Paste up to 20,000 links at once") }
     let batch = s.q.next()
     let fresh: Vec<Saved> = Vec.new()
-    let pending: Set<str> = Set.new()
-    for entry in s.q.stash {
-        if entry.state == .Checking { let _ = pending.insert_str_view(entry.fingerprint) }
+    let pending: Map<str, u64> = Map.new()
+    let duplicate: u64 = 0
+    for i in 0..s.q.stash.len() {
+        let entry = s.q.stash[i]
+        if entry.state == .Checking { pending.insert(entry.fingerprint.clone(), i) }
     }
     for link in links {
         if link.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
-        if pending.contains(digest(link)) { continue }
+        if pending.lookup_str(digest(link)) is .Some(i) { duplicate = i; continue }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
         entry.batch = batch
         fresh.push(move entry)
     }
-    if fresh.is_empty() { s.banner = "Already checking these links"; return }
+    if fresh.is_empty() {
+        let e = s.q.stash[duplicate]
+        if review { let _ = s.reviews.insert(e.batch) }
+        let existing = e.id
+        s.feedback("Already checking these links", existing, true)
+        return
+    }
     s.q.edit_stash(db, Set.new(), move fresh)?
     s.check_pending = true
     if review { let _ = s.reviews.insert(batch) }
-    s.changed = true
-    s.banner = "Saved to Stash"
-    s.next_inspection(bus, mut vault)?
+    s.feedback("Saved to Stash", batch, true)
+    s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
+        s.inspection_blocked = true
+        s.notice = message.clone()
+    } }
 }
 
 // One inspection owns the answer channel. More pastes wait durably by batch.
@@ -175,7 +206,23 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if drop.is_empty() { return }
     if canceled {
         s.q.edit_stash(db, drop, move fresh)?
-        s.banner = "Inspection stopped · Retry in Stash"
+        s.feedback("Inspection stopped · Retry in Stash", 0, true)
+        return
+    }
+    if replacement != 0 && batch.items.is_empty() && !batch.failed.is_empty() {
+        let reason = batch.failed[0].reason.clone()
+        for original in s.q.stash {
+            if original.id != replacement { continue }
+            if original.fingerprint == digest(batch.failed[0].link) {
+                let retry = original.clone()
+                retry.issue = reason.clone()
+                let _ = drop.insert(replacement)
+                fresh.push(move retry)
+            }
+            break
+        }
+        s.q.edit_stash(db, drop, move fresh)?
+        s.feedback("Link kept · $reason", replacement, true)
         return
     }
     batch.identify(s.scanning)
@@ -183,6 +230,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let duplicates: u64 = 0
     let added: u64 = 0
     let missing: u64 = 0
+    let existing_job: u64 = 0
+    let existing_bookmark: u64 = 0
+    let first_new: u64 = 0
     let observed: Set<str> = Set.new()
     let listings: Set<str> = Set.new()
     for item in mut batch.items {
@@ -192,11 +242,17 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         let _ = observed.insert_str_view(tag)
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
         if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
-        if listed.contains(tag) { item.listed = true; duplicates += 1; continue }
+        if listed.lookup_str(tag) is .Some(already) {
+            if existing_job == 0 { existing_job = already }
+            item.listed = true
+            duplicates += 1
+            continue
+        }
         let target = id
         let original = s.scanning
         if known.lookup_str(tag) is .Some(i) {
             let previous = s.q.stash[i]
+            if existing_bookmark == 0 { existing_bookmark = previous.id }
             duplicates += 1
             if listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing && previous.state == .Ready) {
                 item = previous.item(mut vault)?
@@ -207,6 +263,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             original = previous.batch
             let _ = drop.insert(target)
         } else {
+            if first_new == 0 { first_new = id }
             id += 1
             added += 1
         }
@@ -235,15 +292,25 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         let tag = digest(miss.link)
         if !seen.insert_str_view(tag) { continue }
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
+        if first_new == 0 { first_new = id }
         fresh.push(saved_link(mut vault, id, miss.link, miss.reason)?)
         id += 1
     }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
     s.q.edit_stash(db, drop, move fresh)?
-    let issues = batch.failed.len() + missing
-    s.banner = if issues > 0 { "$added saved · $issues need attention" }
-        else if duplicates > 0 { "$added saved · $duplicates already listed" }
-        else { "$added saved to Stash" }
+    let issues = seen.len() + missing
+    let target = if first_new != 0 { first_new } else { existing_bookmark }
+    let message = if issues > 0 {
+        let count = if issues == 1 { "1 needs attention" } else { "$issues need attention" }
+        if duplicates == 0 { "$added saved · $count" } else { "$added saved · $duplicates listed · $count" }
+    } else if added == 0 && duplicates > 0 {
+        if target == 0 { "Already in Downloads" }
+        else if !listings.is_empty() { "Share updated · $duplicates already listed" }
+        else { "Already in Stash" }
+    } else if duplicates > 0 { "$added saved · $duplicates already listed" }
+    else { "$added saved to Stash" }
+    if target == 0 && existing_job != 0 { s.feedback(message, existing_job, false) }
+    else { s.feedback(message, target, true) }
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
@@ -279,7 +346,8 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
     if interrupt { s.stop_listing(bus) }
     s.undo = move removed
     s.undo_until = seconds() + 12
-    s.banner = if s.undo.len() == 1 { "Removed from Stash" } else { "${s.undo.len()} removed from Stash" }
+    s.feedback(if s.undo.len() == 1 { "Removed from Stash" } else { "${s.undo.len()} removed from Stash" }, 0, true)
+    s.banner_until = s.undo_until
     s.changed = true
 }
 
@@ -295,7 +363,7 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, std.sys.Clock } fails
     let n = saved.len()
     s.q.edit_stash(db, Set.new(), move saved)?
     s.undo.clear()
-    s.banner = if n == 0 { "Already in the list" } else { "$n restored to Stash" }
+    s.feedback(if n == 0 { "Already in the list" } else { "$n restored to Stash" }, 0, true)
     s.changed = true
     s.check_pending = true
 }
@@ -331,7 +399,7 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         s.q.edit_stash(db, drop, [entry])?
         if active { s.stop_listing(bus) }
         s.changed = true
-        s.banner = "Inspection stopped · Retry in Stash"
+        s.feedback("Inspection stopped · Retry in Stash", 0, true)
         return
     }
     let source = vault.open(entry.id, entry.sealed)?
@@ -364,5 +432,9 @@ fn Session.start_saved(mut s: Session, db: Store, mut vault: Vault, ids: Set<u64
     let count = s.q.add_to(db, mut vault, items, path)?
     s.schedule = true
     s.changed = true
-    s.banner = if count == 0 { "Already in Downloads" } else { "" }
+    if count == 0 { s.feedback("Already in Downloads", 0, false) }
+    else {
+        let target = s.q.jobs[s.q.jobs.len() - count].id
+        s.feedback("", target, false)
+    }
 }

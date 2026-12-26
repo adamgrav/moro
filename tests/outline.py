@@ -27,7 +27,7 @@ def check(binary, extractor):
             assert result.returncode == 0, (stage, result.returncode, result.stderr[-1000:])
             journal = b"".join(p.read_bytes() for p in root.glob("store*"))
             for secret in (link, b64(SHARE), sample.key, "private-post-text",
-                           "private-query", "mega.nz/folder/missing-key"):
+                           "private-query", "mega.nz/folder/missing-key", "mega.nz/folder/invalid"):
                 assert secret.encode() not in journal + result.stdout + result.stderr
             if stage == "save":
                 (root / "post").unlink()
@@ -38,7 +38,7 @@ def check(binary, extractor):
                 assert offsets == [0] and (subdir / "Frames-1.bin").read_bytes() == sample.data
             assert existing.read_bytes() == b"untouched"
             assert not (root / "Vault/Frames.bin").exists() and not (root / "unrequested").exists()
-    print("Native Stash paste, failure, three launches, folder search, undo and selective download passed")
+    print("Native Stash, paste and review, failed replacement, draft recovery, three launches, undo and selective download passed")
 
 
 if __name__ == "__main__":

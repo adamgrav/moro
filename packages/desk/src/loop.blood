@@ -109,7 +109,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     let working = pending || busy > 0 || !s.checking.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
     let delay = if std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if working { 0.065 }
-        else if s.wake != 0 || !s.undo.is_empty() { 0.9 }
+        else if s.wake != 0 || !s.undo.is_empty() || !s.banner.is_empty() { 0.9 }
         else { 10.0 }
     let event = poll(delay)
     if event != 0 {

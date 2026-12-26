@@ -43,6 +43,7 @@ struct Sheet {
     label: str = ""
     start: u64 = std.u64.MAX
     retry: u64 = 0
+    review_after: bool = true
 }
 
 fn native_button(parent: u64, r: Rect, tag: u64, title: str) -> u64 needs { Mac } {
@@ -101,8 +102,19 @@ fn Sheet.close(mut panel: Sheet, window: u64) needs { Mac } {
 }
 
 fn paste_sheet(t: Theme) -> Sheet needs { Mac } {
-    let p = sheet(t, .Paste, Point { x: 576.0, y: 380.0 }, "Add Links",
-        "Moro saves recognized links in Stash before opening review.", "Check Links")
+    draft_sheet(t, true, 0, "")
+}
+
+fn draft_sheet(t: Theme, review: bool, retry: u64, message: str) -> Sheet needs { Mac } {
+    let title = if retry != 0 { "Replace Link" } else if message.is_empty() { "Add Links" } else { "Links Not Saved" }
+    let note = if !message.is_empty() { message.clone() }
+        else if retry != 0 { "The original stays in Stash until the new link resolves." }
+        else if review { "Moro saves recognized links in Stash before opening review." }
+        else { "Paste one or more links to save. Downloads start only when you choose." }
+    let button = if retry != 0 { "Replace Link" } else if review { "Check Links" } else { "Save to Stash" }
+    let p = sheet(t, .Paste, Point { x: 576.0, y: 380.0 }, title, note, button)
+    p.review_after = review
+    p.retry = retry
     let scroll = make(c"NSScrollView")
     place(scroll, 26.0, 93.0, 524.0, 172.0)
     set(scroll, c"setHasVerticalScroller:", 1)
@@ -110,6 +122,7 @@ fn paste_sheet(t: Theme) -> Sheet needs { Mac } {
     let text = make(c"NSTextView")
     place(text, 0.0, 0.0, 519.0, 168.0)
     set(text, c"setRichText:", 0)
+    set(text, c"setAccessibilityLabel:", ns("Links to save"))
     set(text, c"setAllowsUndo:", 1)
     set(text, c"setAutomaticLinkDetectionEnabled:", 0)
     set(text, c"setAutomaticQuoteSubstitutionEnabled:", 0)

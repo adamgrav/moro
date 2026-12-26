@@ -161,10 +161,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             }
             ui.start_selection(mut s, db, mut vault, ids)?
         } else if action == REPLACE_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].needs_link()) {
-            let panel = paste_sheet(theme(ui.dark))
-            panel.retry = s.q.stash[i].id
-            set(panel.submit, c"setTitle:", ns("Replace Link"))
-            ui.present(move panel)
+            ui.present(draft_sheet(theme(ui.dark), false, s.q.stash[i].id, ""))
         } else if action == RETRY_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].state != .Ready) {
             s.retry_saved(bus, db, mut vault, i)?
         } else if action == PRIMARY {
@@ -192,11 +189,22 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     } else { ui.file_action(mut s, bus, db, i, action)? }
 }
 
+fn browse_folder(path: str) needs { Mac, std.sys.Fs } fails { Fault } {
+    if io(try std.sys.Fs.lstat(path))?.kind != .Dir || io(try std.sys.Fs.resolve(path))? != path {
+        fail fault("This download folder is unavailable or has changed.")
+    }
+    set(get(Mac.cls(c"NSWorkspace"), c"sharedWorkspace"), c"openURL:", file_url(path))
+}
+
 fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
     let slot = (action - ROW) / 10
     if slot >= ui.list.cells.len() || ui.list.cells[slot].signature.is_empty() { return }
     let index = ui.list.cells[slot].index
-    if index >= ui.list.tree.rows.len() || ui.list.tree.rows[index].section { return }
+    if index >= ui.list.tree.rows.len() { return }
+    if ui.list.tree.rows[index].section {
+        if (action - ROW) % 10 == 5 { browse_folder(ui.list.tree.rows[index].name)? }
+        return
+    }
     ui.list.focus(s.q, index)
     set(ui.id, c"makeFirstResponder:", 0)
     let key = (action - ROW) % 10

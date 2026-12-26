@@ -145,6 +145,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     if row.section {
         symbol(parent, frame(22.0, 0.0, 18.0, HEIGHT), "folder", 13.0, 0.0, t.dim)
         caption(parent, frame(48.0, 11.0, w - 80.0, 19.0), name, 12.0, 0.18, t.dim)
+        hit(parent, frame(18.0, 0.0, w - 36.0, HEIGHT), tag + 5, "Open $name in Finder")
         return
     }
     if selected || (stash && st.selected > 0 && st.selected == st.selectable) || (folder && row.depth == 0) {
@@ -207,6 +208,14 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
     let content = std.f64.max(h, n.to_f64() * HEIGHT)
     let doc_size = rect(list.doc, c"frame")
     if doc_size.w != w || doc_size.h != content { place(list.doc, 0.0, 0.0, w, content) }
+    if list.scroll_row > 0 {
+        let view = rect(get(list.scroll, c"contentView"), c"bounds")
+        let top = (list.scroll_row - 1).to_f64() * HEIGHT
+        if top < view.y || top + HEIGHT > view.y + h {
+            list.scroll_to(std.f64.min(std.f64.max(0.0, top - HEIGHT * 3.0), content - h))
+        }
+        list.scroll_row = 0
+    }
     let viewport = rect(get(list.scroll, c"contentView"), c"bounds")
     let first = (std.f64.max(0.0, viewport.y) / HEIGHT).to_u64()
     let leading = if first == 0 { 0 } else { first - 1 }
@@ -277,6 +286,8 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Cl
     }
     if s.changed || resize {
         ui.list.refresh(s.q)
+        if s.locate_now && s.locate_stash == ui.list.stash && query.is_empty() { ui.list.locate_id(s.q, s.locate) }
+        s.locate_now = false
         let list = ui.list
         let signature = "${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
         if ui.header_key != signature {
