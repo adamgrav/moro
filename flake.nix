@@ -25,30 +25,37 @@
     in
     {
       packages = each (
-        pkgs: blood: {
+        pkgs: blood:
+        {
           inherit blood;
+        }
+        // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           extractor = pkgs._7zz-rar;
         }
       );
       devShells = each (
         pkgs: blood: {
-          default = pkgs.mkShellNoCC {
-            packages = [
-              blood
-              pkgs.just
-              pkgs.python3
-              pkgs.nixfmt
-            ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-              pkgs.clang
-              pkgs.lld
-            ];
-            BLOOD_CC = if pkgs.stdenv.hostPlatform.isDarwin then "/usr/bin/clang" else "clang";
-            MORO_BLOOD_DIR = "${blood}/libexec/blood";
-            MORO_7Z = "${pkgs._7zz-rar}/bin/7zz";
-            MORO_7Z_DOC = "${pkgs._7zz-rar.doc}/share/doc/7zz";
-            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin "unset DEVELOPER_DIR SDKROOT";
-          };
+          default = pkgs.mkShellNoCC (
+            {
+              packages = [
+                blood
+                pkgs.just
+                pkgs.python3
+                pkgs.nixfmt
+              ]
+              ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.clang
+                pkgs.lld
+              ];
+              BLOOD_CC = if pkgs.stdenv.hostPlatform.isDarwin then "/usr/bin/clang" else "clang";
+              MORO_BLOOD_DIR = "${blood}/libexec/blood";
+            }
+            // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+              MORO_7Z = "${pkgs._7zz-rar}/bin/7zz";
+              MORO_7Z_DOC = "${pkgs._7zz-rar.doc}/share/doc/7zz";
+              shellHook = "unset DEVELOPER_DIR SDKROOT";
+            }
+          );
         }
       );
     };
