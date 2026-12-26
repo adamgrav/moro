@@ -121,7 +121,7 @@ def decoder_crash(binary, decoder, slow):
 
 
 def pressure_and_passwords(binary, decoder):
-    for case in ("database", "mixed"):
+    for case in ("database", "mixed", "late"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             with zipfile.ZipFile(root / "input.zip", "w") as archive:
@@ -134,7 +134,7 @@ def pressure_and_passwords(binary, decoder):
             else:
                 for file in root.glob("mixed*"):
                     assert b"one-use-answer" not in file.read_bytes()
-    print("Queue storage failure after extraction, overlapping site and archive prompts passed")
+    print("Queue storage failure after extraction, overlapping prompts and late archive part passed")
 
 
 if __name__ == "__main__":

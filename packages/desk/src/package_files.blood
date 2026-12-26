@@ -18,6 +18,9 @@ fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault }
     for job in mut q.jobs {
         if !family(entry, job) { continue }
         if job.phase != .Done || job.expansion.is_some() || (job.id != entry.id && job.archive_wait()) { fail fault(WAIT_PARTS) }
+        if entry.pending && !job.extracted.is_empty() {
+            fail fault("A new part arrived after extraction. Review the set before extracting again.")
+        }
         job.mount()?
         needed = std.num.max(needed, job.known_parts)
         parts.push(Part { id: job.id, original: job.name.clone(), stage: job.stage.clone(), path: job.target.clone(), size: job.size })
@@ -46,8 +49,9 @@ fn Session.extracting(s: Session, job: Job) -> bool {
     family(job, s.q.jobs[i])
 }
 
-fn Job.begin(mut job: Job, db: Store, folder: str) -> Expansion needs { Library } fails { Fault } {
-    let run = Expansion.begin(folder)?
+fn Job.begin(mut job: Job, db: Store, archive: Archive) -> Expansion needs { Library } fails { Fault } {
+    let run = Expansion.begin(archive.dir)?
+    for part in archive.parts { run.members.push(part.id) }
     errdefer run.discard()
     let record = job.clone()
     record.expansion = .Some(run.clone())
@@ -70,7 +74,7 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) ->
         .Ok(a) => a
         .Err(issue) => { s.archive_problem(db, id, issue)?; return false }
     }
-    let run = match move (try s.q.jobs[i].begin(db, archive.dir)) {
+    let run = match move (try s.q.jobs[i].begin(db, archive)) {
         .Ok(r) => r
         .Err(issue) => { s.archive_problem(db, id, issue)?; return false }
     }
@@ -113,12 +117,21 @@ fn Queue.publish_archive(mut q: Queue, db: Store, id: u64) needs { Library } fai
 fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs } fails { Fault } {
     let .Some(index) = q.find(id) else { return }
     let entry = q.jobs[index].clone()
+    // A folder refresh can add another part while the helper is running.
+    // Only the members in its journaled input set took part in this run.
+    let members: Set<u64> = Set.new()
+    if entry.expansion is .Some(run) {
+        for member in run.members { let _ = members.insert(member) }
+    }
     let affected: Vec<u64> = Vec.new()
     let edits: Vec<Job> = Vec.new()
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in 0..q.jobs.len() {
-        if q.jobs[i].phase != .Done || !family(entry, q.jobs[i]) { continue }
+        if q.jobs[i].phase != .Done { continue }
+        if members.is_empty() {
+            if !family(entry, q.jobs[i]) || (i != index && !q.jobs[i].extracted.is_empty()) { continue }
+        } else if !members.contains(q.jobs[i].id) { continue }
         let job = q.jobs[i].clone()
         job.issue = message.clone()
         job.expansion = .None

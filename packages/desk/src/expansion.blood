@@ -7,6 +7,7 @@ namespace desk
 struct Expansion {
     stage: Stage
     input: u64
+    members: Vec<u64> = Vec.new()
     target: str = ""
 }
 
