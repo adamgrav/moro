@@ -14,10 +14,13 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         list.cells.push(Cell { view: view(list.doc) })
     }
     let now = seconds()
-    for slot in 0..list.cells.len() {
+    // Assign slots in a ring. Scrolling one row then repaints only the
+    // newly visible row. Keep the IDs of all overlapping cells stable.
+    for offset in 0..list.cells.len() {
+        let pos = leading + offset
+        let slot = pos % list.cells.len()
         let row = list.cells[slot].view
-        let pos = leading + slot
-        if pos >= n || slot >= visible {
+        if pos >= n || offset >= visible {
             set(row, c"setHidden:", 1)
             list.cells[slot].signature = ""
             continue
