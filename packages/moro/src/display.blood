@@ -1,0 +1,58 @@
+/// Human-readable decimal sizes and compact durations.
+namespace moro
+
+priv fn unit_label(unit: u64) -> str {
+    if unit == 1 { return "KB" }
+    if unit == 2 { return "MB" }
+    if unit == 3 { return "GB" }
+    if unit == 4 { return "TB" }
+    if unit == 5 { return "PB" }
+    "EB"
+}
+
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1000 { return "${bytes} B" }
+    let unit: u64 = 0
+    let factor: u64 = 1
+    while factor <= bytes / 1000 {
+        factor *= 1000
+        unit += 1
+    }
+    let whole = bytes / factor
+    let rem = bytes % factor
+    let shown = whole
+    let tenth: u64 = 0
+    if whole < 100 {
+        tenth = (rem * 10 + factor / 2) / factor
+        if tenth == 10 {
+            shown += 1
+            tenth = 0
+        }
+    } else if rem >= factor / 2 {
+        shown += 1
+        if shown == 1000 {
+            shown = 1
+            unit += 1
+        }
+    }
+    if tenth == 0 {
+        "${shown} ${unit_label(unit)}"
+    } else {
+        "${shown}.${tenth} ${unit_label(unit)}"
+    }
+}
+
+priv fn two(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+pub fn interval(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 {
+        return "${seconds / 60}m ${two(seconds % 60)}s"
+    }
+    if seconds < 86400 {
+        return "${seconds / 3600}h ${two((seconds % 3600) / 60)}m"
+    }
+    "${seconds / 86400}d ${two((seconds % 86400) / 3600)}h"
+}
