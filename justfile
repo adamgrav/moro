@@ -41,18 +41,32 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Stop the app twice per generated queue while transfers and extraction overlap.
+test-restarts trials="100": native
+    mkdir -p .work
+    /usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/slow_decoder.c -o .work/restart-decoder
+    blood build desk.rig.main --release -o .work/restart-test
+    python3 -Bu tests/restart_mixed.py .work/restart-test "$MORO_7Z" .work/restart-decoder --trials {{quote(trials)}}
+
 # Repeatable controlled runs with independent and shared rate limits.
 bench-ranges: native
     mkdir -p .work
     blood build desk.sample.main --release -o .work/sample
     python3 -Bu tests/range_matrix.py .work/sample --plans 1x4 2x4 4x4 8x2 8x4 --profiles lanes shared wan skew --rounds 3
 
+# Pass a JDownloader application path to opt in to a local-only paired run.
+bench-workers peer="": native
+    mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
+    blood build desk.rig.main --release -o .work/worker-test
+    python3 -Bu tests/worker_bench.py .work/worker-test .work/usage {{if peer == "" { "" } else { "--jdownloader " + quote(peer) }}}
+
 # A private, hidden AppKit window and process-only idle statistics.
-bench-idle: native
+bench-idle peer="": native
     mkdir -p .work
     /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
     blood build desk.smoke.main --release -o .work/idle
-    python3 -B tests/idle.py .work/idle .work/usage
+    python3 -Bu {{if peer == "" { "tests/idle.py .work/idle .work/usage" } else { "tests/worker_bench.py .work/idle .work/usage --idle --jdownloader " + quote(peer) } }}
 
 # Local-only performance samples. No personal queues or Keychain entries.
 bench: native

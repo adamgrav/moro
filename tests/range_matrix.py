@@ -31,13 +31,19 @@ PROFILES = {
     "shared": (0, 60, 35, False),
     "skew": (24, 0, 35, True),
     "wan": (16, 75, 65, False),
+    "cold-lanes": (18, 0, 60, False),
+    "cold-shared": (0, 100, 60, False),
 }
+# Model two extra round trips per new storage socket. This also applies
+# to the first GET when a loopback connection served its ticket earlier.
+SETUP_MS = {"cold-lanes": 120, "cold-shared": 120}
 
 
 class Origin:
     def __init__(self, file, profile):
         self.file = file
         self.lane, self.shared, self.latency, self.slow = PROFILES[profile]
+        self.setup_ms = SETUP_MS.get(profile, 0)
         self.lock = threading.Lock()
         self.target = 0
         self.requests = []
@@ -90,8 +96,12 @@ def local_origin(origin):
             lo, hi = map(int, self.path.split("/")[-1].split("-"))
             record = [lo, hi, self.client_address[1], begin, begin]
             origin.requests.append(record)
-            if origin.latency:
-                time.sleep(origin.latency/1000)
+            delay = origin.latency
+            if not getattr(self, "started", False):
+                delay += origin.setup_ms
+                self.started = True
+            if delay:
+                time.sleep(delay/1000)
             self.send_response(200)
             self.send_header("Content-Length", str(hi-lo+1))
             self.end_headers()
@@ -203,6 +213,8 @@ def run(args):
                     with local_origin(origin) as base:
                         _, row = sample(args.binary, link, base, size, plan, expected)
                     row.update(origin.verify())
+                    if plan[0] == 1:
+                        assert row["gets"] == 1 and row["sockets"] == 1
                 print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)
 
 
@@ -211,7 +223,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("--mib", type=int, default=64)
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=["lanes", "shared"])
-    parser.add_argument("--plans", nargs="+", type=config, help="streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512")
+    parser.add_argument("--plans", nargs="+", type=config, help="streams x MiB[/KiB], e.g. 4x4 8x2 4x4/512. One stream requests the whole file.")
     parser.add_argument("--rounds", type=int, default=1)
     parser.add_argument("--live-size", type=int, default=0, help="opt into a live file with this exact byte count")
     run(parser.parse_args())
