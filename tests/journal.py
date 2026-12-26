@@ -13,6 +13,10 @@ def verify(binary):
                                 capture_output=True, timeout=15)
         assert result.returncode == 0, result
         assert not list(path.glob(".moro-*"))
+        # The only surviving stage has an intentionally substituted file.
+        remnants = list(path.rglob(".moro-*"))
+        assert len(remnants) == 1 and remnants[0].parent == path / "Replacement"
+        assert (remnants[0] / "partial").read_bytes() == b"untouched"
         assert (path / "Batch.part2.rar").read_bytes() == b"new"
         assert (path / "Batch.part3.rar").read_bytes() == b"old"
         assert (path / "Batch-1.part3.rar").read_bytes() == b"new"

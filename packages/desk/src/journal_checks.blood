@@ -1,6 +1,81 @@
 namespace desk
 
+fn check_folder_control(path: str) needs { Library } fails { Fault } {
+    let file = "$path/groups.db"
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let decoder = Decoder { bin: "", profile: "" }
+    let indices = [0u64, 1, 2, 3, 4]
+    let scope = "${path.len()}:$path/Library"
+    if true {
+        let db = Store.open(file)?
+        defer Store.close(move db)
+        let s = Session.new(db.load(path)?, decoder.clone())
+        let links: Vec<Item> = Vec.new()
+        for i in 0..5 {
+            links.push(Item { source: Source { url: "https://example.net/folder/$i" },
+                host: "example.net", name: "File $i", path: "Library/Images" })
+        }
+        assert s.q.add(db, mut vault, links)? == 5
+        s.control(bus, db, [0], .Pause)?
+        let _ = s.q.jobs[1].prepare(db, mut vault)?
+        let writer = s.q.jobs[1].id
+        for i in 3..5 {
+            s.q.jobs[i].phase = .Done
+            s.q.jobs[i].sealed = ""
+            if i == 3 { s.q.jobs[i].issue = WAIT_PARTS; s.q.jobs[i].pending = true }
+            db.save(s.q.jobs[i])?
+        }
+        // If the metadata write fails, no task may pause.
+        db.run(c"CREATE TRIGGER reject_pause BEFORE INSERT ON pause_groups BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+        assert (try s.group_control(bus, db, indices, scope, true)).is_err()
+        assert !bus.stopped(writer) && db.load(path)?.jobs[1].phase == .Busy
+        db.run(c"DROP TRIGGER reject_pause")?
+        s.group_control(bus, db, indices, scope, true)?
+        assert bus.stopped(writer) && s.q.jobs[1].phase == .Busy && s.q.jobs[2].phase == .Paused
+        assert db.load(path)?.jobs[1].phase == .Paused
+        assert s.acknowledge(bus, db, writer)?.is_none() && s.q.jobs[1].phase == .Paused
+        s.control(bus, db, indices, .Clear)?
+        assert s.q.jobs.len() == 4 && s.q.jobs[3].issue == WAIT_PARTS
+    }
+    let db = Store.open(file)?
+    defer Store.close(move db)
+    let q = db.load(path)?
+    q.recover(db)?
+    assert q.group_pauses.len() == 2 && q.jobs[0].phase == .Paused
+    let s = Session.new(move q, decoder)
+    s.group_control(bus, db, [0, 1, 2, 3], scope, false)?
+    assert s.q.jobs[0].phase == .Paused && s.q.jobs[1].phase == .Queued && s.q.jobs[2].phase == .Queued
+    assert db.load(path)?.group_pauses.is_empty()
+    let _ = s.q.jobs[1].prepare(db, mut vault)?
+    let writer = s.q.jobs[1].id
+    let stage = s.q.jobs[1].stage.dir.clone()
+    s.group_control(bus, db, [2], scope, true)?
+    s.remove_group(bus, db, [0, 1, 2])?
+    assert bus.stopped(writer) && present(stage).is_some()
+    let durable = db.load(path)?
+    assert durable.jobs.len() == 2 && durable.jobs[0].removing && durable.group_pauses.is_empty()
+    assert s.acknowledge(bus, db, writer)?.is_none()
+    assert present(stage).is_none() && db.load(path)?.jobs.len() == 1
+    s.remove_group(bus, db, [0])?
+    assert db.load(path)?.jobs.is_empty() && s.pending.is_empty()
+    let item = Item { name: "test.dat", path: "Replacement", host: "example.net", source: Source { url: "https://example.net/check" } }
+    assert s.q.add(db, mut vault, [item])? == 1
+    let _ = s.q.jobs[0].prepare(db, mut vault)?
+    let partial = "${s.q.jobs[0].stage.dir}/partial"
+    let id = s.q.jobs[0].id
+    s.remove_group(bus, db, [0])?
+    io(try std.sys.Fs.rename(partial, "$path/original"))?
+    io(try std.sys.write_text(partial, "untouched"))?
+    assert s.acknowledge(bus, db, id)?.is_none() && s.notice == KEPT_PARTIAL
+    assert (std.sys.Fs.read_text(partial) ?? "") == "untouched"
+    assert db.load(path)?.jobs.is_empty()
+}
+
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)

@@ -58,6 +58,8 @@ struct Queue {
     jobs: Vec<Job>
     stash: Vec<Saved> = Vec.new()
     next_id: u64 = 1
+    group_pauses: Map<u64, str> = Map.new()
+    kept_partial: bool = false
 }
 
 linear struct Store { handle: u64 }
@@ -83,7 +85,7 @@ fn Store.open(path: str) -> Store needs { SQL } fails { Fault } {
         let db = Store { handle }
         errdefer Store.close(move db)
         checked(rc)?
-        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
+        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); BEGIN EXCLUSIVE; COMMIT;")?
         db
     }
 }
@@ -103,7 +105,19 @@ fn Store.record(db: Store, stash: bool, id: u64, json: str) needs { SQL } fails 
         if json.is_empty() { c"DELETE FROM stash WHERE id=?" }
         else { c"INSERT OR REPLACE INTO stash(id,payload) VALUES(?,?)" }
     } else if json.is_empty() { c"DELETE FROM queue WHERE id=?" }
-        else { c"INSERT OR REPLACE INTO queue(id,payload) VALUES(?,?)" })?
+        else { c"INSERT INTO queue(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload" })?
+    put_pair(stmt, id, json)?
+}
+
+// Keep the reason for a pause in the same transaction as the job state.
+// Separate metadata preserves the on-disk transfer record format.
+fn Store.pause_group(db: Store, id: u64, owner: str) needs { SQL } fails { Fault } {
+    let stmt = db.prepare(if owner.is_empty() { c"DELETE FROM pause_groups WHERE id=?" }
+        else { c"INSERT OR REPLACE INTO pause_groups(id,owner) VALUES(?,?)" })?
+    put_pair(stmt, id, owner)?
+}
+
+fn put_pair(stmt: u64, id: u64, json: str) needs { SQL } fails { Fault } {
     defer { let _ = SQL.end(stmt) }
     checked(SQL.bind_num(stmt, 1, id.to_i64()))?
     if !json.is_empty() {
@@ -142,6 +156,16 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
             if id < 0 || record.id != id.to_u64() { fail bad }
             q.jobs.push(move record)
         }
+    }
+    let groups = db.prepare(c"SELECT id,owner FROM pause_groups")?
+    defer { let _ = SQL.end(groups) }
+    loop {
+        let rc = SQL.step(groups)
+        if rc == 101 { break }
+        if rc != 100 { checked(rc)?; fail bad }
+        let id = SQL.number(groups, 0)
+        if id <= 0 { fail bad }
+        q.group_pauses.insert(id.to_u64(), SQL.string(groups, 1) ?? fail bad)
     }
     let bookmarks = db.prepare(c"SELECT id,payload FROM stash ORDER BY id")?
     defer { let _ = SQL.end(bookmarks) }

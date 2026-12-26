@@ -131,7 +131,7 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
             if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
         }
     } else if action == FORGET {
-        s.confirm_remove(bus, db, [i])?
+        s.confirm_remove(bus, db, [i], "")?
     } else if action == PAUSE_PARTS || action == START_PARTS {
         let indices: Vec<u64> = Vec.new()
         for j in 0..s.q.jobs.len() {
@@ -205,9 +205,11 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == CANCEL_LOOKUP {
         bus.interrupt(0)
     } else if action == CLEAR {
-        if alert("Clear all completed downloads, including hidden rows?", "Files waiting for extraction or being extracted will stay in the list. All saved files will stay on disk.", "Clear History") {
-            let all: Vec<u64> = Vec.new()
-            for i in 0..s.q.jobs.len() { if s.q.jobs[i].phase == .Done { all.push(i) } }
+        let all: Vec<u64> = Vec.new()
+        for i in 0..s.q.jobs.len() { if s.clearable(s.q.jobs[i]) { all.push(i) } }
+        if all.is_empty() {
+            let _ = alert("No finished entries to clear", "Pending archives and files that need attention will stay in the list.", "")
+        } else if alert("Clear ${files_text(all.len())} from history?", "This includes hidden rows. Saved files and extracted folders stay on disk. Unfinished archives stay in the list.", "Clear History") {
             s.control(bus, db, all, .Clear)?
         }
     } else if action == HELP {

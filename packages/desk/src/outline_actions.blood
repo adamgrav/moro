@@ -50,18 +50,18 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
         if pause {
             if (category(j) == 1 || category(j) == 2) && !bus.stopped(j.id) { chosen.push(i) }
         } else if j.phase == .Paused {
-            if s.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { chosen.push(i) }
+            if s.q.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { chosen.push(i) }
         }
     }
     if !pause && chosen.is_empty() {
+        // A paused folder may still be waiting for its last writer to
+        // acknowledge the stop. Never fall through to a manual sibling.
+        for saved in s.q.group_pauses.values_view() { if saved == scope { return } }
         for i in indices {
             if s.q.jobs[i].phase == .Paused && !s.q.jobs[i].removing { chosen.push(i) }
         }
     }
-    s.control(bus, db, chosen, if pause { .Pause } else { .Resume })?
-    if pause {
-        for i in chosen { s.group_pauses.insert(s.q.jobs[i].id, scope.clone()) }
-    }
+    s.control_as(bus, db, chosen, if pause { .Pause } else { .Resume }, if pause { scope.clone() } else { "" })?
 }
 
 // Stop all affected writers only after their removal intent is durable.
@@ -73,7 +73,7 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in indices {
         let j = s.q.jobs[i].clone()
-        if s.extracting(j) || (j.pending && j.phase == .Done) {
+        if s.extracting(j) || j.expansion.is_some() {
             fail fault("Wait for extraction to finish or stop it before removing these files.")
         }
         if j.phase == .Done || j.stage.dir.is_empty() {
@@ -93,14 +93,15 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
         if !pending.contains(j.id) { continue }
         if j.phase == .Busy { bus.interrupt(j.id) }
         else {
-            j.stage.discard()
+            if !j.stage.remove_owned() { s.notice = KEPT_PARTIAL }
             let _ = done.insert(j.id)
         }
         s.q.jobs[i].removing = true
     }
     s.q.jobs.retain({ j => !done.contains(j.id) })
+    s.pending.retain({ id => !done.contains(id) })
     s.passwords.retain({ id, _ => !done.contains(id) })
-    s.group_pauses.retain({ id, _ => !done.contains(id) })
+    s.q.group_pauses.retain({ id, _ => !done.contains(id) })
     if !pending.is_empty() {
         db.run(c"BEGIN IMMEDIATE")?
         for id in pending.items_view() { if done.contains(id) { db.write(id, "")? } }
@@ -108,14 +109,15 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     }
 }
 
-fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { Interface } fails { Fault } {
+fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], scope: str) needs { Interface } fails { Fault } {
     let partial: u64 = 0
     let unfinished: u64 = 0
     let running = false
+    let pending = false
     for i in indices {
         let j = s.q.jobs[i]
-        if s.extracting(j) || (j.pending && j.phase == .Done) { fail fault("An archive is still pending or extracting. Wait for it or stop extraction first.") }
-        if j.phase == .Done { continue }
+        if s.extracting(j) || j.expansion.is_some() { fail fault("An archive is extracting. Wait for it or stop extraction first.") }
+        if j.phase == .Done { if j.pending || j.issue == WAIT_PARTS { pending = true }; continue }
         unfinished += 1
         if category(j) <= 2 { running = true }
         partial += std.num.min(j.bytes, std.u64.MAX - partial)
@@ -126,7 +128,11 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64]) n
         else if unfinished == 1 { "Stop and remove one transfer?" } else { "Stop and remove $unfinished transfers?" }
     let message = if partial > 0 { "About ${moro.size_text(partial)} of partial data will be discarded. " }
         else if unfinished > 0 { "Unfinished downloads will be discarded. " } else { "" }
-    if completed > 0 && unfinished > 0 { message.push("$completed completed history entries will also be cleared. ") }
+    if completed > 0 && unfinished > 0 {
+        message.push(if completed == 1 { "One completed history entry will also be cleared. " }
+            else { "$completed completed history entries will also be cleared. " })
+    }
+    if pending { message.push("Moro will stop waiting to extract the removed archive parts. ") }
     message.push("Completed files and extracted folders stay on disk.")
     set(panel, c"setMessageText:", ns(title))
     set(panel, c"setInformativeText:", ns(message))
@@ -137,7 +143,7 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64]) n
     if running { set(panel, c"addButtonWithTitle:", ns("Pause Instead")) }
     let answer = get(panel, c"runModal")
     if answer == 1001 { s.remove_group(bus, db, indices)? }
-    if answer == 1002 { s.control(bus, db, indices, .Pause)? }
+    if answer == 1002 { s.group_control(bus, db, indices, scope, true)? }
 }
 
 fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, index: u64, action: u64) needs { Interface } fails { Fault } {
@@ -179,7 +185,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             let stat = ui.list.summary(s.q, row)
             s.group_control(bus, db, group, row.key, stat.active + stat.waiting > 0)?
         } else if action == FORGET {
-            s.confirm_remove(bus, db, group)?
+            s.confirm_remove(bus, db, group, row.key)?
         } else if action == INFO {
             let _ = alert(row.name, "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
         } else if action == PRIORITY { s.control(bus, db, group, .Promote)? }

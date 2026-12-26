@@ -11,7 +11,6 @@ struct Session {
     q: Queue
     decoder: Decoder
     rates: Map<u64, Meter>
-    group_pauses: Map<u64, str> = Map.new()
     pending: Vec<u64>
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
@@ -37,7 +36,8 @@ fn Session.new(move q: Queue, move decoder: Decoder) -> Session {
     for j in q.jobs {
         if j.phase == .Done && j.pending && j.extracted.is_empty() { pending.push(j.id) }
     }
-    Session { q, decoder, rates: Map.new(), pending }
+    let notice = if q.kept_partial { KEPT_PARTIAL } else { "" }
+    Session { q, decoder, rates: Map.new(), pending, notice }
 }
 
 fn Session.rate(s: Session, id: u64) -> u64 {
@@ -65,6 +65,7 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.s
 enum Control { Pause, Resume, Promote, Clear }
 
 fn Job.control(mut j: Job, action: Control) -> bool {
+    if j.removing || j.phase == .Publishing { return false }
     if action == .Clear { return j.phase == .Done }
     if j.phase == .Done { return false }
     if action == .Pause {
@@ -84,27 +85,42 @@ fn Job.control(mut j: Job, action: Control) -> bool {
 // Commit the entire edit before changing the live queue or signaling workers.
 // Pause keeps each lane reserved until its worker acknowledges the stop.
 fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control) needs { SQL } fails { Fault } {
+    s.control_as(bus, db, indices, action, "")?
+}
+
+fn Session.clearable(s: Session, j: Job) -> bool {
+    j.phase == .Done && !j.pending && j.issue.is_empty() && j.expansion.is_none() &&
+        !s.extracting(j) && !j.removing && j.id != s.locked
+}
+
+fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control, owner: str) needs { SQL } fails { Fault } {
     let removed: Set<u64> = Set.new()
+    let affected: Vec<u64> = Vec.new()
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in indices {
         let j = s.q.jobs[i].clone()
-        if !j.control(action) { continue }
+        if bus.stopped(j.id) || !j.control(action) { continue }
         if action == .Clear {
-            if j.pending || s.extracting(j) { continue }
+            if !s.clearable(j) { continue }
             db.write(j.id, "")?
             let _ = removed.insert(j.id)
-        } else { db.save(j)? }
+        } else {
+            db.save(j)?
+            if !owner.is_empty() || s.q.group_pauses.contains(j.id) { db.pause_group(j.id, owner)? }
+            affected.push(i)
+        }
     }
     db.run(c"COMMIT")?
     if action == .Clear {
         if removed.contains(s.unpacking) { bus.interrupt(s.unpacking) }
         s.passwords.retain({ id, _ => !removed.contains(id) })
-        s.group_pauses.retain({ id, _ => !removed.contains(id) })
+        s.q.group_pauses.retain({ id, _ => !removed.contains(id) })
         s.q.jobs.retain({ j => !removed.contains(j.id) })
     } else {
-        for i in indices {
-            if action != .Pause { let _ = s.group_pauses.remove(s.q.jobs[i].id) }
+        for i in affected {
+            if owner.is_empty() { let _ = s.q.group_pauses.remove(s.q.jobs[i].id) }
+            else { s.q.group_pauses.insert(s.q.jobs[i].id, owner.clone()) }
             if action == .Pause && s.q.jobs[i].phase == .Busy { bus.interrupt(s.q.jobs[i].id) }
             else { let _ = s.q.jobs[i].control(action) }
         }
@@ -139,12 +155,12 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
             s.changed = true
             return
         }
-        s.q.jobs[i].stage.discard()
+        if !s.q.jobs[i].stage.remove_owned() { s.notice = KEPT_PARTIAL }
     }
     db.write(id, "")?
     if s.unpacking == id { bus.interrupt(id) }
     let _ = s.passwords.remove(id)
-    let _ = s.group_pauses.remove(id)
+    let _ = s.q.group_pauses.remove(id)
     let _ = s.q.jobs.remove(i) ?? return
     s.changed = true
 }

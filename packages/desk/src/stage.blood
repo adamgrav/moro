@@ -120,6 +120,18 @@ fn quarantine(fd: std.os.Fd) needs { Disk, std.sys.Clock } fails { Fault } {
     let _ = Disk.quarantine(fd.borrow().raw_fd(), c"com.apple.quarantine", tag, 0, 0) ?? fail fault("Couldn't mark this file as downloaded")
 }
 
+const KEPT_PARTIAL: str = "Moro left a staging folder alone because it changed or couldn’t be removed. Completed files are untouched."
+
+// Explicit removal can report a changed or inaccessible stage. Never remove
+// a substituted file, even if it has exactly the size we expected.
+fn Stage.remove_owned(s: Stage) -> bool needs { std.sys.Fs } {
+    if s.dir.is_empty() { return true }
+    if !s.owned() { return false }
+    if present("${s.dir}/partial") is .Some(info) && !s.same(info) { return false }
+    s.discard()
+    present(s.dir).is_none()
+}
+
 /// Only remove the two files we created, never a user's final file.
 fn Stage.discard(s: Stage) needs { std.sys.Fs } {
     if !s.owned() { return }
