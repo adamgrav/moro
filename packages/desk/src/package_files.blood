@@ -120,6 +120,10 @@ fn Queue.recover_archive(mut q: Queue, db: Store, i: u64) needs { Library } fail
     let id = q.jobs[i].id
     if run.published() {
         q.record_archive(db, id, run.target, "")?
+    } else if !run.target.is_empty() && !run.matches("${run.stage.dir}/output") {
+        // Both places are missing our output. It may have been moved after
+        // publication. Never scan a user's other folders or silently duplicate it.
+        q.record_archive(db, id, "", "Extracted folder moved or removed. Check before retrying.")?
     } else {
         run.discard()
         q.jobs[i].expansion = .None

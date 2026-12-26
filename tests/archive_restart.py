@@ -40,7 +40,7 @@ def run(binary, extractor, case):
             (target / "file.txt").write_bytes(b"foreign")
         original_id = target.stat().st_ino
         for _ in range(2):
-            result = subprocess.run(command("recover"), capture_output=True, timeout=10)
+            result = subprocess.run(command("moved" if case == "moved" else "recover"), capture_output=True, timeout=10)
             assert result.returncode == 0, (case, result)
             assert target.stat().st_ino == original_id
             assert not list(root.glob(".moro-*"))
@@ -50,8 +50,11 @@ def run(binary, extractor, case):
                 assert not (root / "Set-1").exists()
             else:
                 assert (target / "file.txt").read_bytes() == b"foreign"
-                assert (root / "Set-1/file.txt").read_bytes() == b"fixture"
-                assert not (root / "Set-2").exists()
+                if case == "moved":
+                    assert not (root / "Set-1").exists()
+                else:
+                    assert (root / "Set-1/file.txt").read_bytes() == b"fixture"
+                    assert not (root / "Set-2").exists()
             if case == "moved":
                 assert (root / "Kept/file.txt").read_bytes() == b"fixture"
 

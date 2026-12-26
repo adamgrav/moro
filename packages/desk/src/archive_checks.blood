@@ -11,10 +11,15 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     let bus = Bus.new()
     defer Bus.free(move bus)
     let decoder = test_decoder(bin)?
-    if mode == "recover-archive" {
+    if mode == "recover-archive" || mode == "moved-archive" {
         q.recover(db)?
         let s = Session.new(move q, decoder)
         assert s.q.jobs.len() == 1
+        if mode == "moved-archive" {
+            assert s.pending.is_empty() && s.q.jobs[0].issue.contains("moved")
+            assert s.q.jobs[0].extracted.is_empty() && s.q.jobs[0].expansion.is_none()
+            return
+        }
         if !s.pending.is_empty() {
             assert s.pending.len() == 1 && s.q.jobs[0].extracted.is_empty()
             s.tick(bus, db, mut vault)?
