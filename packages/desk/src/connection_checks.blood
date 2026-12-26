@@ -232,7 +232,18 @@ fn Session.control_finished(s: Session) -> bool fails { Fault } {
 }
 
 fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
-    s.control_jobs(db, mut vault, base, 5)?
+    let input = std.sys.Fs.read_text("${s.q.prefs.destination}/count") ?? "5"
+    let count = std.num.parse_u64(input) ?? fail bad_key()
+    assert count > 0 && count <= 20000
+    s.control_jobs(db, mut vault, base, count)?
+    if count > 5 {
+        s.q.prefs.parallel = 4
+        s.q.prefs.per_host = 4
+    }
+    wait_for_files(mut s, bus, db, mut vault)?
+}
+
+fn wait_for_files(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     // Wait for messages. A periodic test timer adds hundreds of
     // artificial wakeups to the process measurements for each file.
     loop {
@@ -243,11 +254,14 @@ fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
     }
 }
 
-// Exercise the actual transfer lanes with serial short files. A path change
-// separates the two groups, invalidating all cached connections.
+// Test the real queue and workers. A blank line in the input simulates a
+// route change between batches, invalidating all cached connections.
 fn warm_mega(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
-    s.q.prefs.parallel = 1
-    s.q.prefs.per_host = 1
+    let setting = std.sys.Fs.read_text("${s.q.prefs.destination}/limit") ?? "1"
+    let limit = std.num.parse_u64(setting) ?? fail bad_key()
+    assert limit >= 1 && limit <= 4
+    s.q.prefs.parallel = 4
+    s.q.prefs.per_host = limit
     let links = std.sys.Fs.read_text("${s.q.prefs.destination}/links") ?? fail bad_key()
     let groups = std.text.split(links, "\n\n")
     for group in groups {
@@ -260,20 +274,5 @@ fn warm_mega(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Libr
         }
         assert !items.is_empty() && s.q.add(db, mut vault, items)? == items.len()
         wait_for_files(mut s, bus, db, mut vault)?
-    }
-}
-
-fn wait_for_files(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
-    let started = seconds()
-    loop {
-        s.tick(bus, db, mut vault)?
-        let left: u64 = 0
-        for j in s.q.jobs {
-            if j.phase == .Failed { fail fault(j.issue) }
-            if j.phase != .Done { left += 1 }
-        }
-        if left == 0 { return }
-        if seconds() - started > 240 { fail fault("Transfer measurement stalled") }
-        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
 }

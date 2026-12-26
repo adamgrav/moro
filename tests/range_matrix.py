@@ -43,14 +43,14 @@ SETUP_MS = {"cold-lanes": 120, "cold-shared": 120}
 
 
 class Origin:
-    def __init__(self, file, profile):
-        self.file = file
+    def __init__(self, files, profile):
+        self.files = files
         self.lane, self.shared, self.latency, self.slow = PROFILES[profile]
         self.setup_ms = SETUP_MS.get(profile, 0)
         self.lock = threading.Lock()
         self.target = 0
-        self.requests = []
-        self.tickets = 0
+        self.requests = collections.defaultdict(list)
+        self.tickets = {}
 
     def pace(self, due, count):
         # Account for the next block on both bottlenecks before sending it.
@@ -64,13 +64,18 @@ class Origin:
                 time.sleep(left)
 
     def verify(self):
-        requests = self.requests
-        assert self.tickets == 1
-        assert requests[0][0] == 0
-        assert_coverage([r[:2] for r in requests], 0, len(self.file.data))
+        assert self.files.keys() == self.requests.keys() == self.tickets.keys()
+        requests = []
+        for name, file in self.files.items():
+            spans = self.requests[name]
+            assert spans[0][0] == 0
+            assert_coverage([r[:2] for r in spans], 0, len(file.content))
+            requests.extend(spans)
+        requests.sort(key=lambda r: r[3])
         elapsed = max(r[4] for r in requests) - min(r[3] for r in requests)
         if self.shared:
-            assert elapsed >= len(self.file.data) / (self.shared*MIB) - .01
+            size = sum(len(file.content) for file in self.files.values())
+            assert elapsed >= size / (self.shared*MIB) - .01
         sockets = collections.defaultdict(list)
         for start, end, port, begin, finish in requests:
             sockets[port].append((begin, finish))
@@ -85,20 +90,25 @@ class RangeServer(ThreadingHTTPServer):
 
 @contextlib.contextmanager
 def local_origin(origin):
-    file = origin.file
-
     class Handler(_Handler):
         def do_POST(self):
-            assert b'"g":1' in self.rfile.read(int(self.headers["Content-Length"]))
-            origin.tickets += 1
-            reply = {"s": len(file.data), "at": file.attr, "g": base + "/blob"}
+            item, = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name = item["p"]
+            assert item["g"] == 1 and name not in origin.tickets
+            origin.tickets[name] = time.monotonic()
+            file = origin.files[name]
+            reply = {"s": len(file.content), "at": file.attr, "g": base + "/" + name}
             self._send(200, {}, json.dumps([reply]).encode())
 
         def do_GET(self):
             begin = time.monotonic()
-            lo, hi = map(int, self.path.split("/")[-1].split("-"))
+            _, name, span = self.path.split("/")
+            assert name in origin.tickets
+            file = origin.files[name]
+            lo, hi = map(int, span.split("-"))
+            assert 0 <= lo <= hi < len(file.content)
             record = [lo, hi, self.client_address[1], begin, begin]
-            origin.requests.append(record)
+            origin.requests[name].append(record)
             delay = origin.latency
             if not getattr(self, "started", False):
                 delay += origin.setup_ms
@@ -155,6 +165,23 @@ def run_worker(cmd, link, timeout=300):
         return subprocess.CompletedProcess(cmd, process.returncode, out, err)
 
 
+def process_usage(stats, meter):
+    extra = {}
+    if meter:
+        fields = re.search(r"^usage ([0-9 ]+)$", stats, re.M)
+        assert fields, "Missing worker resource counters"
+        ns, energy, wakes, idle, peak, footprint, instructions = map(int, fields[1].split())
+        cpu = ns / 1e9
+        extra = dict(energy_j=round(energy / 1e9, 4) if energy else None,
+                     interrupt_wakeups=wakes, idle_wakeups=idle,
+                     footprint_mib=round(footprint/MIB, 2),
+                     instructions_billion=round(instructions / 1e9, 4) if instructions else None)
+    else:
+        cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
+        peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
+    return dict(rss_mib=round(peak/MIB, 1), cpu_s=round(cpu, 5), **extra)
+
+
 def sample(binary, link, api, size, plan, expected=None, meter=None):
     count, width, buffer = plan
     with tempfile.TemporaryDirectory() as tmp:
@@ -180,25 +207,12 @@ def sample(binary, link, api, size, plan, expected=None, meter=None):
         sustained = None
         if len(steady) >= 3 and steady[-1][1]-steady[0][1] >= .5:
             sustained = round((steady[-1][0]-steady[0][0])/MIB/(steady[-1][1]-steady[0][1]), 2)
-        extra = {}
-        if meter:
-            fields = re.search(r"^usage ([0-9 ]+)$", stats, re.M)
-            assert fields, "Missing worker resource counters"
-            ns, energy, wakes, idle, peak, footprint, instructions = map(int, fields[1].split())
-            cpu = ns / 1e9
-            extra = dict(energy_j=round(energy / 1e9, 4) if energy else None,
-                         interrupt_wakeups=wakes, idle_wakeups=idle,
-                         footprint_mib=round(footprint/MIB, 2),
-                         instructions_billion=round(instructions / 1e9, 4) if instructions else None)
-        else:
-            cpu = sum(float(re.search(rf"^{label}\s+([\d.]+)", stats, re.M)[1]) for label in ("user", "sys"))
-            peak = int(re.search(r"(\d+) +maximum resident set size", stats)[1])
         name = f"{count}x{width}/{buffer}" if count else "auto"
         return digest, dict(plan=name, size=size, seconds=round(seconds, 4),
                             mib_s=round(size/MIB/seconds, 2), steady_mib_s=sustained,
                             first_ms=round(events[0][1]*1000, 1),
                             publish_ms=round((int(finished)-int(verified))/1e6, 2),
-                            rss_mib=round(peak/MIB, 1), cpu_s=round(cpu, 5), **extra)
+                            **process_usage(stats, meter))
 
 
 def config(text):
@@ -252,7 +266,7 @@ def run(args):
                 if live:
                     expected, row = sample(args.binary, link, "live", size, plan, expected, args.meter)
                 else:
-                    origin = Origin(file, profile)
+                    origin = Origin({"xxxxxxxx": file}, profile)
                     with local_origin(origin) as base:
                         _, row = sample(binary, link, base, size, plan, expected, args.meter)
                     row.update(origin.verify())
@@ -263,7 +277,7 @@ def run(args):
                     assert row["gets"] == (size + span - 1)//span
                     assert 1 <= row["sockets"] <= streams
                     if streams > 1:
-                        assert all(hi-lo+1 == min(span, size-lo) for lo, hi, *_ in origin.requests)
+                        assert all(hi-lo+1 == min(span, size-lo) for lo, hi, *_ in origin.requests["xxxxxxxx"])
                 if args.baseline:
                     row["build"] = label
                 print(json.dumps(dict(profile=profile, trial=i+1, **row)), flush=True)

@@ -61,6 +61,14 @@ bench-ranges: native
     blood build desk.sample.main --release -o .work/sample
     python3 -Bu tests/range_matrix.py .work/sample --meter .work/usage --plans 1x4 2x4 4x4 auto 8x4/2048 --profiles lanes shared wan skew --rounds 3
 
+# Four queue entries at each per-host limit, using the normal workers.
+bench-batch: native
+    mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
+    blood build desk.rig.main --release -o .work/batch-test
+    python3 -Bu tests/backlog.py .work/batch-test .work/usage
+    python3 -Bu tests/batch.py .work/batch-test .work/usage --rounds 4
+
 # Pass a JDownloader application path to opt in to a local-only paired run.
 bench-workers peer="": native
     mkdir -p .work
