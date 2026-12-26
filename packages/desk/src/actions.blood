@@ -264,7 +264,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         s.cancel_batch(bus, db)?
     } else if action == CLEAR {
         let all: Vec<u64> = Vec.new()
-        for i in 0..s.q.jobs.len() { if s.clearable(s.q.jobs[i]) { all.push(i) } }
+        let held = s.q.deferred_members([])
+        for i in 0..s.q.jobs.len() { if s.clearable(s.q.jobs[i], held) { all.push(i) } }
         if all.is_empty() {
             let _ = alert("No finished entries to clear", "Pending archives and files that need attention will stay in the list.", "")
         } else if alert("Clear ${files_text(all.len())} from history?", "This includes hidden rows. Saved files and extracted folders stay on disk. Unfinished archives stay in the list.", "Clear History") {

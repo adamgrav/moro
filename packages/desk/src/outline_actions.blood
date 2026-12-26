@@ -88,6 +88,8 @@ fn Session.cannot_remove(s: Session, j: Job) -> bool {
 // Stop all affected writers only after their removal intent is durable.
 // A busy job keeps its lane and its stage until acknowledge() runs.
 fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
+    if indices.is_empty() { return }
+    let abandoned = s.q.deferred_members(indices)
     let pending: Set<u64> = Set.new()
     let done: Set<u64> = Set.new()
     db.run(c"BEGIN IMMEDIATE")?
@@ -106,7 +108,19 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
             let _ = pending.insert(j.id)
         }
     }
+    // Stop recovery atomically for surviving members, including hidden
+    // siblings. Never clear another file's history or delete its bytes.
+    for id in abandoned.items_view() {
+        if done.contains(id) { continue }
+        let .Some(i) = s.q.find(id) else { continue }
+        let other = s.q.jobs[i].clone()
+        other.end_recovery()
+        db.save(other)?
+    }
     db.run(c"COMMIT")?
+    for id in abandoned.items_view() {
+        if s.q.find(id) is .Some(i) { s.q.jobs[i].end_recovery() }
+    }
     s.changed = true
     s.schedule = true
     for i in indices {
@@ -120,10 +134,10 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
         s.q.jobs[i].removing = true
     }
     s.q.jobs.retain({ j => !done.contains(j.id) })
-    s.pending.retain({ id => !done.contains(id) })
-    s.prompts.retain({ id => !done.contains(id) })
-    if done.contains(s.locked) { s.locked = 0 }
-    s.passwords.retain({ id, _ => !done.contains(id) })
+    s.pending.retain({ id => !done.contains(id) && !abandoned.contains(id) })
+    s.prompts.retain({ id => !done.contains(id) && !abandoned.contains(id) })
+    if done.contains(s.locked) || abandoned.contains(s.locked) { s.locked = 0 }
+    s.passwords.retain({ id, _ => !done.contains(id) && !abandoned.contains(id) })
     s.q.group_pauses.retain({ id, _ => !done.contains(id) })
     if !pending.is_empty() {
         db.run(c"BEGIN IMMEDIATE")?
@@ -138,11 +152,10 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
     let unfinished: u64 = 0
     let running = false
     let pending = false
-    let retained = false
+    let abandoned = s.q.deferred_members(indices)
     for i in indices {
         let j = s.q.jobs[i]
         if s.cannot_remove(j) { fail fault("An archive is extracting. Wait for it or stop extraction first.") }
-        if j.archive_wait() && j.expansion.is_some() { retained = true }
         if j.phase == .Done { if j.pending || j.issue == WAIT_PARTS { pending = true }; continue }
         unfinished += 1
         if category(j) <= 2 { running = true }
@@ -158,8 +171,9 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
         message.push(if completed == 1 { "One completed history entry will also be cleared. " }
             else { "$completed completed history entries will also be cleared. " })
     }
-    if pending { message.push("Moro will stop waiting to extract the removed archive parts. ") }
-    if retained { message.push("Temporary extraction folders will stay on disk. ") }
+    if !abandoned.is_empty() {
+        message.push("Moro will stop recovery of the affected archive sets, including their other parts. Temporary extraction folders will stay on disk. ")
+    } else if pending { message.push("Moro will stop waiting to extract the removed archive parts. ") }
     message.push("Completed files and extracted folders stay on disk.")
     set(panel, c"setMessageText:", ns(title))
     set(panel, c"setInformativeText:", ns(message))

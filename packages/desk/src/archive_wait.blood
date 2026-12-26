@@ -106,3 +106,33 @@ fn Session.answer_password(mut s: Session, bus: Bus, db: Store, i: u64, password
         s.pending.push(id)
     }
 }
+
+// A deferred recovery lives on the initiating job, but its other members
+// may have clean-looking history rows. Bulk history cleanup needs every
+// such set. Explicit removal stops only sets touched by the chosen rows.
+fn Queue.deferred_members(q: Queue, selection: [u64]) -> Set<u64> {
+    let ids: Set<u64> = Set.new()
+    for i in selection { let _ = ids.insert(q.jobs[i].id) }
+    let affected: Set<u64> = Set.new()
+    for j in q.jobs {
+        if !j.archive_wait() { continue }
+        let .Some(run) = j.expansion else { continue }
+        let matched = ids.is_empty() || ids.contains(j.id)
+        if !matched {
+            for id in run.members { if ids.contains(id) { matched = true; break } }
+        }
+        if matched {
+            let _ = affected.insert(j.id)
+            for id in run.members { let _ = affected.insert(id) }
+        }
+    }
+    affected
+}
+
+fn Job.end_recovery(mut j: Job) {
+    j.expansion = .None
+    j.pending = false
+    j.after = 0
+    j.wait_reason = .Other
+    j.issue = "Extraction stopped because a part was removed."
+}

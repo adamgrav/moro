@@ -25,7 +25,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
             if mode == "disk-forget-archive" {
                 assert s.q.jobs[0].archive_wait() && s.q.jobs[0].expansion.is_some()
                 let (_, help) = row_button(s.q.jobs[0], false)
-                assert help == "Check Again" && !s.clearable(s.q.jobs[0])
+                assert help == "Check Again" && !s.clearable(s.q.jobs[0], s.q.deferred_members([]))
                 s.control(bus, db, [0], .Clear)?
                 assert s.q.jobs.len() == 1
                 s.check_archive(0)
@@ -219,4 +219,31 @@ fn late_archive_part(root: str) needs { Library } fails { Fault } {
     bus.interrupt(again)
     retry.apply(bus, db, mut vault, .Locked { id: again, issue: canceled() })?
     assert present("$root/Set-1").is_none()
+
+    // A prior decoder still owns a deferred two-part expansion. The
+    // sibling has a clean history row, but it belongs to the same set.
+    for j in mut retry.q.jobs { j.issue = ""; db.save(j)? }
+    assert retry.unpack(bus, db, 1, "")?
+    let .Ok(tool) = bus.tools.try_recv() else { fail fault("Missing two-part archive") }
+    let .Expand { run: held, .. } = tool else { fail fault("Unexpected task") }
+    assert held.members.len() == 2
+    retry.q.defer_archive(db, 1, missing_volume())?
+    let waiting = Session.new(db.load(root)?, Decoder { bin: "", profile: "" })
+    assert waiting.q.jobs[0].issue.is_empty() && waiting.q.jobs[1].archive_wait()
+    waiting.control(bus, db, [0, 1], .Clear)?
+    assert waiting.q.jobs.len() == 2 && db.load(root)?.jobs.len() == 2
+    db.run(c"CREATE TRIGGER reject_cancel BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    if (try waiting.remove_group(bus, db, [0])).is_ok() { fail fault("Unexpected removal") }
+    assert waiting.q.jobs.len() == 2 && db.load(root)?.jobs.len() == 2
+    db.run(c"DROP TRIGGER reject_cancel")?
+    waiting.remove_group(bus, db, [0])?
+    waiting.volumes_changed = true
+    waiting.tick(bus, db, mut vault)?
+    let saved = db.load(root)?
+    assert saved.jobs.len() == 1 && saved.jobs[0].id == again
+    assert saved.jobs[0].expansion.is_none() && saved.jobs[0].issue.contains("removed")
+    assert !saved.jobs[0].pending && bus.tools.len() == 0
+    assert present("$root/Set.part1.rar").is_some() && present("$root/Set.part2.rar").is_some()
+    assert held.stage.owned() && (std.sys.Fs.read_text("$root/Set/file.txt") ?? "") == "original"
+    held.discard()
 }

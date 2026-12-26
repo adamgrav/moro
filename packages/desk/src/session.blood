@@ -135,13 +135,14 @@ fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: 
     s.control_as(bus, db, indices, action, "")?
 }
 
-fn Session.clearable(s: Session, j: Job) -> bool {
-    j.phase == .Done && !j.pending && j.issue.is_empty() && j.expansion.is_none() &&
+fn Session.clearable(s: Session, j: Job, held: Set<u64>) -> bool {
+    j.phase == .Done && !j.pending && j.issue.is_empty() && j.expansion.is_none() && !held.contains(j.id) &&
         !s.extracting(j) && !j.removing && j.id != s.locked
 }
 
 fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control, owner: str) needs { SQL } fails { Fault } {
     let removed: Set<u64> = Set.new()
+    let held = if action == .Clear { s.q.deferred_members([]) } else { Set.new() }
     let affected: Vec<u64> = Vec.new()
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
@@ -149,7 +150,7 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
         let j = s.q.jobs[i].clone()
         if (bus.stopped(j.id) && !(action == .Pause && s.interrupted.contains(j.id))) || !j.control(action) { continue }
         if action == .Clear {
-            if !s.clearable(j) { continue }
+            if !s.clearable(j, held) { continue }
             db.write(j.id, "")?
             let _ = removed.insert(j.id)
         } else {
