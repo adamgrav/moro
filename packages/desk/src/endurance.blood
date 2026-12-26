@@ -1,0 +1,40 @@
+namespace desk
+
+// Loopback-only test host. Leave a single queue and worker pool running
+// between batches. A killed process needs only its journal and test key.
+fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let accepted: u64 = 0
+    loop {
+        s.tick(bus, db, mut vault)?
+        if s.result is .Some(batch) {
+            assert batch.errors.is_empty() && s.q.add(db, mut vault, batch.items)? == 3
+            s.schedule = true
+            s.result = .None
+        }
+        let count = s.q.jobs.len()
+        assert count % 3 == 0
+        if accepted < count {
+            let ready = true
+            for i in accepted..count {
+                let j = s.q.jobs[i]
+                if j.phase == .Failed || (j.phase == .Done && !j.issue.is_empty()) { fail fault(j.issue) }
+                if j.phase != .Done || j.pending { ready = false }
+                else { assert j.sealed.is_empty() && (!j.name.ends_with(".zip") || !j.extracted.is_empty()) }
+            }
+            if ready {
+                accepted = count
+                io(try std.sys.write_text("$dir/done-${count / 3}", "$count"))?
+            }
+        }
+        if accepted == count && s.checking.is_empty() && s.scanning == 0 {
+            if present("$dir/stop").is_some() { return }
+            let next = "$dir/batch-${count / 3 + 1}"
+            if present(next).is_some() {
+                let input = std.sys.Fs.read_text(next) ?? fail fault("Missing batch")
+                s.inspect(bus, db, mut vault, input, true, 0)?
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+    }
+}

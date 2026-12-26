@@ -29,6 +29,12 @@ test: test-core native
 test-rar: native
     bash scripts/rar-tests.sh
 
+# A private queue, three new transfers every 150 seconds for roughly one day.
+endurance cycles="576" interval="150": native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/endurance
+    python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
+
 # Local-only performance samples. No personal queues or Keychain entries.
 bench: native
     mkdir -p .work

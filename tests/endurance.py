@@ -1,0 +1,162 @@
+"""Run a mixed queue against loopback with periodic forced termination.
+
+The rig owns one disposable SQLite database from the first to the last batch.
+Its binary may be replaced atomically between kills for a cross-build run.
+"""
+import argparse
+from datetime import datetime, timezone
+import hashlib
+import io
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+
+from mega import File
+from origin import _Handler, ThreadingHTTPServer
+
+
+def log(*args):
+    print(datetime.now(timezone.utc).isoformat(timespec="seconds"), *args, flush=True)
+
+
+def exercise(args, folder):
+    (folder / "test-key").write_bytes(secrets.token_bytes(32))
+    drops = []
+    quota = []
+    results = {}
+    seen = []
+    deaths = 0
+
+    class Handler(_Handler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            reply = []
+            for item in request:
+                assert item["p"] == key
+                info = {"s": len(file.data), "at": file.attr}
+                if "g" in item:
+                    info["g"] = base + "/content"
+                    if n % 2 and not quota:
+                        info = {"e": -17, "tl": 2}
+                        quota.append(time.monotonic())
+                reply.append(info)
+            self._send(200, {}, json.dumps(reply).encode())
+
+        def do_GET(self):
+            if self.path.startswith("/content/"):
+                assert self.path == f"/content/0-{len(file.data)-1}"
+                if not n % 2 and not quota:
+                    quota.append(time.monotonic())
+                    return self._send(509, {"X-MEGA-Time-Left": "2"})
+                quota.append(time.monotonic())
+                return self._send(200, {}, file.content)
+            if self.path == f"/Kit-{n}.zip":
+                return self._send(200, {}, archive.getvalue())
+            assert self.path == f"/Part-{n}.bin"
+            offset = int(self.headers["Range"][6:-1]) if "Range" in self.headers else 0
+            drops.append(offset)
+            headers = {"ETag": f'"payload-{n}"'}
+            if len(drops) == 1:
+                headers["Connection"] = "close"
+                self.close_connection = True
+                return self._send(200, headers, raw[:65713], length=len(raw))
+            assert offset == 65713 and self.headers["If-Range"] == headers["ETag"]
+            headers["Content-Range"] = f"bytes {offset}-{len(raw)-1}/{len(raw)}"
+            self._send(206, headers, raw[offset:])
+
+    def launch():
+        return subprocess.Popen([args.binary, base, folder, "endurance", args.extractor])
+
+    def wait_for(ready):
+        deadline = time.monotonic() + 40
+        while not ready():
+            assert process.poll() is None, (n, process.returncode)
+            assert time.monotonic() < deadline, (n, drops, quota)
+            time.sleep(.025)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        base = f"http://127.0.0.1:{server.server_port}"
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        process = launch()
+        thread.start()
+        start = time.time()
+        log("starting", args.cycles, "mixed batches")
+        try:
+            for n in range(1, args.cycles+1):
+                if args.until and time.time() + 45 >= args.until:
+                    break
+                started = time.time()
+                raw = bytes([n % 256]) * (160000 + n)
+                file = File(130997 + n, f"Share-{n}.bin", index=n % 99)
+                archive = io.BytesIO()
+                message = f"Batch {n}".encode()
+                with zipfile.ZipFile(archive, "w") as store:
+                    store.writestr("Notes/readme.txt", message)
+                key = f"file{n:04d}"
+                bundle = f"https://mega.nz/file/{key}#{file.key}\n{base}/Part-{n}.bin\n{base}/Kit-{n}.zip"
+                drops.clear()
+                quota.clear()
+                (folder / "next").write_text(bundle)
+                (folder / "next").rename(folder / f"batch-{n}")
+                extracted = folder / f"Kit-{n}/Notes/readme.txt"
+                if args.crash_every and n % args.crash_every == 0:
+                    wait_for(lambda: extracted.exists() and drops and quota)
+                    process.kill()
+                    process.wait(timeout=5)
+                    deaths += 1
+                    (folder / f"batch-{n}").unlink()
+                    process = launch()
+                wait_for(lambda: (folder / f"done-{n}").is_file())
+                assert drops == [0, 65713], drops
+                assert len(quota) == 2 and quota[1] - quota[0] >= 2, quota
+                expected = {f"Part-{n}.bin": raw, file.name: file.data, f"Kit-{n}.zip": archive.getvalue(),
+                            f"Kit-{n}/Notes/readme.txt": message}
+                for name, payload in expected.items():
+                    assert (folder / name).read_bytes() == payload, name
+                assert not list(folder.glob(".moro-*"))
+                results.update({name: hashlib.sha256(payload).digest() for name, payload in expected.items()})
+                seen.append(n)
+                log("verified", n, "jobs", 3*n, "relaunches", deaths, "quota_s", round(quota[1]-quota[0], 3))
+                delay = started + args.interval - time.time()
+                if n < args.cycles and delay > 0:
+                    if args.until:
+                        delay = min(delay, max(0, args.until - time.time() - 44))
+                    if delay:
+                        time.sleep(delay)
+            (folder / "stop").touch()
+            assert process.wait(timeout=10) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            server.shutdown()
+            thread.join()
+    assert seen
+    with sqlite3.connect(folder / "store") as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM queue WHERE id > 0")]
+    assert len(rows) == 3*len(seen)
+    assert all(not job.get("sealed") and job.get("finished") and not job.get("issue") for job in rows)
+    assert {Path(job["target"]).name for job in rows} == {name for name in results if "/" not in name}
+    assert all(hashlib.sha256((folder / name).read_bytes()).digest() == digest for name, digest in results.items())
+    log("PASS", len(rows), "jobs", deaths, "forced restarts", round(time.time()-start), "seconds")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary")
+    parser.add_argument("extractor")
+    parser.add_argument("--cycles", type=int, default=3)
+    parser.add_argument("--interval", type=float, default=0, help="seconds between batch starts")
+    parser.add_argument("--crash-every", type=int, default=2)
+    parser.add_argument("--until", type=float, help="optional Unix time limit")
+    options = parser.parse_args()
+    assert 0 < options.cycles <= 6000 and options.interval >= 0
+    with tempfile.TemporaryDirectory() as temp:
+        exercise(options, Path(temp).resolve())

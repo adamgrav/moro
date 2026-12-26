@@ -6,7 +6,7 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
-    if mode == "quota-session" {
+    if mode == "endurance" || mode == "quota-session" {
         vault.key = io(try std.sys.Fs.read_regular_bounded_nofollow("$folder/test-key", 32))?
         assert vault.key.len() == 32
         q.recover(db)?
@@ -15,7 +15,7 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     let bus = Bus.new()
     defer Bus.free(move bus)
     exercise_workers(origin, mode, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
-    if mode == "quota-session" { return }
+    if mode == "endurance" || mode == "quota-session" { return }
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
@@ -84,6 +84,7 @@ fn exercise_quota(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs {
 }
 
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    if mode == "endurance" { exercise_endurance(mut s, bus, db, mut vault)?; return }
     if mode == "quota-session" { exercise_quota(mut s, bus, db, mut vault)?; return }
     if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
