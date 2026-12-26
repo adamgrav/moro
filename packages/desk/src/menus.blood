@@ -122,9 +122,12 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
     let suffix = if row.folder() { " (${stat.files})" } else { "" }
     if table.stash {
         let e = s.q.stash[i]
-        if e.state == .Ready {
-            item(list, "Download$suffix", START_ROW)
-            item(list, if stat.selected == stat.files { "Deselect" } else { "Select" }, PRIMARY)
+        if row.folder() || e.state == .Ready {
+            if stat.selectable > 0 {
+                let ready = if row.folder() { " (${stat.selectable})" } else { "" }
+                item(list, "Download$ready", START_ROW)
+                item(list, if stat.selected == stat.selectable { "Deselect" } else { "Select" }, PRIMARY)
+            }
             if row.folder() { item(list, "Refresh Share", RETRY_LINK) }
         } else if e.state == .Checking {
             item(list, if s.inspection_blocked { "Retry Inspection" } else { "Cancel Inspection" }, RETRY_LINK)

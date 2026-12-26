@@ -51,6 +51,7 @@ struct List {
     imports: u64 = 0
     issues: u64 = 0
     tree: moro.Outline = moro.Outline {}
+    summaries: Map<u64, Summary> = Map.new()
     folded: Set<str> = Set.new()
     search_folded: Set<str> = Set.new()
     save_to: str = ""
@@ -142,7 +143,7 @@ fn List.downloads(mut list: List, q: Queue) {
     let done: Vec<u64> = Vec.new()
     list.mega_waiting = false
     for at in 0..q.jobs.len() {
-        let i = if list.sort == 1 { list.alphabetic[at] } else { at }
+        let i = if !list.stash && list.sort == 1 { list.alphabetic[at] } else { at }
         let j = q.jobs[i]
         let group = category(j)
         let provider: u64 = if j.host == "mega.nz" { 6 } else { 7 }
@@ -191,9 +192,11 @@ fn List.collapse(mut list: List, index: u64) {
     if list.filtered() {
         if index == std.u64.MAX { list.tree.toggle_all(mut list.search_folded) }
         else { list.tree.toggle(mut list.search_folded, index) }
+        list.tree.flatten(list.search_folded)
     } else {
         if index == std.u64.MAX { list.tree.toggle_all(mut list.folded) }
         else { list.tree.toggle(mut list.folded, index) }
+        list.tree.flatten(list.folded)
     }
 }
 
@@ -242,6 +245,7 @@ fn List.saved(mut list: List, q: Queue) {
 }
 
 fn List.refresh(mut list: List, q: Queue) {
+    list.summaries.clear()
     list.saved(q)
     list.downloads(q)
     list.tree = moro.Outline {}
@@ -311,11 +315,10 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
 }
 
 fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
-    let all = true
-    for i in indices {
+    let all = for i in indices {
         let e = q.stash[i]
-        if e.state == .Ready && !list.checked.contains(e.id) { all = false; break }
-    }
+        if e.state == .Ready && !list.checked.contains(e.id) { break false }
+    } else { true }
     for i in indices {
         let e = q.stash[i]
         if e.state != .Ready { continue }
@@ -351,7 +354,7 @@ fn state_text(s: Session, j: Job, now: u64) -> str {
 
 fn file_shape(name: str, t: Theme) -> (str, u64) {
     let ext = std.text.ascii_lower_str((std.path.extension(name) ?? "").clone())
-    if moro.volume(name).is_some() { return ("shippingbox.fill", 0xda8836) }
+    if moro.volume(name).is_some() { return ("shippingbox.fill", t.ocean) }
     if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" { return ("film.fill", t.grape) }
     if ext == "wav" || ext == "mp3" || ext == "flac" || ext == "aiff" || ext == "m4a" { return ("waveform", t.mint) }
     if ext == "jpg" || ext == "png" || ext == "heic" || ext == "tif" || ext == "tiff" || ext == "dng" { return ("photo.fill", t.ocean) }

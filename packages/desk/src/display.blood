@@ -28,8 +28,9 @@ fn size_label(n: u64, unknown: bool) -> str {
     else { "≥ ${moro.size_text(n)}" }
 }
 
-@derive(Copy)
 struct Summary {
+    live: Vec<u64> = Vec.new()
+    selectable: u64 = 0
     files: u64 = 0
     size: u64 = 0
     bytes: u64 = 0
@@ -42,7 +43,7 @@ struct Summary {
     unknown: bool = false
 }
 
-fn List.summary(list: List, q: Queue, row: moro.Branch) -> Summary {
+fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
     let stat = Summary {}
     let n = if row.folder() { row.members.len() } else { 1 }
     stat.files = n
@@ -52,12 +53,16 @@ fn List.summary(list: List, q: Queue, row: moro.Branch) -> Summary {
             let e = q.stash[i]
             stat.size += std.num.min(e.size, std.u64.MAX - stat.size)
             if e.size == 0 { stat.unknown = true }
-            if list.checked.contains(e.id) { stat.selected += 1 }
+            if e.state == .Ready {
+                stat.selectable += 1
+                if list.checked.contains(e.id) { stat.selected += 1 }
+            }
             if e.state == .Blocked { stat.issues += 1 }
         } else {
             let j = q.jobs[i]
             stat.size += std.num.min(j.size, std.u64.MAX - stat.size)
-            stat.bytes += std.num.min(j.bytes, std.u64.MAX - stat.bytes)
+            if j.phase == .Busy { stat.live.push(i) }
+            else { stat.bytes += std.num.min(j.bytes, std.u64.MAX - stat.bytes) }
             if j.size == 0 && j.phase != .Done { stat.unknown = true }
             match j.phase {
                 .Busy | .Publishing => { stat.active += 1 }
@@ -70,6 +75,29 @@ fn List.summary(list: List, q: Queue, row: moro.Branch) -> Summary {
         }
     }
     stat
+}
+
+fn Summary.progress(st: Summary, q: Queue) -> Summary {
+    let result = st.clone()
+    for i in st.live { result.bytes += std.num.min(q.jobs[i].bytes, std.u64.MAX - result.bytes) }
+    result
+}
+
+fn List.summary(list: List, q: Queue, row: moro.Branch) -> Summary {
+    list.measure(q, row).progress(q)
+}
+
+// The current Outline owns these indices until the next structural change.
+// Repaint a large folder from fixed totals plus at most four live counters.
+fn List.row_summary(mut list: List, q: Queue, index: u64) -> Summary {
+    let row = list.tree.rows[index]
+    if row.section { return Summary {} }
+    if !row.folder() { return list.summary(q, row) }
+    if list.summaries.get_view(index) is .Some(st) { return st.progress(q) }
+    let base = list.measure(q, row)
+    let result = base.progress(q)
+    list.summaries.insert(index, move base)
+    result
 }
 
 fn Summary.status(st: Summary, closed: bool) -> str {
@@ -119,7 +147,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         caption(parent, frame(48.0, 11.0, w - 80.0, 19.0), name, 12.0, 0.18, t.dim)
         return
     }
-    if selected || (stash && st.selected == st.files) || (folder && row.depth == 0) {
+    if selected || (stash && st.selected > 0 && st.selected == st.selectable) || (folder && row.depth == 0) {
         let _ = box(parent, frame(12.0, 1.0, w - 24.0, HEIGHT - 2.0), if selected { t.active }
             else if st.selected > 0 { t.selected } else { t.well }, 7.0)
     } else { let _ = box(parent, frame(19.0, HEIGHT - 1.0, w - 38.0, 1.0), t.rule, 0.0) }
@@ -127,14 +155,14 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     if folder { disclosure(parent, left, HEIGHT, tag + 3, name, closed, t) }
     let x = left + 23.0
     if stash && !blocked {
-        tickbox(parent, x, HEIGHT, tag + 4, name, st.files, st.selected)
+        tickbox(parent, x, HEIGHT, tag + 4, name, st.selectable, st.selected)
         x += 28.0
     }
     let (icon, tint) = if folder { ("folder.fill", t.ocean) }
         else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
         else { file_shape(name, t) }
     symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
-    let title = label(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, 13.0, if folder { 0.32 } else { 0.02 }, ink)
+    let title = label(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, 13.0, if folder { 0.32 } else { 0.02 }, t.ink)
     set(title, c"setLineBreakMode:", 5)
     let amount = size_label(st.size, st.unknown)
     if stash {
@@ -200,14 +228,16 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             continue
         }
         let index = list.tree.visible[pos]
+        let st = list.row_summary(s.q, index)
         let branch = list.tree.rows[index]
         let i = branch.index
-        let st = list.summary(s.q, branch)
         let selected = list.current(s.q, branch)
         let name = if !branch.key.is_empty() { branch.name.clone() }
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
         let status = if branch.section { "" } else if branch.folder() {
-            if list.stash { files_text(st.files) } else { st.status(list.closed(branch.key)) }
+            if !list.stash { st.status(list.closed(branch.key)) }
+            else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
+            else { files_text(st.files) }
         } else if list.stash {
             let e = s.q.stash[i]
             match e.state {
@@ -221,7 +251,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             if job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
             else { state_text(s, job, now) }
         }
-        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.issues}/${st.unknown}"
+        let token = "${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.done}/${st.issues}/${st.unknown}"
         list.cells[slot].index = index
         if list.cells[slot].signature == token { continue }
         list.cells[slot].signature = move token

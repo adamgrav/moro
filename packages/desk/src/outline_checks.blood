@@ -12,6 +12,10 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         defer act(ui.pasteboard, c"releaseGlobally")
         let fixture = std.sys.Fs.read_text("$dir/post") ?? fail fault("Missing paste fixture")
         assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(fixture), ns("public.utf8-plain-text")) != 0
+        ui.handle(mut s, bus, db, mut vault, FOCUS)?
+        assert ui.keyboard(s, key_with_flags(ui.id, 9, 1048576 + 131072, false)) && pop_action() == QUICK
+        assert !ui.keyboard(s, key_with_flags(ui.id, 9, 1048576 + 262144, false)) && pop_action() == 0
+        set(ui.id, c"makeFirstResponder:", 0)
         assert ui.keyboard(s, test_key(ui.id, 9, true, true)) && pop_action() == 0
         assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
         ui.handle(mut s, bus, db, mut vault, PASTE)?

@@ -37,6 +37,7 @@ struct Sheet {
     row: Vec<u64> = Vec.new()
     tree: moro.Outline = moro.Outline {}
     closed: Set<str> = Set.new()
+    search_closed: Set<str> = Set.new()
     matches: Vec<u64> = Vec.new()
     keep: Vec<bool> = Vec.new()
     label: str = ""

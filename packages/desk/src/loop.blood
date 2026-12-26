@@ -23,6 +23,12 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
         } else { ui.list.selected = 0; ui.list.selected_folder = "" }
         return true
     }
+    // The main search field keeps ordinary editing shortcuts. Explicit
+    // Paste and Review still works there. Modal editors own both gestures.
+    if cmd && code == 9 && flags & (262144 + 524288) == 0 && (!editor || flags & 131072 != 0) {
+        send_action(if flags & 131072 != 0 { QUICK } else { PASTE })
+        return true
+    }
     if editor {
         if code == 36 || code == 76 {
             set(ui.id, c"makeFirstResponder:", 0)
@@ -30,10 +36,6 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
             return true
         }
         return false
-    }
-    if cmd && code == 9 && flags & (262144 + 524288) == 0 {
-        send_action(if flags & 131072 != 0 { QUICK } else { PASTE })
-        return true
     }
     if cmd && code == 6 && flags & 131072 == 0 && !s.undo.is_empty() { send_action(UNDO_DROP); return true }
     if cmd && code == 0 && ui.list.stash { send_action(PICK_MATCHES); return true }

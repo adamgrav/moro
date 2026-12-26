@@ -97,10 +97,16 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     review.choose(batch, CHOOSE + 2, t)
     if !capture(review.pane, "$out/review.png") { return 1 }
     assert review.chosen(batch).len() == 2
+    review.choose(batch, EXPAND_REVIEW + 1, t)
+    assert review.tree.visible.len() == 8
     set(review.input, c"setStringValue:", ns("Grades"))
     review.render(batch, t)
     review.choose(batch, SELECT_ALL, t)
     assert review.chosen(batch).len() == 7
+    assert label_value(review.summary).contains("2 hidden")
+    set(review.input, c"setStringValue:", ns(""))
+    review.render(batch, t)
+    assert review.tree.visible.len() == 8 && !label_value(review.summary).contains("hidden")
     let volumes = Batch { items: Vec.new(), errors: Vec.new() }
     for n in 1..=4 {
         volumes.items.push(Item { source: Source {}, host: "mega.nz", path: "Studio/Masters",
@@ -213,6 +219,48 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, std.sys.Clock, std.sys.Env, 
     set(ui.search, c"setStringValue:", ns("Library 120."))
     ui.show(mut s)
     assert ui.list.indices.len() == 1
+    // A real share has folders. Exercise the full limit with the busiest
+    // branch in the viewport, including the case where it is collapsed.
+    set(ui.search, c"setStringValue:", ns(""))
+    ui.list.scroll_to(0.0)
+    for i in 0..MAX_ROWS {
+        if i >= 10000 { s.q.jobs.push(sample(i + 1, "Library ${i + 1}.dng", .Queued, 120000000, 0, "mega.nz")) }
+        let job = s.q.jobs[i].clone()
+        job.group = "Library/Collection/Folder ${i / 100}"
+        job.phase = if i == 0 { .Busy } else { .Queued }
+        job.priority = 0
+        job.bytes = 0
+        s.q.jobs[i] = move job
+    }
+    ui.list.stash = true
+    s.changed = true
+    ui.show(mut s)
+    assert ui.list.counts[0] == MAX_ROWS
+    ui.list.stash = false
+    ui.list.sort = 0
+    let start = std.sys.Clock.now()
+    s.changed = true
+    ui.show(mut s)
+    let built = std.sys.Clock.now()
+    assert ui.list.tree.visible.len() == MAX_ROWS + 203 && ui.list.cells.len() < 20
+    let root = ui.list.tree.visible[1]
+    assert ui.list.tree.rows[root].members.len() == MAX_ROWS
+    frames.clear()
+    for i in 0..100 {
+        let local = Mac.pool()
+        if i == 50 { ui.list.collapse(root); assert ui.list.tree.visible.len() == 2 }
+        let began = std.sys.Clock.now()
+        s.progress(0, i * 1200000, 120000000)
+        assert !s.changed
+        ui.show(mut s)
+        act(ui.root, c"displayIfNeeded")
+        frames.push((std.sys.Clock.now() - began) / 1000)
+        let totals = ui.list.row_summary(s.q, root)
+        assert totals.bytes == i * 1200000 && totals.size == 120000000 * MAX_ROWS && totals.active == 1
+        Mac.pop(local)
+    }
+    frames.sort()
+    std.sys.Stdio.eprintln("20k nested, layout ${(built-start)/1000000}ms, live progress median ${frames[50]}µs, p95 ${frames[94]}µs, ${ui.list.cells.len()} cells")
     act(ui.id, c"close")
     0
 }

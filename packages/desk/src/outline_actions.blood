@@ -149,14 +149,17 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
         if action == FORGET {
             s.unstash(bus, db, bookmark_ids(s.q, row))?
         } else if action == START_ROW {
-            let ids = bookmark_ids(s.q, row)
+            let ids: Set<u64> = Set.new()
+            for n in row_indices(row) {
+                if s.q.stash[n].state == .Ready { let _ = ids.insert(s.q.stash[n].id) }
+            }
             ui.start_selection(mut s, db, mut vault, ids)?
-        } else if action == REPLACE_LINK || (action == PRIMARY && s.q.stash[i].needs_link()) {
+        } else if action == REPLACE_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].needs_link()) {
             let panel = paste_sheet(theme(ui.dark))
             panel.retry = s.q.stash[i].id
             set(panel.submit, c"setTitle:", ns("Replace Link"))
             ui.present(move panel)
-        } else if action == RETRY_LINK || (action == PRIMARY && s.q.stash[i].state != .Ready) {
+        } else if action == RETRY_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].state != .Ready) {
             s.retry_saved(bus, db, mut vault, i)?
         } else if action == PRIMARY {
             let indices = row_indices(row)

@@ -105,7 +105,11 @@ fn Sheet.totals(mut p: Sheet, batch: Batch) needs { Mac } {
         set(p.parts, c"setToolTip:", ns("Select all available parts of the chosen archives, including hidden rows"))
     }
     let amount = if bytes == 0 { "" } else if unknown { "   ·   ≥ ${moro.size_text(bytes)}" } else { "   ·   ${moro.size_text(bytes)}" }
-    set(p.summary, c"setStringValue:", ns("$n of ${p.keep.len()} selected$amount"))
+    let visible: u64 = 0
+    for i in p.matches { if p.keep[i] { visible += 1 } }
+    let summary = if visible < n { "$n selected   ·   ${n - visible} hidden$amount" }
+        else { "$n of ${p.keep.len()} selected$amount" }
+    set(p.summary, c"setStringValue:", ns(summary))
     set(p.submit, c"setEnabled:", if n > 0 { 1 } else { 0 })
 }
 
@@ -117,7 +121,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         set(p.uncheck, c"setTitle:", ns(if query.is_empty() { "Deselect All" } else { "Clear Matches" }))
         p.matches.clear()
         p.tree = moro.Outline {}
-        p.closed.clear()
+        p.search_closed.clear()
         for i in 0..batch.items.len() {
             let item = batch.items[i]
             if query.is_empty() || std.text.lower(item.name).contains(query) || std.text.lower(item.path).contains(query) ||
@@ -126,13 +130,14 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
                 p.tree.add(i, if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }, item.path, false)
             }
         }
-        p.tree.flatten(p.closed)
+        if p.label.is_empty() { p.tree.flatten(p.closed) } else { p.tree.flatten(p.search_closed) }
         let h = std.f64.max(rect(p.scroll, c"frame").h, p.tree.visible.len().to_f64() * ROW_H)
         place(p.doc, 0.0, 0.0, 602.0, h)
         let clip = get(p.scroll, c"contentView")
         let _ = Mac.pair(clip, Mac.sel(c"scrollToPoint:"), 0.0, 0.0)
         set(p.scroll, c"reflectScrolledClipView:", clip)
         p.start = std.u64.MAX
+        p.totals(batch)
     }
     let y = rect(get(p.scroll, c"contentView"), c"bounds").y
     let start = (std.f64.max(y, 0.0) / ROW_H).to_u64()
@@ -169,7 +174,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         let left = std.f64.min(160.0, branch.depth.to_f64() * 18.0)
         if folder {
             if branch.depth == 0 { let _ = box(v, frame(0.0, 1.0, 598.0, ROW_H - 2.0), t.well, 6.0) }
-            disclosure(v, left, ROW_H, EXPAND_REVIEW + slot, name, p.closed.contains(branch.key), t)
+            disclosure(v, left, ROW_H, EXPAND_REVIEW + slot, name, if p.label.is_empty() { p.closed.contains(branch.key) } else { p.search_closed.contains(branch.key) }, t)
         }
         tickbox(v, left + 22.0, ROW_H, CHOOSE + slot, name, count, picked)
         let (icon, tint) = if folder { ("folder.fill", t.ocean) } else { file_shape(name, t) }
@@ -188,17 +193,17 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
 
 fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac } {
     if action >= EXPAND_REVIEW && action < EXPAND_REVIEW + p.row.len() {
-        p.tree.toggle(mut p.closed, p.row[action - EXPAND_REVIEW])
-        p.tree.flatten(p.closed)
+        if p.label.is_empty() { p.tree.toggle(mut p.closed, p.row[action - EXPAND_REVIEW]) }
+        else { p.tree.toggle(mut p.search_closed, p.row[action - EXPAND_REVIEW]) }
+        if p.label.is_empty() { p.tree.flatten(p.closed) } else { p.tree.flatten(p.search_closed) }
         let h = std.f64.max(rect(p.scroll, c"frame").h, p.tree.visible.len().to_f64() * ROW_H)
         place(p.doc, 0.0, 0.0, 602.0, h)
     } else if action >= CHOOSE && action < CHOOSE + p.row.len() {
         let branch = p.tree.rows[p.row[action - CHOOSE]]
         let members = row_indices(branch)
-        let all = true
-        for i in members {
-            if !batch.items[i].listed && !p.keep[i] { all = false; break }
-        }
+        let all = for i in members {
+            if !batch.items[i].listed && !p.keep[i] { break false }
+        } else { true }
         for i in members { p.keep[i] = !batch.items[i].listed && !all }
     } else if action == SELECT_PARTS {
         for i in p.extra { p.keep[i] = true }
