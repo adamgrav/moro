@@ -414,11 +414,16 @@ def process_restart(binary, resume=None):
         assert not list(nested.glob(".moro-*"))
 
 
-def quota_restart(binary, resume=None):
+def quota_restart(binary, resume=None, *, empty_head=False):
     """A shared wait must survive a restart and leave web downloads free."""
     files = {f"node{i:04d}": File(65536 + i, f"Part {i}.bin", index=i) for i in range(3)}
     events = []
     first = next(iter(files))
+    if empty_head:
+        # A local completion without a storage response cannot clear a
+        # shared wait. Keep admitting one probe until one receives data.
+        files[first] = File(0, "Empty.bin")
+    probe = list(files)[int(empty_head)]
     tickets = []
 
     class Handler(_Handler):
@@ -446,11 +451,11 @@ def quota_restart(binary, resume=None):
             _, _, key, span = self.path.split("/")
             f = files[key]
             assert span == f"0-{len(f.data) - 1}"
-            if key == first:
+            if key == probe:
                 # A 509 can arrive after a successful API ticket. Other
                 # transfers must wait until the actual storage response.
                 time.sleep(.10)
-                if tickets.count(first) == 2:
+                if tickets.count(probe) == (1 if empty_head else 2):
                     events.append(("509", time.monotonic()))
                     return self._send(509, {"X-MEGA-Time-Left": "1"})
                 events.append(("ready", time.monotonic()))
@@ -475,20 +480,24 @@ def quota_restart(binary, resume=None):
                     assert [e[0] for e in events] == [first, "web"]
                     assert (folder / "web.bin").read_bytes() == b"web"
                     (folder / "links").unlink()
-            assert [e[0] for e in events[:6]] == [first, "web", first, "509", first, "ready"], events
-            assert len(events) == 8 and sorted(tickets[3:]) == list(files)[1:], events
-            assert events[2][1] - events[0][1] >= 2 and events[4][1] - events[3][1] >= 1, events
+            before = [first, "web", first] + ([probe] if empty_head else [])
+            limited = len(before)
+            assert [e[0] for e in events[:limited + 3]] == before + ["509", probe, "ready"], events
+            assert len(events) == 8 and sorted(tickets[limited:]) == list(files)[1 + int(empty_head):], events
+            assert events[2][1] - events[0][1] >= 2 and events[limited + 1][1] - events[limited][1] >= 1, events
             for f in files.values():
                 assert (folder / f.name).read_bytes() == f.data
             assert not list(folder.glob(".moro-*"))
         finally:
             server.shutdown()
             thread.join()
-    print("MEGA shared wait, web traffic, restart and storage retry checks passed")
+    print("MEGA shared wait, web traffic, restart and storage retry checks passed",
+          "including an empty probe" if empty_head else "")
 
 
 def verify(binary):
     quota_restart(binary)
+    quota_restart(binary, empty_head=True)
     parallel(binary)
     check(binary, File(50), "oversize", b"disk space")
     process_restart(binary)

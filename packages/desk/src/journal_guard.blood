@@ -55,13 +55,14 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
     db.settings(restored.prefs)?
     restored.recover(db)?
     for j in mut restored.jobs {
-        if j.phase != .Queued && j.phase != .Waiting { continue }
+        let paused = j.phase == .Paused
+        if !paused && j.phase != .Queued && j.phase != .Waiting { continue }
         let .Some(i) = s.q.find(j.id) else { continue }
         let old = s.q.jobs[i]
-        if (old.wait_reason == .Provider || old.local_wait()) && old.after > j.after {
+        if (old.wait_reason == .Provider || (!paused && old.local_wait())) && old.after > j.after {
             j.after = old.after
             j.issue = old.issue.clone()
-            j.phase = .Waiting
+            if !paused { j.phase = if old.phase == .Failed { .Failed } else { .Waiting } }
             j.wait_reason = old.wait_reason
             j.failures = std.num.max(j.failures, old.failures)
             db.save(j)?

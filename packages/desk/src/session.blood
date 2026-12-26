@@ -309,15 +309,20 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             if s.q.jobs[i].pending { s.pending.push(id) } else { s.outcome(.Saved) }
         }
         .Problem { id, issue } => {
-            if issue.quota { s.q.quota_probe = 0 }
+            if issue.quota {
+                s.q.quota_probe = 0
+                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)
+            }
             if !issue.canceled && issue.reason != .Transport { s.continue_result(bus, id) }
+            // A reply already in flight can carry Retry-After even when
+            // Pause or Remove has just been committed. Record the wait
+            // before the acknowledgement saves the paused row.
+            if bus.stopped(id) && issue.provider_wait() && s.q.find(id) is .Some(i) {
+                s.q.jobs[i].honor_wait(issue, seconds() + 1)
+            }
             if s.acknowledge(bus, db, id)? is .Some(i) {
                 s.failed(db, i, issue)?
-            } else if issue.quota {
-                // A manual pause/removal must not lose an observed shared wait.
-                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)
-                db.settings(s.q.prefs)?
-            }
+            } else if issue.quota { db.settings(s.q.prefs)? }
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)
         .Checking { at, of } => {

@@ -90,4 +90,21 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     s.tick(bus, db, mut vault)?
     assert s.writers.is_empty() && s.wake == disk_deadline
     s.forget(bus, db, 1)?
+
+    // Suspend storage after a successful manual pause but before the
+    // worker's Retry-After reaches the queue. Restore both decisions.
+    assert s.q.add(db, mut vault, [items[1].clone()])? == 1
+    s.schedule = true
+    s.tick(bus, db, mut vault)?
+    let paused = s.q.jobs[1].id
+    assert s.writers.contains(paused)
+    s.control(bus, db, [1], .Pause)?
+    s.freeze(bus, fault("Queue unavailable"))
+    tell(bus.updates, .Problem { id: paused, issue: Fault { message: "Later", wait: 1800, retry: true } })
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.writers.is_empty()
+    let reloaded = db.load(path)?.jobs[1].clone()
+    assert reloaded.phase == .Paused && reloaded.wait_reason == .Provider && reloaded.after > seconds() + 1700
+    s.forget(bus, db, 1)?
 }

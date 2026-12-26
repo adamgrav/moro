@@ -45,9 +45,11 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) {
     if was_offline || changed_route {
         s.route += 1
         for j in mut s.q.jobs {
-            if j.phase == .Waiting && j.wait_reason == .Transport {
+            // Let the first route change shorten one ordinary retry.
+            // Repeated reevaluations must not reset a failing origin's
+            // budget. An actual reconnect still wakes a waiting transfer.
+            if j.phase == .Waiting && j.wait_reason == .Transport && (was_offline || j.failures == 1) {
                 j.after = 0
-                j.failures = 0
             }
         }
         s.schedule = true

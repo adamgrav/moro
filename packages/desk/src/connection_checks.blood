@@ -75,7 +75,35 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     assert s.q.jobs[4].phase == .Waiting && s.q.jobs[4].after == deadline
     s.control(bus, db, [4], .Promote)?
     s.network(bus, Connection { changed_route: true })
-    assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 0
+    assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 1
+    // Path reevaluations must not turn a failing origin into a tight loop.
+    for attempt in 2..6 {
+        s.q.failed(db, 3, temporary())?
+        let backoff = s.q.jobs[3].after
+        s.network(bus, Connection { changed_route: true })
+        assert s.q.jobs[3].after == backoff && s.q.jobs[3].failures == attempt
+    }
+    s.network(bus, Connection { disconnected: true })
+    s.network(bus, Connection {})
+    assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 5
+    s.q.failed(db, 3, temporary())?
+    assert s.q.jobs[3].phase == .Failed
+    s.control(bus, db, [3], .Resume)?
+    assert s.q.jobs[3].failures == 0
+    // A server can send Retry-After just as a manual pause is committed.
+    let web = s.q.jobs[3].id
+    let _ = s.q.jobs[3].prepare(db, mut vault)?
+    s.control(bus, db, [3], .Pause)?
+    let limited = Fault { message: "Too many requests", retry: true, wait: 1800 }
+    s.apply(bus, db, mut vault, .Problem { id: web, issue: limited.clone() })?
+    let paused = db.load(path)?.jobs[3].clone()
+    assert paused.phase == .Paused && paused.wait_reason == .Provider && paused.after > seconds()
+    s.control(bus, db, [3], .Resume)?
+    assert s.q.jobs[3].phase == .Waiting && s.q.jobs[3].after == paused.after
+    for _ in 0..6 { s.q.failed(db, 3, limited)? }
+    assert s.q.jobs[3].phase == .Failed
+    s.control(bus, db, [3], .Resume)?
+    assert s.q.jobs[3].phase == .Waiting && s.q.jobs[3].after > seconds()
     assert db.load(path)?.jobs[4].after == deadline && s.q.jobs[4].after == deadline
     // Older progress must never count as a successful post-quota probe.
     s.control(bus, db, [3], .Pause)?
