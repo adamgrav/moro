@@ -128,6 +128,30 @@ fn warm_transfers(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
         items.push(Item { name: name.clone(), source: Source { url: "$base/$name" }, host: "127.0.0.1" })
     }
     assert s.q.add(db, mut vault, items)? == items.len()
+    wait_for_files(mut s, bus, db, mut vault)?
+}
+
+// Exercise the actual transfer lanes with serial short files. A path change
+// separates the two groups, invalidating all cached connections.
+fn warm_mega(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    s.q.prefs.parallel = 1
+    s.q.prefs.per_host = 1
+    let links = std.sys.Fs.read_text("${s.q.prefs.destination}/links") ?? fail bad_key()
+    let groups = std.text.split(links, "\n\n")
+    for group in groups {
+        if !s.q.jobs.is_empty() { s.network(bus, Connection { changed_route: true }) }
+        let items: Vec<Item> = Vec.new()
+        for link in std.text.split(group, "\n") {
+            let .Some(share) = moro.share(link) else { fail bad_key() }
+            let source = Source { id: share.handle.clone(), key: share.key.clone() }
+            items.push(Item { host: "mega.nz", name: share.handle.clone(), source })
+        }
+        assert !items.is_empty() && s.q.add(db, mut vault, items)? == items.len()
+        wait_for_files(mut s, bus, db, mut vault)?
+    }
+}
+
+fn wait_for_files(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     let started = seconds()
     loop {
         s.tick(bus, db, mut vault)?

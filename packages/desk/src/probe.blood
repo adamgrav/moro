@@ -18,7 +18,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             check_session(folder, args[0], test_decoder(args[3])?, args[2])?
             return 0
         }
-        if args[2] == "quota-session" || args[2] == "reconnect" || args[2] == "warm" {
+        if args[2] == "quota-session" || args[2] == "reconnect" || args[2] == "warm" || args[2] == "warm-mega" {
             check_session(folder, args[0], Decoder { bin: "", profile: "" }, args[2])?
             return 0
         }
