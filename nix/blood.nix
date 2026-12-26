@@ -16,10 +16,9 @@ pkgs.stdenvNoCC.mkDerivation rec {
   sourceRoot = ".";
   dontConfigure = true;
   dontBuild = true;
-  dontFixup = darwin;
-  dontStrip = true;
-  nativeBuildInputs = pkgs.lib.optionals (!darwin) [ pkgs.autoPatchelfHook ];
-  buildInputs = pkgs.lib.optionals (!darwin) [ pkgs.stdenv.cc.cc.lib pkgs.zlib ];
+  # The compiler verifies its own image against the shipped standard library.
+  # On NixOS enable nix-ld so that the original Linux binary runs unchanged.
+  dontFixup = true;
   installPhase = ''
     mkdir -p $out/libexec/blood $out/bin
     cp -R blood blood-dev std-store share LICENSE *NOTICES* UNICODE-LICENSE* $out/libexec/blood/
