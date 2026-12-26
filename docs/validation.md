@@ -67,6 +67,8 @@ A separate adapter check substituted a private, in-process notification center i
 
 The adaptive release worker completed 100 consecutive mixed recovery trials with two forced exits per trial. Each trial verified the output after restarting alongside a surviving decoder. Test queues created by both 0.3 and 0.4 also passed the [upgrade checks](../tests/upgrade.py) on this build. The window host also passed six batches with forced exits every second batch. These short runs increase the number of interruptions but cannot test elapsed time overnight.
 
+Five development queues were stopped early on 27 December after 559 mixed batches, 1,677 jobs and 38 forced restarts. They covered several builds, including an AppKit run and a queue carried across worker updates. The longest interval from launch to the last verified batch was 5 h 55 min. At shutdown, a separate read-only check verified all five SQLite databases, the expected completed rows and filenames, every downloaded payload, all 559 ZIPs and their extracted contents. These are partial endurance results. The separate five-minute regression loop completed 72 cycles after two checks failed in the first cycle because the test copy lacked the extraction profile.
+
 ### Timing and open observations
 
 A native smoke test once reported an import timeout under heavy load. Its five-second clock had started before testing settings, notifications and a 150,000-character paste. Injecting a 5.3-second delay before clicking reproduced the timeout. The [fixture](../packages/desk/src/click_checks.blood) now measures the import and resume from their own actions. Both checks passed twice with the setup delay and in the regular test suite.
