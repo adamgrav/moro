@@ -215,19 +215,26 @@ fn helper(tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update
     }
 }
 
-fn supervise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str,
-        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
-        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
+// A non-inlined boundary unpacks the linear bus into separate borrowed
+// channels. Only these borrows cross a fork. The owner stays on its thread.
+@inline
+fn supervise(jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>,
+        body: () -> Result<(), Fault>) needs { Work, std.tasks.Tasks } fails { Fault } {
     scope {
-        let helpers = fork { helper(tools, updates, answers, cancel) }
+        // Session admits at most one inspection and one extraction. Neither
+        // has to wait on the other (including during a password challenge).
+        let first = fork { helper(tools, updates, answers, cancel) }
+        let second = fork { helper(tools, updates, answers, cancel) }
         let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..LANES { lanes.push_linear(fork { transfer(jobs, updates, cancel) }) }
-        let outcome = try exercise(mut s, bus, db, mut vault, base, mode)
+        let outcome = body()
         let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
         jobs.close()
         tools.close()
         answers.close()
-        helpers.join_ok()
+        first.join_ok()
+        second.join_ok()
         Vec.drain_with(move lanes) { move lane => lane.join_ok() }
         if outcome is .Err(reason) { fail reason.clone() }
     }

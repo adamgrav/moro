@@ -1,16 +1,15 @@
 namespace desk
 
-fn check_session(folder: str, origin: str, bin: str, mode: str) needs { Library, Work, std.tasks.Tasks } fails { Fault } {
+fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) needs { Library, Work, std.tasks.Tasks } fails { Fault } {
     let db = Store.open("$folder/store")?
     defer Store.close(move db)
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let q = db.load(folder)?
-    let profile = io(try std.sys.Fs.resolve("resources/extract.sb"))?
-    let s = Session.new(move q, Decoder { bin: io(try std.sys.Fs.resolve(bin))?, profile })
+    let s = Session.new(move q, move decoder)
     let bus = Bus.new()
     defer Bus.free(move bus)
-    supervise(mut s, bus, db, mut vault, origin, mode, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    exercise_workers(origin, mode, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
     let victim = s.q.jobs[0].stage.dir.clone()
     let fresh = db.load(folder)?
     fresh.recover(db)?
@@ -97,4 +96,12 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
+}
+
+fn exercise_workers(origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
+        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
+    supervise(jobs, tools, updates, answers, cancel) {
+        try exercise(mut s, bus, db, mut vault, origin, mode)
+    }?
 }

@@ -1,6 +1,10 @@
 /// Test entry point for the loopback origin. No user link is passed on the command line.
 namespace desk
 
+fn test_decoder(path: str) -> Decoder needs { std.sys.Fs } fails { Fault } {
+    Decoder { bin: io(try std.sys.Fs.resolve(path))?, profile: io(try std.sys.Fs.resolve("resources/extract.sb"))? }
+}
+
 pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Random, std.sys.Clock, Curl, Disk, AES, HTML, Extract, SQL, Keys, std.tasks.Tasks } {
     if Curl.init() != 0 { return 1 }
     defer Curl.exit()
@@ -9,14 +13,12 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
     try {
         let folder = io(try std.sys.Fs.resolve(args[1]))?
         if args[2] == "session" || args[2] == "quit" || args[2] == "remove" || args[2] == "parts" {
-            check_session(folder, args[0], args[3], args[2])?
+            check_session(folder, args[0], test_decoder(args[3])?, args[2])?
             return 0
         }
         if args[2] == "journal" { journal_checks(folder)?; return 0; }
         if args[2] == "measure" { measure_queue(folder, std.num.parse_u64(args[3]) ?? return 2)?; return 0; }
         if args[2] == "archive" || args[2] == "wrong" || args[2] == "stop" {
-            let bin = io(try std.sys.Fs.resolve(args[3]))?
-            let profile = io(try std.sys.Fs.resolve("resources/extract.sb"))?
             let parts: Vec<Part> = Vec.new()
             for item in io(try std.sys.Fs.list(folder))? {
                 if moro.volume(item.name).is_none() { continue }
@@ -26,7 +28,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
                 parts.push(Part { path, stage, original: item.name.clone(), size: s.len })
             }
             let password = if args[2] == "wrong" { "wrong" } else { "password" }
-            let result = extract(Decoder { bin, profile }, Archive { dir: folder, parts }, password, { => args[2] == "stop" })?
+            let result = extract(test_decoder(args[3])?, Archive { dir: folder, parts }, password, { => args[2] == "stop" })?
             io(try std.sys.Stdio.write_out(result))?
             return 0
         }

@@ -71,5 +71,13 @@ fn launch() needs { Interface, Work, std.tasks.Tasks } fails { Fault } {
     act(desktop(), c"activate")
     let bus = Bus.new()
     defer Bus.free(move bus)
-    operate(mut ui, mut s, db, mut vault, bus, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    operate(mut ui, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+}
+
+fn operate(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
+        jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+    supervise(jobs, tools, updates, answers, cancel) {
+        try events(mut ui, mut s, bus, db, mut vault)
+    }?
 }

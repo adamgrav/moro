@@ -42,7 +42,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
 
 fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, std.sys.Clock } {
     let r = rect(ui.root, c"bounds")
-    let query = label_value(ui.search)
+    let query = label_value(ui.search).trim()
     let dark = dark_mode(ui.id)
     let t = theme(dark)
     let resize = r.w != ui.width || r.h != ui.height || dark != ui.dark
