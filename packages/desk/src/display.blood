@@ -243,6 +243,44 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
 }
 
+// Match only the small pool of visible cells. When a job completes,
+// its siblings often move up one row. Reposition their existing views
+// without rebuilding their labels and controls. Buttons keep the slot
+// they were created for, and each slot gets its current outline index.
+fn List.slots(list: List, q: Queue, leading: u64, visible: u64) -> Vec<u64> {
+    let count = list.cells.len()
+    let order = Vec.filled<u64>(count, std.u64.MAX)
+    let used = Vec.filled<bool>(count, false)
+    if !list.stash {
+        let prior: Map<u64, u64> = Map.new()
+        for i in 0..count {
+            let job = list.cells[i].job
+            if job != 0 { prior.insert(job, i) }
+        }
+        for i in 0..std.num.min(count, visible) {
+            if leading + i >= list.tree.visible.len() { break }
+            let row = list.tree.rows[list.tree.visible[leading + i]]
+            if !row.key.is_empty() { continue }
+            let slot = prior.get(q.jobs[row.index].id) ?? continue
+            if used[slot] { continue }
+            order[i] = slot
+            used[slot] = true
+        }
+    }
+    let next: u64 = 0
+    for i in 0..count {
+        if order[i] != std.u64.MAX { continue }
+        let slot = (leading + i) % count
+        if used[slot] {
+            while used[next] { next += 1 }
+            slot = next
+        }
+        order[i] = slot
+        used[slot] = true
+    }
+    order
+}
+
 fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, Timer, std.sys.Clock } {
     let n = list.tree.visible.len()
     let content = std.f64.max(h, n.to_f64() * HEIGHT)
@@ -265,15 +303,15 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         list.cells.push(Cell { view: view(list.doc) })
     }
     let now = seconds()
-    // Assign slots in a ring. Scrolling one row then repaints only the
-    // newly visible row. Keep the IDs of all overlapping cells stable.
+    let slots = list.slots(s.q, leading, visible)
     for offset in 0..list.cells.len() {
         let pos = leading + offset
-        let slot = pos % list.cells.len()
+        let slot = slots[offset]
         let row = list.cells[slot].view
         if pos >= n || offset >= visible {
             set(row, c"setHidden:", 1)
             list.cells[slot].signature = ""
+            list.cells[slot].job = 0
             continue
         }
         let index = list.tree.visible[pos]
@@ -303,9 +341,16 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             if !s.blocked() && job.phase == .Busy && rate > 0 && !job.removing { "${moro.size_text(rate)}/s" }
             else { state_text(s, job, now) }
         }
-        let token = "${s.blocked()}/${list.stash}/$pos/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        let job = if !list.stash && branch.key.is_empty() { s.q.jobs[i].id } else { 0 }
+        let token = "${s.blocked()}/${list.stash}/$job/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$status/${st.bytes}/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
-        if list.cells[slot].signature == token { continue }
+        list.cells[slot].job = job
+        list.cells[slot].position = pos
+        if list.cells[slot].signature == token {
+            if moved { place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT) }
+            continue
+        }
         list.cells[slot].signature = move token
         set(row, c"setHidden:", 0)
         place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)

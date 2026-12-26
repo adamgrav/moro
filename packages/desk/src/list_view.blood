@@ -39,7 +39,13 @@ const RETRY_STORE: u64 = 80
 const FILTER: u64 = 100
 const ROW: u64 = 1000
 
-struct Cell { view: u64, signature: str = "", index: u64 = 0 }
+struct Cell {
+    view: u64
+    signature: str = ""
+    index: u64 = 0
+    position: u64 = 0
+    job: u64 = 0
+}
 
 struct Title { name: str, folded: str }
 

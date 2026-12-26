@@ -391,6 +391,36 @@ fn power_check(mut s: Session) needs { Interface } fails { Fault } {
     }
 }
 
+// A completion reorders queue rows. The third waiting file moves up,
+// retains its native control, and must still respond to that control
+// even after the list is filtered down to a single file.
+fn check_shifted_row(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Interface } fails { Fault } {
+    s.control_jobs(db, mut vault, base, 6)?
+    ui.show(mut s)
+    assert ui.list.cells.len() == 7
+    let tag = ROW + 31
+    let button = locate(ui.root, tag)
+    let top = rect(ui.list.cells[3].view, c"frame").y
+    assert button != 0 && ui.list.tree.rows[ui.list.cells[3].index].index == 2
+    s.q.jobs[0].phase = .Done
+    s.changed = true
+    ui.show(mut s)
+    if locate(ui.root, tag) != button || rect(ui.list.cells[3].view, c"frame").y + HEIGHT != top {
+        fail fault("The waiting file's control did not move with its row")
+    }
+    assert ui.list.tree.rows[ui.list.cells[3].index].index == 2
+    ui.click(mut s, bus, db, mut vault, tag)?
+    assert s.q.jobs[2].phase == .Paused && ui.list.selected == s.q.jobs[2].id
+    assert s.q.jobs[1].phase == .Queued && s.q.jobs[3].phase == .Queued
+    ui.handle(mut s, bus, db, mut vault, FILTER + 3)?
+    ui.show(mut s)
+    assert ui.list.indices.len() == 1 && ui.list.tree.rows[ui.list.cells[3].index].index == 2
+    assert rect(ui.list.cells[3].view, c"frame").y == HEIGHT
+    ui.click(mut s, bus, db, mut vault, tag)?
+    assert s.q.jobs[2].phase == .Queued && ui.list.indices.is_empty()
+    assert ui.list.cells[3].signature.is_empty() && bus.jobs.len() == 0
+}
+
 fn active_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, many: bool) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
@@ -421,6 +451,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone(), notify: true }, jobs, tools, updates, answers, cancel) {
         if mode == "power" { try power_check(mut s) }
+        else if mode == "shift" { try check_shifted_row(mut ui, mut s, bus, db, mut vault, origin) }
         else if mode == "active" || mode == "small" {
             try active_check(mut ui, mut s, bus, db, mut vault, origin, mode == "small")
         }

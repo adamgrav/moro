@@ -13,4 +13,7 @@ with origin.serve() as base, tempfile.TemporaryDirectory() as tmp:
     folder = Path(tmp)
     assert (folder / "file").read_bytes() == origin.DATA
     assert not (folder / "skip").exists()
-print("AppKit target/action and disk delivery checks passed")
+with tempfile.TemporaryDirectory() as tmp:
+    result = subprocess.run([sys.argv[1], tmp, "http://127.0.0.1:1", "", "shift"], timeout=15, capture_output=True)
+    assert result.returncode == 0, (result.returncode, result.stderr[-1100:])
+print("AppKit controls after reordering and filtering, and disk delivery checks passed")
