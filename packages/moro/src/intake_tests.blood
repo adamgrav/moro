@@ -1,0 +1,49 @@
+namespace moro.tests
+
+test "links extract in order and dedupe by exact url" {
+    let got = moro.links(
+        "see http://a.test/x and https://B.test/Y, then http://a.test/x again",
+    )
+    assert(got.len() == 2)
+    assert(got[0] == "http://a.test/x")
+    assert(got[1] == "https://B.test/Y")
+}
+
+test "links scheme case and required host" {
+    let got = moro.links("HTTP://Example.test/Hi ftphttps://bad.test http:///nope https://user:pw@host.test/x")
+    assert(got.len() == 1)
+    assert(got[0] == "HTTP://Example.test/Hi")
+}
+
+test "links preserve keys escapes query unicode and ipv6" {
+    let got = moro.links(
+        "https://x.test/a%20b?q=1&x=%2F#!Key/http://y.test/[::1]:8/CAFÉ/",
+    )
+    assert(got.len() == 1)
+    assert(got[0] == "https://x.test/a%20b?q=1&x=%2F#!Key/http://y.test/[::1]:8/CAFÉ/")
+    let v6 = moro.links("http://[::1]:8080/path) end")
+    assert(v6.len() == 1)
+    assert(v6[0] == "http://[::1]:8080/path")
+}
+
+test "links markdown html punctuation and balanced parens" {
+    let got = moro.links(
+        "[title](https://a.test/wiki/Foo_(bar)), <https://b.test/x>. href=\"https://c.test/q?x=1\" and href='https://d.test/y'",
+    )
+    assert(got.len() == 4)
+    assert(got[0] == "https://a.test/wiki/Foo_(bar)")
+    assert(got[1] == "https://b.test/x")
+    assert(got[2] == "https://c.test/q?x=1")
+    assert(got[3] == "https://d.test/y")
+}
+
+test "links large mixed text stays linear" {
+    let text = ""
+    for i in 0..2000 {
+        text.push("[x](https://host.test/")
+        std.text.push_u64(mut text, i % 25)
+        text.push(") ")
+    }
+    let got = moro.links(text)
+    assert(got.len() == 25)
+}

@@ -1,0 +1,148 @@
+/// Extract HTTP(S) links from pasted text without normalising them.
+namespace moro
+
+priv fn is_word_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 95
+}
+
+priv fn matches_scheme(text: str, at: u64, pattern: str) -> bool {
+    if at + pattern.len() > text.len() { return false }
+    for k in 0..pattern.len() {
+        if std.text.ascii_lower(text.byte(at + k)) !=
+            std.text.ascii_lower(pattern.byte(k)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn scheme_len_at(text: str, i: u64) -> u64 {
+    if matches_scheme(text, i, "https://") { 8 } else if
+        matches_scheme(text, i, "http://") { 7 } else { 0 }
+}
+
+priv fn delim_byte(b: u8) -> bool {
+    b <= 32 || b == 127 || b == 34 || b == 39 || b == 60 || b == 62 || b == 96
+}
+
+/// Byte index where the URL body containing `from` ends (before trimming).
+priv fn scan_end(text: str, from: u64) -> u64 {
+    let n = text.len()
+    loop (j: u64 = from) {
+        if j >= n { break j }
+        let b = text.byte(j)
+        if b < 128 {
+            if delim_byte(b) { break j }
+            continue(j + 1)
+        }
+        let d = std.text.decode_char(text, j)
+        if std.text.is_whitespace(d.c) { break j }
+        continue(j + d.len)
+    }
+}
+
+priv fn trim_end(text: str, start: u64, raw_end: u64) -> u64 {
+    let paren_open: u64 = 0
+    let paren_close: u64 = 0
+    let square_open: u64 = 0
+    let square_close: u64 = 0
+    let curly_open: u64 = 0
+    let curly_close: u64 = 0
+    for k in start..raw_end {
+        let b = text.byte(k)
+        if b == 40 { paren_open += 1 } else if b == 41 { paren_close += 1 } else if
+            b == 91 { square_open += 1 } else if b == 93 { square_close += 1 } else if
+            b == 123 { curly_open += 1 } else if b == 125 { curly_close += 1 }
+    }
+    loop (e: u64 = raw_end) {
+        if e <= start { break e }
+        let b = text.byte(e - 1)
+        if b == 44 || b == 46 || b == 59 || b == 58 || b == 33 || b == 63 {
+            continue(e - 1)
+        }
+        if b == 41 {
+            if paren_close > paren_open {
+                paren_close -= 1
+                continue(e - 1)
+            }
+            break e
+        }
+        if b == 93 {
+            if square_close > square_open {
+                square_close -= 1
+                continue(e - 1)
+            }
+            break e
+        }
+        if b == 125 {
+            if curly_close > curly_open {
+                curly_close -= 1
+                continue(e - 1)
+            }
+            break e
+        }
+        break e
+    }
+}
+
+priv fn valid_authority(text: str, scheme_start: u64, scheme_len: u64, end: u64) -> bool {
+    let auth_start = scheme_start + scheme_len
+    if auth_start >= end { return false }
+    let auth_end = auth_start
+    loop {
+        if auth_end >= end { break }
+        let b = text.byte(auth_end)
+        if b == 47 || b == 63 || b == 35 { break }
+        if b == 64 { return false }
+        auth_end += 1
+    }
+    if auth_end == auth_start { return false }
+    if text.byte(auth_start) == 91 {
+        let close: u64 = auth_start + 1
+        loop {
+            if close >= auth_end { return false }
+            if text.byte(close) == 93 { break }
+            close += 1
+        }
+        if close == auth_start + 1 { return false }
+        if close + 1 < auth_end && text.byte(close + 1) != 58 { return false }
+        return true
+    }
+    let host_end = auth_start
+    loop {
+        if host_end >= auth_end { break }
+        if text.byte(host_end) == 58 { break }
+        host_end += 1
+    }
+    host_end > auth_start
+}
+
+/// Extract http/https URLs from mixed text, unique by exact URL, in encounter order.
+pub fn links(text: str) -> Vec<str> {
+    let n = text.len()
+    let limit: u64 = 20000
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = Vec.new()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        let slen = scheme_len_at(text, i)
+        if slen == 0 {
+            continue(i + 1)
+        }
+        if i > 0 && is_word_byte(text.byte(i - 1)) {
+            continue(i + 1)
+        }
+        let raw_end = scan_end(text, i)
+        let end = trim_end(text, i, raw_end)
+        if end <= i + slen || !valid_authority(text, i, slen, end) {
+            continue(raw_end)
+        }
+        let view_url: view str = text[i..end]
+        if seen.insert_str_view(view_url) {
+            out.push(view_url.to_owned())
+            if out.len() >= limit { break }
+        }
+        continue(raw_end)
+    }
+    out
+}
