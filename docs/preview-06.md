@@ -213,12 +213,41 @@ The [backlog test](../tests/backlog.py) saved and checked 3,000 small HTTP files
 
 The [range matrix](../tests/range_matrix.py) included 72 local transfers. On a 64 MiB object with an 18 MiB/s per-connection cap, automatic scheduling reached a median of 88.76 MiB/s and a single request reached 17.68 MiB/s. With a 930 ms reply delay on a 128 MiB object, one request reached 43.30 MiB/s and automatic scheduling reached 27.94 MiB/s. The latter case has only two trials per plan. Adapting after the first replies still costs time. These tests use simulated server behavior and cannot predict live MEGA speeds.
 
+### Paced tests with the native window
+
+Each batch exercised Stash, an interrupted HTTP response, a simulated
+provider delay and a ZIP extraction. The harness checked three outputs,
+the extracted contents and the saved queue. The 0.6 checks also covered
+download history. Each of the four 0.6 runs completed all 576 batches.
+The 0.5 test reached its time limit after 355 of at most 370 batches.
+
+| Version and revision | Blood | Batch interval | Jobs | Forced relaunches | Elapsed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 0.5 `7e4dfbc` | 0.0.23 | 180 s | 1,065 | 0 | 17 h 54 min 37 s |
+| 0.6 `49320e5` | 0.0.23 | 75 s | 1,728 | 52 | 11 h 58 min 56 s |
+| 0.6 `670e961` | 0.0.23 | 70 s | 1,728 | 0 | 11 h 11 min 8 s |
+| 0.6 `6879c41` | 0.0.25 | 24 s | 1,728 | 0 | 3 h 50 min 8 s |
+| 0.6 `4e0483c` | 0.0.25 | 25 s | 1,728 | 52 | 3 h 59 min 43 s |
+
+The target intervals make the elapsed times unsuitable for speed comparisons.
+The harness forced a restart every eleventh batch in two of the runs. `4e0483c`
+is the source used by the packaged preview. The uninterrupted
+`6879c41` run predates the change to how temporary link bytes are
+held. The footprint checks should be attributed to their own builds.
+
+For the two uninterrupted 0.6 runs, the physical footprint sampler
+collected 79,614 observations on `670e961` and 27,377 on `6879c41`.
+The early and final 30-second medians were 35.03 and 47.66 MiB for
+the first, and 36.59 and 47.64 MiB for the second. The largest samples
+were 51.20 and 52.69 MiB, respectively. Neither set of measurements
+covers a live provider, a personal Keychain or an actual sleep cycle.
+
 ### Protected posts with Lamina
 
 The packaged preview uses the system libxml2 reader. A disposable build of
 `4e0483c` replaced that adapter with the private Lamina 0.1.0 package at
-`00361c6`. The two test executables for the alternative had no direct
-link to libxml2. Both used the application's ordinary Snahp path against
+`ff5eada`. The release and sanitizer test executables for the alternative
+had no direct link to libxml2. They used the application's Snahp path against
 a loopback service. The production resolver, session and destination rules
 stayed the same.
 
@@ -240,10 +269,10 @@ We checked challenge image requests and form submissions on the server.
 Two pages needed a real challenge in the simulation. The revised path also
 passed 1,040 ordinary posts, 1,024 literal comparisons, 32 entity cases and
 48 image cases including 16 deliberate rejections. That is 2,371 expected
-outcomes. We exercised the same reader through 96 encrypted multipart
-workflows, with the same timing matrix as the standard importer. Tests
-and documentation changed between the timing run and final replay.
-The parser and other production source files matched byte for byte.
+outcomes. A fresh replay using the licensed source package also passed
+all 96 encrypted multipart workflows in the standard importer's timing
+matrix. The separate in-memory timings below used `00361c6`. All 18
+files under `packages/lamina/src` matched the packaged version byte for byte.
 
 | In-memory read and filter | libxml2 | Lamina |
 | --- | ---: | ---: |

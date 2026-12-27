@@ -72,6 +72,8 @@ The adaptive release worker completed 100 consecutive mixed recovery trials with
 
 Five development queues were stopped early on 27 December after 559 mixed batches, 1,677 jobs and 38 forced restarts. They covered several builds, including an AppKit run and a queue carried across worker updates. The longest interval from launch to the last verified batch was 5 h 55 min. At shutdown, a separate read-only check verified all five SQLite databases, the expected completed rows and filenames, every downloaded payload, all 559 ZIPs and their extracted contents. These are partial endurance results. The separate five-minute regression loop completed 72 cycles after two checks failed in the first cycle because the test copy lacked the extraction profile.
 
+The separate native window on the frozen 0.5 build at `7e4dfbc` ran for 17 h 54 min 37 s. It completed 355 batches and verified 1,065 jobs in one process before its scheduled cutoff. The final database and file checks passed. The [paced test results](preview-06.md#paced-tests-with-the-native-window) list this baseline and the four 0.6 runs separately.
+
 ### Timing and open observations
 
 A native smoke test once reported an import timeout under heavy load. Its five-second clock had started before testing settings, notifications and a 150,000-character paste. Injecting a 5.3-second delay before clicking reproduced the timeout. The [fixture](../packages/desk/src/click_checks.blood) now measures the import and resume from their own actions. Both checks passed twice with the setup delay and in the regular test suite.
