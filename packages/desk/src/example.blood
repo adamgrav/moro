@@ -107,6 +107,8 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
             ui.show(mut s)
             if !capture(ui.root, "$out/speed-$name.png") { return 1 }
             ui.graph_open = false
+            let original = rect(ui.root, c"bounds")
+            let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), original.w, 724.0)
             ui.page(true)
             s.changed = true
             s.toast = ImportToast { title: "Saved to Stash", detail: "1 link · 6 files · 4.1 GB", tone: .Saved, until: std.sys.Clock.now() + 4000000000 }
@@ -134,6 +136,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
             ui.list.collapse(ui.list.tree.visible[0])
             ui.list.checked.clear()
             ui.page(false)
+            let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), original.w, original.h)
             s.changed = true
         }
         let r = rect(ui.root, c"bounds")
