@@ -4,7 +4,8 @@ namespace desk
 // contains no name, URL, decryption key, file path or reusable credential.
 // It can advise the user, never prove that a file still exists.
 priv fn Store.receipt(db: Store, job: Job) needs { SQL } fails { Fault } {
-    if job.fingerprint.is_empty() || job.finished == 0 { return }
+    // Zero preserves an unknown completion time without inventing a date.
+    if job.fingerprint.is_empty() { return }
     let stmt = db.prepare(c"INSERT INTO history(finished,fingerprint) VALUES(?,?) ON CONFLICT(fingerprint) DO UPDATE SET finished=max(finished,excluded.finished)")?
     put_pair(stmt, job.finished, job.fingerprint)?
 }
@@ -46,7 +47,7 @@ fn Queue.load_history(mut q: Queue, db: Store) needs { SQL } fails { Fault } {
         if rc != 100 { checked(rc)?; fail fault("Couldn't read download history") }
         let key = SQL.string(stmt, 0) ?? fail fault("Invalid history record")
         let finished = SQL.number(stmt, 1)
-        if finished > 0 { q.history.insert(key, finished.to_u64()) }
+        if finished >= 0 { q.history.insert(key, finished.to_u64()) }
     }
 }
 

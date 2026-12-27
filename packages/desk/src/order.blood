@@ -8,9 +8,13 @@ fn Job.movable(j: Job) -> bool {
 // binary searches. These ranks only control the next admissions and the
 // Queue Order view. Reordering cannot acknowledge a worker or retry a job.
 fn Queue.pending_order(q: Queue) -> Vec<u64> {
+    q.ordered_ids(false)
+}
+
+fn Queue.ordered_ids(q: Queue, active: bool) -> Vec<u64> {
     let indices: Vec<u64> = Vec.new()
     for i in 0..q.jobs.len() {
-        if q.jobs[i].movable() { indices.push(i) }
+        if q.jobs[i].movable() || (active && q.jobs[i].phase == .Busy && !q.jobs[i].removing) { indices.push(i) }
     }
     indices.sort_by_key({ i => std.u64.MAX - q.jobs[i].priority })
     let ids = Vec.with_capacity<u64>(indices.len())
@@ -23,13 +27,19 @@ fn Session.rank(mut s: Session, db: Store, order: [u64], clear: bool) needs { SQ
     let ranks: Vec<u64> = Vec.new()
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
+    // A worker can be Busy in memory after Pause has committed. Change
+    // only the rank, preserving the persisted phase and retry stamp.
+    let stmt = db.prepare(c"UPDATE queue SET payload=json_set(payload,'$.priority',?) WHERE id=?")?
+    defer { let _ = SQL.end(stmt) }
     for n in 0..order.len() {
         let i = s.q.find(order[n]) ?? continue
         let priority = if clear { 0 } else { order.len() - n }
         if s.q.jobs[i].priority == priority { continue }
-        let record = s.q.jobs[i].clone()
-        record.priority = priority
-        db.save(record)?
+        checked(SQL.bind_num(stmt, 1, priority.to_i64()))?
+        checked(SQL.bind_num(stmt, 2, order[n].to_i64()))?
+        let rc = SQL.step(stmt)
+        if rc != 101 { checked(rc)? }
+        checked(SQL.reset(stmt))?
         changed.push(i)
         ranks.push(priority)
     }
@@ -52,7 +62,19 @@ fn Session.place_jobs(mut s: Session, db: Store, ids: Set<u64>, before: Option<u
     let contains = for id in order { if ids.contains(id) { break true } } else { false }
     if !contains || (target is .Some(id) && ids.contains(id)) { return }
     let next = moro.reposition(order, ids, target)
-    s.rank(db, next, false)?
+    let different = for n in 0..order.len() { if order[n] != next[n] { break true } } else { false }
+    if !different { return }
+    // Reserve running jobs' positions. If they return to the queue after
+    // interruption they must not tie with a newly moved sibling.
+    let all = s.q.ordered_ids(true)
+    let cursor: u64 = 0
+    for n in 0..all.len() {
+        if cursor < order.len() && all[n] == order[cursor] {
+            all[n] = next[cursor]
+            cursor += 1
+        }
+    }
+    s.rank(db, all, false)?
 }
 
 fn Session.reset_order(mut s: Session, db: Store) needs { SQL } fails { Fault } {

@@ -8,6 +8,7 @@ pub shareable extern service SQL {
     fn bind_num(stmt: u64, pos: i32, value: i64) -> i32 = "sqlite3_bind_int64";
     fn bind_string(stmt: u64, pos: i32, text: std.ffi.CStr, n: i32, destructor: u64) -> i32 = "sqlite3_bind_text";
     fn step(stmt: u64) -> i32 = "sqlite3_step";
+    fn reset(stmt: u64) -> i32 = "sqlite3_reset";
     fn number(stmt: u64, pos: i32) -> i64 = "sqlite3_column_int64";
     fn string(stmt: u64, pos: i32) -> Option<str> = "sqlite3_column_text";
     fn end(stmt: u64) -> i32 = "sqlite3_finalize";

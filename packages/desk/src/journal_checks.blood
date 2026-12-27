@@ -162,7 +162,46 @@ fn check_clock_restore(path: str) needs { Library } fails { Fault } {
     assert reboot.prefs.mega_after == 109500 && reboot.jobs[0].after == 109200
 }
 
+fn check_busy_ranks(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/busy-ranks.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let links: Vec<Item> = Vec.new()
+    for i in 0..3 {
+        links.push(Item { source: Source { url: "https://example.net/$i" }, host: "example.net", name: "Item $i" })
+    }
+    assert s.q.add(db, mut vault, links)? == 3
+    let a = s.q.jobs[0].id
+    let b = s.q.jobs[1].id
+    let c = s.q.jobs[2].id
+    let first: Set<u64> = Set.new()
+    let _ = first.insert(a)
+    s.place_jobs(db, first, .None)?
+    let _ = s.q.jobs[0].prepare(db, mut vault)?
+    s.control(bus, db, [0, 2], .Promote)?
+    s.control(bus, db, [0], .Pause)?
+    assert bus.stopped(a) && s.q.jobs[0].phase == .Busy
+    let loaded = db.load(path)?
+    let order = loaded.pending_order()
+    assert order.len() == 3 && order[0] == c && order[1] == b && order[2] == a
+    assert loaded.jobs[1].priority > loaded.jobs[0].priority
+    s.reset_order(db)?
+    assert db.load(path)?.jobs[0].phase == .Paused && db.load(path)?.jobs[0].priority == 0
+    assert s.acknowledge(bus, db, a)?.is_none() && s.q.jobs[0].phase == .Paused
+    s.q.jobs[0].stage.discard()
+}
+
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    check_busy_ranks(path)?
+    for names in [["Foo.part1.rar", "Foo.r00"], ["Foo.zip", "Foo.zip.002"]] {
+        let parts: Vec<Part> = Vec.new()
+        for name in names { parts.push(Part { original: name.clone(), path: "", size: 0, stage: Stage {} }) }
+        assert (try part_order(Archive { dir: "", parts })).is_err()
+    }
     check_clock_restore(path)?
     let record = "{\"destination\":\"/test\",\"parallel\":2,\"per_host\":1,\"automatic\":true,\"mega_after\":0,\"appearance\":0}"
     let prefs = std.json.decode<Prefs>(record) ?? fail fault("Missing defaults")
@@ -279,7 +318,7 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     assert fresh.prefs.mega_after == q.prefs.mega_after
     assert fresh.history.len() == 2 && fresh.history.contains(q.jobs[2].fingerprint)
     // An upgrade seeds only finished jobs, once.
-    db.run(c"DELETE FROM history; PRAGMA user_version=0")?
+    db.run(c"DELETE FROM history; UPDATE queue SET payload=json_remove(payload,'$.finished'); PRAGMA user_version=0")?
     let s = Session.new(db.load("")?, Decoder { bin: "", profile: "" })
     assert s.q.history.len() == 2
     let bus = Bus.new()

@@ -20,10 +20,11 @@ struct Archive { dir: str, parts: Vec<Part> }
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
     let seq: Vec<u64> = Vec.new()
     let group = ""
+    let series = moro.Series.Single
     for p in archive.parts {
         let .Some(v) = moro.volume(p.original) else { fail fault("Unsupported archive type") }
-        if group.is_empty() { group = v.group.clone() }
-        if group != v.group { fail fault("Choose parts from the same archive") }
+        if group.is_empty() { group = v.group.clone(); series = v.series }
+        if group != v.group || series != v.series { fail fault("Choose parts from the same archive") }
         seq.push(v.number)
     }
     match moro.order_parts(seq) {
