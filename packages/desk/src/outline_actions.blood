@@ -231,6 +231,10 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             let message = if row.folder() { files_text(row.members.len()) }
                 else if !entry.issue.is_empty() { entry.issue.clone() }
                 else { "${listing_path(entry.ancestor, entry.group)}\n${size_label(entry.size, entry.size == 0)}" }
+            if !row.folder() && s.q.history.lookup(entry.fingerprint) is .Some(stamp) {
+                let when = completion_time(stamp)
+                message.push(if when.is_empty() { "\nDownloaded before" } else { "\nLast downloaded · $when" })
+            }
             let _ = alert(if row.folder() { folder_title(row, entry.ancestor, entry.group) } else { entry.name.clone() }, "${host_name(entry.host)}\n$message", "")
         }
         return

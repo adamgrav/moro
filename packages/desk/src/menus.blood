@@ -231,6 +231,10 @@ fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.
         else if j.original_missing { "Original changed or moved. Check the folder and Trash." }
         else if j.target.is_empty() { "$folder/${j.name}" } else { j.target.clone() }
     let status = state_text(s, j, seconds())
+    if j.phase == .Done {
+        let when = completion_time(j.finished)
+        if !when.is_empty() { status.push(" · $when") }
+    }
     let size = if j.size > 0 { moro.size_text(j.size) } else { "Unknown size" }
     let note = if !j.issue.is_empty() { j.issue.clone() } else if !j.extracted.is_empty() { j.extracted.clone() } else { "—" }
     let labels: Vec<str> = ["Source", "Status", "Transferred", "Save path", "Folder", if !j.issue.is_empty() { "Message" } else { "Extracted" }]

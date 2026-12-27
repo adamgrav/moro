@@ -4,6 +4,8 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     let board = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
     defer act(board, c"releaseGlobally")
     ui.pasteboard = board
+    assert completion_time(0).is_empty() && completion_time(std.u64.MAX).is_empty()
+    assert !completion_time(1700000000).is_empty()
     let previous = s.q.stash[0].id
     let direct = s.q.stash[1].item(mut vault)?.source.url.clone()
     let form = "private-post-text\n$direct\nhttps://example.net/bookmark-later?sig=private-query"

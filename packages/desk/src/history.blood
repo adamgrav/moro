@@ -1,5 +1,11 @@
 namespace desk
 
+fn completion_time(unix: u64) -> str needs { Mac } {
+    if unix == 0 || unix > 253402300799 { return "" }
+    let date = Mac.real(Mac.cls(c"NSDate"), Mac.sel(c"dateWithTimeIntervalSince1970:"), unix.to_f64())
+    string(Mac.three(Mac.cls(c"NSDateFormatter"), Mac.sel(c"localizedStringFromDate:dateStyle:timeStyle:"), date, 2, 1))
+}
+
 // A receipt is a one-way source fingerprint and the completion time. It
 // contains no name, URL, decryption key, file path or reusable credential.
 // It can advise the user, never prove that a file still exists.

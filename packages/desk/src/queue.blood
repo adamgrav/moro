@@ -212,7 +212,8 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     finished.phase = .Done
     // History and local extraction no longer need a retrievable share key.
     finished.sealed = ""
-    finished.finished = wall_seconds()
+    // An older publishing intent may have no timestamp.
+    if finished.finished == 0 { finished.finished = wall_seconds() }
     finished.issue = ""
     finished.failures = 0
     finished.wait_reason = .Other
@@ -225,7 +226,14 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {
     let dir = job.destination()?
     if (std.path.parent(job.stage.dir) ?? "") != dir { fail damaged("The partial file moved") }
-    if !receipt.name.is_empty() { job.name = moro.save_name(receipt.name, 0) }
+    // A Content-Disposition on one HTTP response must not split a
+    // selected archive set or hide its siblings still parked in Stash.
+    if !receipt.name.is_empty() {
+        let volume = moro.volume(job.name)
+        let multipart = volume is .Some(v) && (v.series == .Part || v.series == .Split ||
+            (v.series == .Rar && (job.known_parts > 1 || v.number > 1)))
+        if !multipart { job.name = moro.save_name(receipt.name, 0) }
+    }
     job.stage.modified = receipt.modified
     job.size = receipt.size
     job.pending = job.pending && moro.volume(job.name).is_some()
@@ -234,6 +242,8 @@ fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fail
         let path = "$dir/${moro.save_name(job.name, i)}"
         if present(path).is_some() { continue }
         job.target = path.clone()
+        // The rename may succeed just before a long interruption.
+        job.finished = wall_seconds()
         // Record intent before the atomic, no-overwrite rename. A crash in
         // either window is distinguishable by device and inode at startup.
         db.save(job)?
@@ -277,6 +287,7 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
     } else {
         job.phase = .Queued
         job.target = ""
+        job.finished = 0
         job.issue = ""
         job.after = 0
         job.wait_reason = .Other

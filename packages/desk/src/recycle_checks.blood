@@ -40,7 +40,9 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
             write_block(fd, 0, bytes.view_of())?
             modified = io(try std.sys.Fs.stat_fd(fd))?.modified.ns
         }
-        s.q.jobs[i].publish(db, Receipt { size: bytes.len(), name: "", modified })?
+        let suggested = if mode == "success" && i == 0 { "unexpected.rar" } else { "" }
+        s.q.jobs[i].publish(db, Receipt { size: bytes.len(), name: suggested, modified })?
+        assert s.q.jobs[i].name == items[i].name
     }
     if mode == "revoke" {
         let p = s.q.prefs.clone()
