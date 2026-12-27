@@ -25,6 +25,19 @@ def log(*args):
     print(datetime.now(timezone.utc).isoformat(timespec="seconds"), *args, flush=True)
 
 
+def sample(process, rows):
+    """Resource checks belong to the private test process only."""
+    pid = str(process.pid)
+    try:
+        rss = subprocess.check_output(["/bin/ps", "-p", pid, "-o", "rss="], timeout=8)
+        files = subprocess.check_output(["/usr/sbin/lsof", "-a", "-nP", "-p", pid, "-Ff"],
+                                        timeout=8, stderr=subprocess.DEVNULL)
+        count = sum(x.startswith(b"f") and x[1:].isdigit() for x in files.splitlines())
+        log("sample", rows, "rows", int(rss), "KiB", count, "descriptors")
+    except (subprocess.SubprocessError, OSError, ValueError) as ex:
+        log("resource_sample_skipped", rows, type(ex).__name__)
+
+
 def exercise(args, folder):
     (folder / "test-key").write_bytes(secrets.token_bytes(32))
     drops = []
@@ -124,6 +137,8 @@ def exercise(args, folder):
                 assert not list(folder.glob(".moro-*"))
                 results.update({name: hashlib.sha256(payload).digest() for name, payload in expected.items()})
                 seen.append(n)
+                if args.observe_every and (n == 1 or n % args.observe_every == 0):
+                    sample(process, 3 * n)
                 log("verified", n, "jobs", 3*n, "relaunches", deaths, "quota_s", round(quota[1]-quota[0], 3))
                 delay = started + args.interval - time.time()
                 if n < args.cycles and delay > 0:
@@ -144,7 +159,11 @@ def exercise(args, folder):
     with sqlite3.connect(folder / "store") as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM queue WHERE id > 0")]
-    assert len(rows) == 3*len(seen)
+        receipts = dict(db.execute("SELECT fingerprint, finished FROM history"))
+        assert not db.execute("SELECT 1 FROM passwords LIMIT 1").fetchone()
+        assert not db.execute("SELECT 1 FROM library LIMIT 1").fetchone()
+    assert len(rows) == 3*len(seen) == len(receipts)
+    assert receipts == {row["fingerprint"]: row["finished"] for row in rows}
     assert all(not job.get("sealed") and job.get("finished") and not job.get("issue") for job in rows)
     assert {Path(job["target"]).name for job in rows} == {name for name in results if "/" not in name}
     assert all(hashlib.sha256((folder / name).read_bytes()).digest() == digest for name, digest in results.items())
@@ -159,6 +178,7 @@ if __name__ == "__main__":
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--interval", type=float, default=0, help="seconds between batch starts")
     parser.add_argument("--crash-every", type=int, default=2)
+    parser.add_argument("--observe-every", type=int, default=0, help="sample RSS and descriptor counts every N batches")
     parser.add_argument("--until", type=float, help="optional Unix time limit")
     options = parser.parse_args()
     assert 0 < options.cycles <= 6000 and options.interval >= 0
