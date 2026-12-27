@@ -21,7 +21,8 @@ fn Validator.verify(record: Validator, fd: std.os.Fd, length: u64, stopped: () -
 
 fn Validator.store(record: Validator, stage: Stage) needs { Disk, std.sys.Fs } fails { Fault } {
     if !stage.owned() { fail damaged("The staging folder changed") }
-    io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(std.json.encode(record))))?
+    let bytes = std.text.into_bytes(std.json.encode(record))
+    io(try std.sys.Fs.write_atomic("${stage.dir}/validator", bytes.view_of()))?
 }
 
 fn Validator.mark(mut record: Validator, stage: Stage, crc: u32, offset: u64) needs { Disk, std.sys.Fs } fails { Fault } {

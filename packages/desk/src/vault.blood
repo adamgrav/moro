@@ -30,9 +30,11 @@ fn Vault.close(move v: Vault) {
 fn Vault.seal(mut v: Vault, id: u64, source: Source) -> str needs { Keys } fails { Fault } {
     v.unlock(true)?
     let message = fault("Couldn't protect the link")
-    let plain = std.json.encode(source)
+    // Take ownership of the serialized buffer so we can wipe it on either exit.
+    let plain = std.text.into_bytes(std.json.encode(source))
+    defer plain.zeroize()
     let data = std.bytes.Bytes.zeroed(plain.len() + 28)
-    if Keys.box(1, v.key.view_of(), std.bytes.of_str("Moro/$id"), std.bytes.of_str(plain),
+    if Keys.box(1, v.key.view_of(), std.bytes.of_str("Moro/$id"), plain.view_of(),
         mut data.slice_mut(0, plain.len() + 28)) != 0 { fail message }
     std.enc.base64_str(data.view_of(), .Standard)
 }

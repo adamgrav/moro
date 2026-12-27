@@ -96,12 +96,14 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, ve
     let err = fault("Couldn't start the isolated extractor")
     provide { std.mem.Arena } {
         let dst = std.ffi.CStr.from_str(output) ?? fail err
+        let profile = std.ffi.CStr.from_str(tool.profile) ?? fail err
+        let bin = std.ffi.CStr.from_str(tool.bin) ?? fail err
+        let dir = std.ffi.CStr.from_str(parts.dir) ?? fail err
+        let first = std.ffi.CStr.from_str("${parts.dir}/${parts.first}") ?? fail err
         let answer = std.bytes.Bytes.with_capacity(password.len() + 1)
-        answer.push_bytes(std.bytes.of_str(password))
-        answer.push_bytes(std.bytes.of_str("\n"))
-        let child = Extract.open(std.ffi.CStr.from_str(tool.profile) ?? fail err,
-            std.ffi.CStr.from_str(tool.bin) ?? fail err, std.ffi.CStr.from_str(parts.dir) ?? fail err,
-            dst, std.ffi.CStr.from_str("${parts.dir}/${parts.first}") ?? fail err, answer.view_of(), if verify { 1 } else { 0 })
+        answer.push_str(password)
+        answer.push_byte(10)
+        let child = Extract.open(profile, bin, dir, dst, first, answer.view_of(), if verify { 1 } else { 0 })
         answer.zeroize()
         if child == 0 { fail err }
         defer Extract.close(child)

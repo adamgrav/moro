@@ -274,6 +274,12 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
         let code = q.jobs[0].sealed.clone()
         let boxed = vault.seal(id, samples[0].source)?
         assert boxed != code && vault.open(id, boxed)?.url == samples[0].source.url
+        let unicode = Source { url: "https://example.net/雪?title=Café&n=🪁", id: "sample", folder: "été" }
+        let payload = vault.seal(id, unicode)?
+        let restored = vault.open(id, payload)?
+        assert restored.url == unicode.url && restored.folder == unicode.folder && restored.id == unicode.id
+        let answer = vault.protect_answer("set", "Café 雪 🪁")?
+        assert vault.recall_answer("set", answer)? == "Café 雪 🪁"
         if move (try vault.open(id, "YQ==")) is .Ok(_) { fail fault("Truncated row accepted") }
         let corrupt = "AAAA${code[4..]}"
         if move (try vault.open(id, corrupt)) is .Ok(_) { fail fault("Tampered row accepted") }

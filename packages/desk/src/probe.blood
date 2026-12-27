@@ -99,7 +99,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             defer std.sys.Fs.close_quiet(move fd)
             io(try std.sys.Fs.write_all(fd, std.bytes.of_str("old")) )?
             let record = Validator { saved: 3, checksum: Disk.crc32(0, std.bytes.of_str("old")), tag: args[2].clone(), endpoint: digest(args[0]), size: if args[0].ends_with("/tail") { 3 } else { 0 } }
-            io(try std.sys.Fs.write_atomic("${stage.dir}/validator", std.bytes.of_str(std.json.encode(record))))?
+            record.store(stage)?
         }
         if args[2] == "swap" {
             io(try std.sys.Fs.rename("${stage.dir}/partial", "$folder/old"))?
