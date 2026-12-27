@@ -34,7 +34,7 @@ fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
     }
     match moro.order_parts(seq) {
         .Ok(indices) => indices.clone()
-        .Err(.Missing { number }) => fail fault("Missing archive part $number")
+        .Err(.Missing { number }) => fail Fault { message: "Missing archive part $number", gap: true }
         .Err(.Duplicate { number }) => fail fault("Multiple copies of archive part $number")
         .Err(.Empty) => fail fault("No files to extract")
     }

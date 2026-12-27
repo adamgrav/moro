@@ -370,7 +370,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action >= SORT && action < SORT + 4 {
         ui.list.sort = action - SORT
         ui.list.scroll_to(0.0)
-    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW {
+    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == FETCH_PARTS {
         if ui.list.selection(s.q) is .Some(index) { ui.outline_action(mut s, bus, db, mut vault, index, action)? }
     }
 }

@@ -75,7 +75,12 @@ fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) nee
     let .Some(i) = s.q.find(id) else { return }
     s.changed = true
     if issue.message == WAIT_PARTS {
-        s.q.jobs[i].issue = WAIT_PARTS
+        let job = s.q.jobs[i].clone()
+        if job.issue == WAIT_PARTS && job.pending { return }
+        job.issue = WAIT_PARTS
+        job.pending = true
+        db.save(job)?
+        s.q.jobs[i] = move job
         return
     }
     let error = match move (try s.q.jobs[i].mount()) {

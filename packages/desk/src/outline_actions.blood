@@ -235,15 +235,31 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
         }
         return
     }
+    if action == FETCH_PARTS {
+        s.offer_parts(db, mut vault, i)?
+        return
+    }
     if row.folder() {
         let group = row.members.clone()
+        if row.archive && (action == OPEN_OUTPUT || action == EXTRACT) {
+            ui.file_action(mut s, bus, db, mut vault, i, action)?
+            return
+        }
         if action == PRIMARY {
             let stat = ui.list.summary(s.q, row)
             s.group_control(bus, db, group, row.key, stat.active + stat.waiting > 0)?
         } else if action == FORGET {
             s.confirm_remove(bus, db, group, row.key)?
         } else if action == INFO {
-            let _ = alert(folder_title(row, "", s.q.jobs[i].group), "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
+            let info = if row.archive { "${parts_text(group.len())} in this view" } else { "${files_text(group.len())} in this view" }
+            if row.archive {
+                let stat = ui.list.summary(s.q, row)
+                if !stat.missing.is_empty() { info.push("\nMissing parts · ${stat.missing}") }
+                let more = s.q.available_parts(i).len()
+                if more != 0 { info.push("\n${parts_text(more)} available in Stash") }
+            }
+            info.push("\n${s.q.jobs[i].folder}")
+            let _ = alert(folder_title(row, "", s.q.jobs[i].group), info, "")
         } else if action == PRIORITY { s.control(bus, db, group, .Promote)? }
     } else { ui.file_action(mut s, bus, db, mut vault, i, action)? }
 }

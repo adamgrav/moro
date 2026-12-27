@@ -17,6 +17,7 @@ pub shareable extern service Curl {
 }
 
 struct Fault {
+    gap: bool = false
     message: str
     retry: bool = false
     wait: u64 = 0

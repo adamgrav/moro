@@ -162,8 +162,16 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
             item(list, "Replace Link…", REPLACE_LINK)
         }
     } else {
-        if stat.active + stat.waiting > 0 { item(list, "Pause Folder", PRIMARY) }
-        else if stat.paused > 0 { item(list, "Resume Folder", PRIMARY) }
+        if row.archive {
+            let count = s.q.available_parts(i).len()
+            if count > 0 { item(list, "Download Remaining Parts ($count)…", FETCH_PARTS) }
+            if stat.done == stat.files && stat.issues == 0 && !stat.needs_parts && !table.filtered() && s.unpacking == 0 && s.recycling.is_empty() {
+                if !s.q.jobs[i].extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
+                else { item(list, "Extract Archive…", EXTRACT) }
+            }
+        }
+        if stat.active + stat.waiting > 0 { item(list, if row.archive { "Pause Parts" } else { "Pause Folder" }, PRIMARY) }
+        else if stat.paused > 0 { item(list, if row.archive { "Resume Parts" } else { "Resume Folder" }, PRIMARY) }
         if stat.waiting + stat.paused + stat.issues > 0 {
             item(list, "Move to Front", PRIORITY)
             item(list, "Move to End", QUEUE_END)
@@ -191,6 +199,10 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
     let list = menu("Download")
     let (_, action) = row_button(job, s.extracting(job))
     item(list, action, PRIMARY)
+    if moro.volume(job.name).is_some() {
+        let count = s.q.available_parts(s.q.find(job.id) ?? return).len()
+        if count > 0 { item(list, "Download Remaining Parts ($count)…", FETCH_PARTS) }
+    }
     if job.phase == .Done {
         if !job.issue.is_empty() || s.extracting(job) {
             if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }

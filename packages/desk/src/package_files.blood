@@ -36,7 +36,13 @@ fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault }
         root = q.prefs.extract_root.extraction_dir(dir)?
     }
     let archive = Archive { dir, root, parts, cleanup }
-    let _ = part_order(archive)?
+    match move (try part_order(archive)) {
+        .Ok(_) => ()
+        .Err(reason) => {
+            if reason.gap { fail fault(WAIT_PARTS) }
+            fail reason
+        }
+    }
     archive
 }
 
@@ -86,7 +92,11 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64,
     }
     let archive = match move (try s.q.archive(i)) {
         .Ok(a) => a
-        .Err(issue) => { s.archive_problem(db, id, issue)?; return false }
+        .Err(issue) => {
+            if issue.message == WAIT_PARTS && !password.is_empty() { s.supply(id, password) }
+            s.archive_problem(db, id, issue)?
+            return false
+        }
     }
     let run = match move (try s.q.jobs[i].begin(db, archive)) {
         .Ok(r) => r

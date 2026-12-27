@@ -419,8 +419,63 @@ fn check_canceled_parts(path: str) needs { Library, Work } fails { Fault } {
     assert s.q.jobs.len() == 2 && family(s.q.jobs[0], s.q.jobs[1])
 }
 
+fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/waiting-parts.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    s.q.prefs.automatic = false
+    db.settings(s.q.prefs)?
+    s.inspect(bus, db, mut vault, "https://example.net/Set.7z.001\nhttps://example.net/Set.7z.002\nhttps://example.net/Set.7z.003", false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    list.refresh(s.q)
+    assert list.imports == 1 && list.tree.visible.len() == 1 && list.tree.rows[0].archive
+    let ids = Set.new<u64>()
+    for e in s.q.stash { if !e.name.ends_with("002") { let _ = ids.insert(e.id) } }
+    s.start_saved(db, mut vault, ids, path, Location {})?
+    assert s.q.jobs.len() == 2 && s.q.stash.len() == 1
+    let left = s.q.available_parts(0)
+    assert left.len() == 1 && left.contains(s.q.stash[0].id)
+    list.stash = false
+    list.refresh(s.q)
+    let row = list.tree.rows[1]
+    assert row.archive && list.summary(s.q, row).missing == "2"
+    list.query = "001"
+    list.refresh(s.q)
+    assert list.tree.rows[1].members.len() == 1 && list.summary(s.q, list.tree.rows[1]).missing.is_empty()
+    let alias = s.q.stash[0].clone()
+    alias.id += 100
+    alias.fingerprint = "another"
+    s.q.stash.push(alias.clone())
+    assert s.q.available_parts(0).is_empty()
+    s.q.stash[1].collection = "other"
+    assert s.q.available_parts(0).len() == 1
+    s.q.stash.truncate(1)
+    for i in 0..2 {
+        s.q.jobs[i].phase = .Done
+        s.q.jobs[i].target = "$path/${s.q.jobs[i].name}"
+        db.save(s.q.jobs[i])?
+    }
+    assert !s.unpack(bus, db, mut vault, 0, "")?
+    let resumed = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    assert resumed.q.jobs[0].issue == WAIT_PARTS && resumed.q.jobs[0].pending && resumed.pending.len() == 1
+    assert !resumed.q.prefs.automatic && !resumed.clearable(resumed.q.jobs[0], Set.new())
+    resumed.q.prefs.destination = "/other"
+    resumed.fetch_parts(db, mut vault, 0, left)?
+    assert resumed.q.jobs.len() == 3 && resumed.q.stash.is_empty() && resumed.q.jobs[2].folder == path
+    assert resumed.q.awaited(2) == .Some(resumed.q.jobs[0].id)
+    resumed.q.jobs[2].phase = .Done
+    assert resumed.q.archive(0)?.parts.len() == 3
+    assert resumed.q.available_parts(0).is_empty()
+}
+
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_canceled_parts(path)?
+    check_waiting_set(path)?
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
