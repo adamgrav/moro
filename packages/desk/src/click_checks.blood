@@ -508,7 +508,7 @@ fn idle_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
 
 fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
-        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone(), notify: true }, jobs, tools, updates, answers, cancel) {
         if mode == "power" { try power_check(mut s) }
         else if mode == "endurance" { try window_endurance(mut ui, mut s, bus, db, mut vault) }

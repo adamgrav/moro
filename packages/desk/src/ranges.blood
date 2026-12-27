@@ -63,10 +63,9 @@ fn Storage.prime(mut r: Storage, streams: [Wire], count: u64) needs { Curl, std.
     r.primed = true
 }
 
-fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
+fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
-        if stopped() { fail canceled() }
-        let result = streams[r.current].next(mut buf)
+        let result = streams[r.current].payload(mut buf, check)?
         // Every poll drives all peers. A quota response on a later range
         // takes precedence, even if the head is silent or disconnects.
         for w in streams {

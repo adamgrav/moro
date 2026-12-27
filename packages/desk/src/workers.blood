@@ -59,7 +59,7 @@ linear struct Bus {
     tools: std.sync.Channel<RequestWork>
     updates: std.sync.Channel<Update>
     answers: std.sync.Channel<Option<str>>
-    cancel: std.sync.Mutex<Set<u64>>
+    cancel: std.sync.Mutex<WorkerState>
 }
 
 fn Bus.new() -> Bus {
@@ -67,7 +67,7 @@ fn Bus.new() -> Bus {
         tools: std.sync.Channel.unbounded<RequestWork>(),
         updates: std.sync.Channel.unbounded<Update>(),
         answers: std.sync.Channel.unbounded<Option<str>>(),
-        cancel: std.sync.Mutex.new<Set<u64>>(Set.new()) }
+        cancel: std.sync.Mutex.new(WorkerState {}) }
 }
 
 fn Bus.free(move bus: Bus) {
@@ -83,23 +83,23 @@ fn Bus.stopped(bus: Bus, id: u64) -> bool {
     stopped(bus.cancel, id)
 }
 
-fn stopped(cancel: std.sync.Mutex<Set<u64>>, id: u64) -> bool {
-    cancel.with({ mut ids => ids.contains(id) || ids.contains(std.u64.MAX) })
+fn stopped(cancel: std.sync.Mutex<WorkerState>, id: u64) -> bool {
+    cancel.with({ mut state => state.stopped(id) })
 }
 
 fn Bus.interrupt(bus: Bus, id: u64) {
-    let _ = bus.cancel.with({ mut ids => ids.insert(id) })
+    let _ = bus.cancel.with({ mut state => state.ids.insert(id) })
 }
 
 fn Bus.clear(bus: Bus, id: u64) {
-    let _ = bus.cancel.with({ mut ids => ids.remove(id) })
+    let _ = bus.cancel.with({ mut state => state.ids.remove(id) })
 }
 
 fn tell(updates: std.sync.Channel<Update>, move update: Update) {
     let _ = updates.send(move update)
 }
 
-fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Transfer, Wake } {
+fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<WorkerState>) needs { Transfer, Wake } {
     let cache = MegaConnections {}
     defer MegaConnections.close(move cache)
     loop {
@@ -107,9 +107,9 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
         if stopped(cancel, std.u64.MAX) { return }
         let id = job.id
         let outcome = if job.source.id.is_empty() {
-            try direct(job.source.url, job.stage, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+            try fetch_http(job.source.url, job.stage, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
         } else {
-            try cache.download(origins.mega, job, { => stopped(cancel, id) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+            try cache.download(origins.mega, job, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
         }
         match move outcome {
             .Ok(receipt) => tell(updates, .Ready { id, receipt })
@@ -131,7 +131,7 @@ fn Batch.push(mut b: Batch, item: Item, mut seen: Set<str>) fails { Fault } {
 // their own scope and must never carry another link's identifiers or key.
 const LOOKUP_SIZE: u64 = 32
 
-fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } fails { Fault } {
+fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mutex<WorkerState>, mut seen: Set<str>) needs { Work } fails { Fault } {
     let w = Wire.open()?
     defer Wire.close(move w)
     let request = "["
@@ -158,7 +158,7 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
     }
 }
 
-fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<Set<u64>>, mut seen: Set<str>) needs { Work } {
+fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<WorkerState>, mut seen: Set<str>) needs { Work } {
     if pending.is_empty() { return }
     b.files(api, pending, cancel, mut seen) catch {
         Fault { message, quota: limited, wait, .. } => {
@@ -186,7 +186,7 @@ fn inspection_url(link: str) -> str {
     link.clone()
 }
 
-fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
+fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel<Update>, cancel: std.sync.Mutex<WorkerState>) needs { Work } {
     let seen: Set<str> = Set.new()
     let pending: Vec<moro.Share> = Vec.new()
     for i in 0..links.len() {
@@ -229,7 +229,7 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
     if !stopped(cancel, 0) { b.flush(api, mut pending, cancel, mut seen) }
 }
 
-fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) -> Batch needs { Work } {
+fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) -> Batch needs { Work } {
     let batch = Batch { items: Vec.new(), errors: Vec.new() }
     let resolved: Vec<str> = Vec.new()
     if links.is_empty() { batch.errors.push("Paste one or more HTTP, MEGA or Snahp links") }
@@ -269,7 +269,7 @@ fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, an
     batch
 }
 
-fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work } {
+fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) needs { Work } {
     loop {
         let task = tools.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
@@ -293,7 +293,7 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
 // channels. Only these borrows cross a fork. The owner stays on its thread.
 @inline
 fn supervise(origins: Origins, jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
-        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>,
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>,
         body: () -> Result<(), Fault>) needs { Work, std.tasks.Tasks } fails { Fault } {
     scope {
         // Session admits at most one inspection and one extraction. Neither
@@ -303,7 +303,7 @@ fn supervise(origins: Origins, jobs: std.sync.Channel<Fetch>, tools: std.sync.Ch
         let lanes = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..LANES { lanes.push_linear(fork { transfer(origins, jobs, updates, cancel) }) }
         let outcome = body()
-        let _ = cancel.with({ mut ids => ids.insert(std.u64.MAX) })
+        let _ = cancel.with({ mut state => state.ids.insert(std.u64.MAX) })
         jobs.close()
         tools.close()
         answers.close()

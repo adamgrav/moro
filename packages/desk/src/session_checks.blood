@@ -174,7 +174,7 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
 
 fn exercise_workers(origin: str, mode: str, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
-        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) needs { Work, Library, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { snahp: origin.clone(), mega: origin.clone() }, jobs, tools, updates, answers, cancel) {
         try exercise(mut s, bus, db, mut vault, origin, mode)
     }?

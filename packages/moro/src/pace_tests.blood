@@ -56,3 +56,28 @@ test "extreme gaps saturate and backwards time adds nothing" {
     assert q.take(250000999, 65536, 1000000) == 16383
     assert q.take(250000999, 65536, 1) == 0
 }
+
+test "reservations queue four reads fairly without losing fractional credit" {
+    let p = moro.Pace {}
+    assert moro.Pace.window(1) == 819 && moro.Pace.window(std.u64.MAX) == 262144
+    let rate: u64 = 65536
+    let bytes = moro.Pace.window(rate)
+    let now: u64 = 1000000000
+    assert p.take(now, rate, 16384) == 16384
+    for i in 1..=4 {
+        let delay = p.reserve(now, rate, bytes)
+        assert delay == (i * bytes * 1000000000 + rate - 1) / rate
+        assert delay <= 50000000
+    }
+    assert p.reserve(now, 0, 1) == 0
+    assert p.reserve(now, rate, 1) == 0
+}
+
+test "reservation delay handles short reads, a rate change, and the clock ceiling" {
+    let p = moro.Pace {}
+    assert p.take(10, 65536, 16384) == 16384
+    assert p.reserve(10, 65536, 1) == 15259
+    assert p.reserve(11, 1048576, 1) == 0
+    assert p.take(std.u64.MAX - 10, 65536, 16384) == 16384
+    assert p.reserve(std.u64.MAX - 10, 65536, 1) == 10
+}

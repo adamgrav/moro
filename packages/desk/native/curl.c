@@ -17,6 +17,7 @@ typedef struct {
     nfds_t count, allocated;
     uint64_t deadline;
     int running;
+    size_t read_limit;
 } Pool;
 
 static uint64_t now_ms(void) {
@@ -104,7 +105,8 @@ void moro_net_exit(void) { curl_global_cleanup(); }
 static size_t receive(char *bytes, size_t size, size_t count, void *ctx) {
     Stream *s = ctx;
     if (size != 1 || count > s->capacity) return 0;
-    if (count > s->capacity - s->used) {
+    if (count > s->capacity - s->used ||
+        (s->pool->read_limit && s->used + count > s->pool->read_limit)) {
         s->paused = 1;
         return CURL_WRITEFUNC_PAUSE;
     }
@@ -248,6 +250,15 @@ int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
     }
     if (!s->done && !s->pool->running) return -2;
     return s->done;
+}
+
+// A limited read also bounds prefetch on peers sharing this pump. Allow
+// one whole libcurl callback even when the caller wants a smaller slice.
+int moro_net_slice(Stream *s, uint8_t *out, size_t capacity) {
+    s->pool->read_limit = capacity < CURL_MAX_WRITE_SIZE ? CURL_MAX_WRITE_SIZE : capacity;
+    int result = moro_net_next(s, out, capacity);
+    s->pool->read_limit = 0;
+    return result;
 }
 
 const char *moro_net_endpoint(Stream *s) {

@@ -1,0 +1,57 @@
+namespace desk
+
+// Cancellation and pacing use the same lock. An unrestricted transfer only
+// needs its usual cancellation check. No worker holds this lock across I/O.
+struct WorkerState {
+    ids: Set<u64> = Set.new()
+    rate: u64 = 0
+    pace: moro.Pace = moro.Pace {}
+}
+
+fn WorkerState.stopped(state: WorkerState, id: u64) -> bool {
+    state.ids.contains(id) || state.ids.contains(std.u64.MAX)
+}
+
+fn Bus.limit(bus: Bus, bytes_per_second: u64) {
+    bus.cancel.with { mut state =>
+        if state.rate != bytes_per_second {
+            state.rate = bytes_per_second
+            state.pace = moro.Pace {}
+        }
+    }
+}
+
+@derive(Copy)
+enum Claim { Poll, Received { rate: u64, bytes: u64 } }
+
+@derive(Copy)
+struct Permit { stopped: bool = false, rate: u64 = 0, delay: u64 = 0 }
+
+fn permit(cancel: std.sync.Mutex<WorkerState>, id: u64, claim: Claim) -> Permit needs { std.sys.Clock } {
+    cancel.with { mut state =>
+        match claim {
+            .Poll => Permit { stopped: state.stopped(id), rate: state.rate }
+            .Received { rate, bytes } => {
+                // A concurrent change applies to the next read. A large
+                // read at the old rate must never stall a newly slow lane.
+                if rate != state.rate { Permit {} }
+                else { Permit { delay: state.pace.reserve(std.sys.Clock.now(), rate, bytes) } }
+            }
+        }
+    }
+}
+
+// Account only successful payload reads. No charge for silent sockets,
+// metadata, a retained prefix, or unused room in a short final read.
+fn Wire.payload(w: Wire, mut buf: std.bytes.Bytes, check: Claim -> Permit) -> i32 needs { Curl, std.sys.Clock } fails { Fault } {
+    let grant = check(.Poll)
+    if grant.stopped { fail canceled() }
+    if grant.rate == 0 { return w.next(mut buf) }
+    let cap = std.num.min(WINDOW, moro.Pace.window(grant.rate))
+    let n = Curl.slice(w.raw, mut buf.slice_mut(0, cap))
+    if n > 0 {
+        let delay = check(.Received { rate: grant.rate, bytes: n.to_u64() }).delay
+        if delay != 0 { std.sys.Clock.sleep(std.time.Duration { ns: delay.to_i64() }) }
+    }
+    n
+}

@@ -87,6 +87,17 @@ fn write_block(fd: std.os.Fd, offset: u64, block: [u8]) needs { Disk, std.sys.Fs
 }
 
 fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+    fetch_http(url, stage, { _ => Permit { stopped: stopped() } }, progress)?
+}
+
+fn Wire.read_payload(w: Wire, mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
+    loop {
+        let count = w.payload(mut buf, check)?
+        if count != 0 { return read_result(count)? }
+    }
+}
+
+fn fetch_http(url: str, stage: Stage, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let fd = stage.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let checkpoint = "${stage.dir}/validator"
@@ -99,7 +110,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
     defer Wire.close(move wire)
     let buf = std.bytes.Bytes.zeroed(WINDOW)
     let resume = bytes > 0 && !validator.is_empty()
-    if resume { previous.verify(fd, length_on_disk, stopped)? }
+    if resume { previous.verify(fd, length_on_disk, { => check(.Poll).stopped })? }
     // A crash can land after the last write but before publication. Request
     // the final byte again so the usual strong-validator checks still apply.
     let start = if bytes > 0 && bytes == previous.size { bytes - 1 } else { bytes }
@@ -107,7 +118,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
         let range = if resume { "$start-" } else { "" }
         let header = if resume { "If-Range: $validator" } else { "" }
         wire.start(Request { url: url.clone(), range, header, follow: true })?
-        let n = wire.read(mut buf, stopped)?
+        let n = wire.read_payload(mut buf, check)?
         let status = wire.status()
         let endpoint = digest(Curl.endpoint(wire.raw) ?? fail fault("Missing response address"))
         let tag = moro.strong_tag(wire.header(c"ETag"))
@@ -179,7 +190,7 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
                 progress(offset, total)
                 reported = now
             }
-            n = wire.read(mut buf, stopped)?
+            n = wire.read_payload(mut buf, check)?
         }
         if expected.is_some() && offset != total { fail temporary() }
         io(try std.sys.Fs.sync(fd, .Ordered))?

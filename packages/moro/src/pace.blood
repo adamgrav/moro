@@ -25,13 +25,7 @@ pub fn Pace.take(mut p: Pace, now: u64, rate: u64, wanted: u64) -> u64 {
         p.fraction = 0
         return wanted
     }
-    let normalized = if rate < MIN_RATE {
-        MIN_RATE
-    } else if rate > MAX_RATE {
-        MAX_RATE
-    } else {
-        rate
-    }
+    let normalized = std.num.clamp(rate, MIN_RATE, MAX_RATE)
     let burst = std.num.min(normalized / 4, MAX_BURST)
     if !p.ready || p.rate != normalized {
         p.ready = true
@@ -58,4 +52,25 @@ pub fn Pace.take(mut p: Pace, now: u64, rate: u64, wanted: u64) -> u64 {
     let granted = std.num.min(wanted, p.tokens)
     p.tokens -= granted
     granted
+}
+
+// Limit each in-flight read to 12.5 ms of the shared budget. With four
+// workers a lane waits at most 50 ms for its turn, even at the lowest rate.
+pub fn Pace.window(rate: u64) -> u64 {
+    if rate == 0 { return MAX_BURST }
+    std.num.min(std.num.clamp(rate, MIN_RATE, MAX_RATE) / 80, MAX_BURST)
+}
+
+// Reserve one completed read in arrival order. Advancing the bucket to a
+// future instant gives each caller a deadline without a polling race. The
+// caller releases the lock before sleeping for the returned nanoseconds.
+pub fn Pace.reserve(mut p: Pace, now: u64, rate: u64, bytes: u64) -> u64 {
+    assert rate == 0 || bytes <= Pace.window(rate)
+    let owed = bytes - p.take(now, rate, bytes)
+    if owed > 0 {
+        let wait = (owed * NANOS - p.fraction + p.rate - 1) / p.rate
+        let at = p.last + std.num.min(wait, std.u64.MAX - p.last)
+        let _ = p.take(at, rate, owed)
+    }
+    p.last - now
 }

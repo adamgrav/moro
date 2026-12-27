@@ -80,7 +80,7 @@ fn launch() needs { Interface, Work, std.tasks.Tasks } fails { Fault } {
 
 fn operate(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault,
         jobs: std.sync.Channel<Fetch>, tools: std.sync.Channel<RequestWork>, updates: std.sync.Channel<Update>,
-        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<Set<u64>>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
+        answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { notify: true }, jobs, tools, updates, answers, cancel) {
         try events(mut ui, mut s, bus, db, mut vault)
     }?

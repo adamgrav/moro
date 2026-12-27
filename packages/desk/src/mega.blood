@@ -129,7 +129,7 @@ fn mega(api: str, source: Source, stage: Stage, stopped: () -> bool, progress: (
 fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let w = Wire.open()?
     defer Wire.close(move w)
-    fetch_mega(w, api, source, stage, plan, stopped, progress)?
+    fetch_mega(w, api, source, stage, plan, { _ => Permit { stopped: stopped() } }, progress)?
 }
 
 // Only MEGA requests share this worker-local connection cache. Open a new
@@ -147,7 +147,7 @@ fn MegaConnections.reset(mut c: MegaConnections) needs { Curl } {
     c.root = 0
 }
 
-fn MegaConnections.download(mut c: MegaConnections, api: str, job: Fetch, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+fn MegaConnections.download(mut c: MegaConnections, api: str, job: Fetch, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     if c.route != job.plan.route { c.reset(); c.route = job.plan.route }
     if c.root == 0 {
         c.root = Curl.open()
@@ -158,13 +158,13 @@ fn MegaConnections.download(mut c: MegaConnections, api: str, job: Fetch, stoppe
     if raw == 0 { fail fault("Couldn't open another network stream") }
     let w = Wire { raw }
     defer Wire.close(move w)
-    fetch_mega(w, api, job.source, job.stage, job.plan, stopped, progress)?
+    fetch_mega(w, api, job.source, job.stage, job.plan, check, progress)?
 }
 
-fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let raw = unpack(source.key)?
     let key = FileKey.open(raw.view_of())?
-    let info = ticket(w, api, source, key, true, stopped)?
+    let info = ticket(w, api, source, key, true, { => check(.Poll).stopped })?
     let fd = stage.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let existing = io(try std.sys.Fs.stat_fd(fd))?.len
@@ -178,7 +178,7 @@ fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, 
     let reported = std.sys.Clock.now()
     // Rebuild the tag from disk. No untrusted saved cryptographic state.
     while pos < size && pos + target <= existing && existing <= size {
-        if stopped() { fail canceled() }
+        if check(.Poll).stopped { fail canceled() }
         part.clear()
         if io(try std.sys.Fs.read_at(fd, pos, target, mut part))? != target || part.len() != target {
             fail fault("Couldn't check the partial file")
@@ -212,7 +212,7 @@ fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, 
         }
         let storage = Storage.open(streams.view_of(), info, start, ranges)?
         let buf = std.bytes.Bytes.zeroed(WINDOW)
-        let n = storage.read(streams.view_of(), mut buf, stopped)?
+        let n = storage.read(streams.view_of(), mut buf, check)?
         if n == 0 { fail temporary() }
         // The first progress event also confirms storage has accepted this transfer.
         progress(start, size)
@@ -242,7 +242,7 @@ fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, 
                 progress(pos + fill, size)
                 reported = now
             }
-            n = storage.read(streams.view_of(), mut buf, stopped)?
+            n = storage.read(streams.view_of(), mut buf, check)?
         }
         if pos != size { fail temporary() }
         if storage.tail < size && !ranges.recheck {

@@ -8,6 +8,7 @@ pub shareable extern service Curl {
     fn close(raw: u64) = "moro_net_free";
     fn start(raw: u64, url: std.ffi.CStr, range: std.ffi.CStr, header: std.ffi.CStr, post: std.ffi.CStr, follow: i32, cookies: i32, secure: i32) -> i32 = "moro_net_begin";
     fn next(raw: u64, mut out: [u8]) -> i32 = "moro_net_next";
+    fn slice(raw: u64, mut out: [u8]) -> i32 = "moro_net_slice";
     fn endpoint(raw: u64) -> Option<str> = "moro_net_endpoint";
     fn status(raw: u64) -> i64 = "moro_net_status";
     fn timing(raw: u64, mut body_us: u64) -> u64 = "moro_net_timing";
