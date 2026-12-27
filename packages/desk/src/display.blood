@@ -8,10 +8,13 @@ fn disclosure(view: u64, x: f64, h: f64, tag: u64, name: str, closed: bool, t: T
 }
 
 fn tickbox(parent: u64, x: f64, h: f64, tag: u64, name: str, count: u64, picked: u64) needs { Mac } {
-    let check = make(c"NSButton")
-    set(check, c"setTitle:", ns(""))
-    set(check, c"setButtonType:", 3)
-    set(check, c"setAllowsMixedState:", 1)
+    let check = control(parent, "check", { =>
+        let b = make(c"NSButton")
+        set(b, c"setTitle:", ns(""))
+        set(b, c"setButtonType:", 3)
+        set(b, c"setAllowsMixedState:", 1)
+        b
+    })
     set(check, c"setState:", if picked == 0 { 0 } else if count == picked { 1 } else { std.u64.MAX })
     set(check, c"setEnabled:", if count == 0 { 0 } else { 1 })
     set(check, c"setAccessibilityLabel:", ns("Select $name"))
@@ -328,8 +331,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         }
     }
     let right = if blocked { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
-    g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, name)
-    set(g.target, c"setTransparent:", 1)
+    g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, name, true)
     g.update(s, row, stash, w, st, status, name)
     if find_parts { let _ = native_button(parent, frame(w - 339.0, 4.0, 126.0, 30.0), tag + 6, "Find Parts…") }
     tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)

@@ -56,18 +56,12 @@ fn view(parent: u64) -> u64 needs { Mac } {
 fn frame(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
 fn at(obj: u64, r: Rect) needs { Mac } { place(obj, r.x, r.y, r.w, r.h) }
 fn box(parent: u64, r: Rect, tint: u64, radius: f64) -> u64 needs { Mac } {
-    let obj = view(parent)
+    let obj = control(parent, "box", { => make(c"MoroView") })
+    add(parent, obj)
+    set(obj, c"setHidden:", 0)
     at(obj, r)
     paint(obj, tint, radius)
     obj
-}
-
-fn erase(parent: u64) needs { Mac } {
-    let list = get(parent, c"subviews")
-    for i in 0..get(list, c"count") {
-        let _ = i
-        act(get(get(parent, c"subviews"), c"lastObject"), c"removeFromSuperview")
-    }
 }
 
 fn font(size: f64, weight: f64) -> u64 needs { Mac } {
@@ -80,7 +74,8 @@ fn text_style(obj: u64, size: f64, weight: f64, tint: u64) needs { Mac } {
 }
 
 fn label(parent: u64, r: Rect, text: str, size: f64, weight: f64, tint: u64) -> u64 needs { Mac } {
-    let obj = one(Mac.cls(c"NSTextField"), c"labelWithString:", ns(text))
+    let obj = control(parent, "label", { => one(Mac.cls(c"NSTextField"), c"labelWithString:", ns("")) })
+    set(obj, c"setStringValue:", ns(text))
     text_style(obj, size, weight, tint)
     set(obj, c"setLineBreakMode:", 4)
     set(obj, c"setMaximumNumberOfLines:", 1)
@@ -104,7 +99,8 @@ fn glyph(name: str, points: f64, weight: f64) -> u64 needs { Mac } {
 }
 
 fn picture(parent: u64, r: Rect, image: u64) -> u64 needs { Mac } {
-    let obj = one(Mac.cls(c"NSImageView"), c"imageViewWithImage:", image)
+    let obj = control(parent, "image", { => one(Mac.cls(c"NSImageView"), c"imageViewWithImage:", image) })
+    set(obj, c"setImage:", image)
     at(obj, r)
     add(parent, obj)
     obj
@@ -121,11 +117,15 @@ fn connect(obj: u64, tag: u64) needs { Mac } {
     set(obj, c"setTag:", tag)
 }
 
-fn button(parent: u64, r: Rect, tag: u64, hint: str) -> u64 needs { Mac } {
-    let btn = make(c"NSButton")
-    set(btn, c"setTitle:", ns(""))
-    set(btn, c"setBordered:", 0)
-    set(btn, c"setButtonType:", 5)
+fn button(parent: u64, r: Rect, tag: u64, hint: str, invisible: bool) -> u64 needs { Mac } {
+    let btn = control(parent, if invisible { "hit" } else { "tool" }, { =>
+        let b = make(c"NSButton")
+        set(b, c"setTitle:", ns(""))
+        set(b, c"setBordered:", 0)
+        set(b, c"setButtonType:", 5)
+        if invisible { set(b, c"setTransparent:", 1) }
+        b
+    })
     set(btn, c"setAccessibilityLabel:", ns(hint))
     connect(btn, tag)
     at(btn, r)
@@ -134,12 +134,11 @@ fn button(parent: u64, r: Rect, tag: u64, hint: str) -> u64 needs { Mac } {
 }
 
 fn hit(parent: u64, r: Rect, tag: u64, title: str) needs { Mac } {
-    let btn = button(parent, r, tag, title)
-    set(btn, c"setTransparent:", 1)
+    let _ = button(parent, r, tag, title, true)
 }
 
 fn tool(parent: u64, r: Rect, tag: u64, name: str, hint: str, tint: u64) needs { Mac } {
-    let btn = button(parent, r, tag, hint)
+    let btn = button(parent, r, tag, hint, false)
     set(btn, c"setImage:", glyph(name, 15.0, 0.1))
     set(btn, c"setContentTintColor:", colour(tint))
     set(btn, c"setToolTip:", ns(hint))

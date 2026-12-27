@@ -67,7 +67,8 @@ fn window_endurance(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
         let pool = Mac.pool()
         defer Mac.pop(pool)
         if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
-        if ui.sheet.mode != .Closed || s.blocked() { fail fault("Unexpected dialog or blocked queue") }
+        if s.blocked() { fail fault("Test queue blocked: ${s.store_error}") }
+        if ui.sheet.mode != .Closed { fail fault("Unexpected dialog") }
         if !run.ready(s)? { continue }
         if !s.q.stash.is_empty() {
             assert ui.list.stash && s.q.stash.len() == 3 && ui.list.indices.len() == 3

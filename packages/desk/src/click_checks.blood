@@ -37,7 +37,51 @@ priv fn key_with_flags(win: u64, code: u16, flags: u64, repeat: bool) -> u64 nee
         10, 0.0, 0.0, flags, 0.0, get(win, c"windowNumber"), 0, chars, chars, if repeat { 1 } else { 0 }, code)
 }
 
+// Recycle a nested control set across an autorelease boundary, including
+// the mixed and disabled states a review row can inherit while scrolling.
+priv fn control_check(root: u64) needs { Mac } {
+    let pane = view(root)
+    defer act(pane, c"removeFromSuperview")
+    erase(pane)
+    let r = frame(0.0, 0.0, 160.0, 26.0)
+    let pool = Mac.pool()
+    let card = box(pane, r, 0x222222, 8.0)
+    set(card, c"setToolTip:", ns("Old tooltip"))
+    let text = label(card, r, "Old name", 11.0, 0.1, 0xff0000)
+    set(text, c"setAlignment:", 2)
+    tickbox(card, 0.0, r.h, CHOOSE, "Old item", 2, 1)
+    let check = locate(card, CHOOSE)
+    assert check != 0 && get(check, c"state") == std.u64.MAX
+    let tap = button(card, r, HOLD_ALL, "Old command", true)
+    set(tap, c"setToolTip:", ns("Old path"))
+    let icon = picture(card, r, glyph("plus", 12.0, 0.1))
+    set(icon, c"setContentTintColor:", colour(0xff0000))
+    erase(pane)
+    Mac.pop(pool)
+    assert get(card, c"toolTip") == 0 && label_value(text).is_empty()
+    assert get(tap, c"target") == 0 && get(tap, c"tag") == 0
+    assert get(icon, c"image") == 0 && get(icon, c"contentTintColor") == 0
+    let next = box(pane, r, 0xeeeeee, 0.0)
+    assert next == card && get(get(next, c"subviews"), c"count") == 0
+    assert label(next, r, "New name", 14.0, 0.2, 0x333333) == text
+    assert get(text, c"alignment") == 4 && label_value(text) == "New name"
+    tickbox(next, 0.0, r.h, CHOOSE + 1, "New item", 0, 0)
+    assert locate(next, CHOOSE + 1) == check && locate(next, CHOOSE) == 0
+    assert get(check, c"state") == 0 && get(check, c"isEnabled") == 0
+    assert string(get(check, c"accessibilityLabel")) == "Select New item"
+    assert button(next, r, SETTINGS, "New command", true) == tap
+    assert get(tap, c"toolTip") == 0 && get(tap, c"isTransparent") != 0
+    assert string(get(tap, c"accessibilityLabel")) == "New command"
+    assert picture(next, r, glyph("minus", 12.0, 0.1)) == icon && get(icon, c"image") != 0
+    set(tap, c"performClick:", 0)
+    assert pop_action() == SETTINGS
+    erase(pane)
+    tickbox(pane, 0.0, r.h, CHOOSE, "Other row", 1, 1)
+    assert locate(pane, CHOOSE) != check
+}
+
 fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, origin: str) needs { Interface } fails { Fault } {
+    control_check(ui.root)
     set(ui.search, c"setStringValue:", ns("  "))
     ui.show(mut s)
     assert ui.list.query.is_empty() && locate(ui.empty, ADD) != 0

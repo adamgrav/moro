@@ -1,0 +1,74 @@
+namespace desk
+
+// Rebuilding a window hierarchy can leave AppKit observation records behind.
+// Each redraw root owns a small pool per kind of child, bounded by the most
+// it has displayed at once. Nested boxes own their own children. No control
+// travels between parents. Editors and persistent views are never enrolled.
+priv fn bins(parent: u64) -> u64 needs { Mac } {
+    Mac.lookup(parent, Mac.sel(c"moroControlBins"))
+}
+
+priv fn open_bins(parent: u64) -> u64 needs { Mac } {
+    let pool = make(c"NSMutableDictionary")
+    Mac.associate(parent, Mac.sel(c"moroControlBins"), pool, 1)
+    pool
+}
+
+fn control(parent: u64, kind: str, build: () -> u64) -> u64 needs { Mac } {
+    let pool = bins(parent)
+    if pool == 0 {
+        if Mac.lookup(parent, Mac.sel(c"moroControlKind")) == 0 { return build() }
+        pool = open_bins(parent)
+    }
+    let key = ns(kind)
+    let bin = one(pool, c"objectForKey:", key)
+    if bin == 0 {
+        bin = make(c"NSMutableArray")
+        let _ = Mac.two(pool, Mac.sel(c"setObject:forKey:"), bin, key)
+    }
+    let obj = get(bin, c"lastObject")
+    if obj != 0 {
+        // Keep the child alive until it is back in its superview.
+        let saved = auto(get(obj, c"retain"))
+        act(bin, c"removeLastObject")
+        return saved
+    }
+    let fresh = build()
+    Mac.associate(fresh, Mac.sel(c"moroControlKind"), key, 1)
+    fresh
+}
+
+priv fn reset_control(child: u64) needs { Mac } {
+    set(child, c"setToolTip:", 0)
+    if one(child, c"isKindOfClass:", Mac.cls(c"MoroView")) != 0 {
+        if bins(child) != 0 { erase(child) }
+    } else if one(child, c"isKindOfClass:", Mac.cls(c"NSTextField")) != 0 {
+        set(child, c"setStringValue:", ns(""))
+        set(child, c"setAlignment:", 4)
+    } else if one(child, c"isKindOfClass:", Mac.cls(c"NSImageView")) != 0 {
+        set(child, c"setImage:", 0)
+        set(child, c"setContentTintColor:", 0)
+    } else {
+        set(child, c"setAccessibilityLabel:", 0)
+        set(child, c"setTitle:", ns(""))
+        set(child, c"setImage:", 0)
+        set(child, c"setTarget:", 0)
+        set(child, c"setAction:", 0)
+        set(child, c"setTag:", 0)
+        set(child, c"setState:", 0)
+        set(child, c"setEnabled:", 1)
+    }
+}
+
+fn erase(parent: u64) needs { Mac } {
+    let pool = bins(parent)
+    if pool == 0 { pool = open_bins(parent) }
+    loop {
+        let child = get(get(parent, c"subviews"), c"lastObject")
+        if child == 0 { return }
+        let key = Mac.lookup(child, Mac.sel(c"moroControlKind"))
+        if key != 0 { set(one(pool, c"objectForKey:", key), c"addObject:", child) }
+        act(child, c"removeFromSuperview")
+        if key != 0 { reset_control(child) }
+    }
+}

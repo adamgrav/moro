@@ -69,7 +69,7 @@ struct Sheet {
 }
 
 fn native_button(parent: u64, r: Rect, tag: u64, title: str) -> u64 needs { Mac } {
-    let btn = make(c"NSButton")
+    let btn = control(parent, "push", { => make(c"NSButton") })
     set(btn, c"setBezelStyle:", 1)
     set(btn, c"setTitle:", ns(title))
     connect(btn, tag)
