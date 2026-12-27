@@ -36,6 +36,7 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
 
 fn Window.filter(mut ui: Window, page: u64) needs { Mac } {
     ui.last_click = 0
+    ui.list.clear_batch()
     ui.list.page = page
     ui.list.collection = ""
     ui.list.selected_folder = ""
@@ -248,6 +249,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     }
     if ui.sheet.mode != .Closed { ui.sheet_action(mut s, bus, db, mut vault, action)?; return }
     s.changed = true
+    if !ui.list.stash && !s.blocked() && ui.queue_action(mut s, bus, db, action)? { return }
     if action == DOWNLOADS || action == STASH {
         ui.page(action == STASH)
         s.paste_batch = 0
@@ -354,7 +356,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             s.control(bus, db, all, .Clear)?
         }
     } else if action == HELP {
-        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching Stash files\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
+        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching files\n⇧↑ ↓   Extend selection\n⌘-click   Toggle a download\nDrag   Reorder downloads\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
     } else if action >= COLLECTION && ui.list.stash {
         let index = action - COLLECTION
         if index < ui.list.collections.len() {

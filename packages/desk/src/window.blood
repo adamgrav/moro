@@ -20,6 +20,7 @@ struct Window {
     height: f64 = 0.0
     header_key: str = ""
     footer_key: str = ""
+    drag: QueueDrag = QueueDrag {}
     sheet: Sheet = Sheet {}
     status: StatusMenu = StatusMenu {}
     last_click: u64 = 0
@@ -177,6 +178,7 @@ fn Session.combined_rate(s: Session) -> u64 needs { std.sys.Clock } {
 }
 
 fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Timer, std.sys.Clock } {
+    if !s.blocked() && !ui.list.stash && !ui.list.batch.ids.is_empty() { ui.selection_footer(t); return }
     let pane = ui.footer
     let w = ui.width
     let list = ui.list

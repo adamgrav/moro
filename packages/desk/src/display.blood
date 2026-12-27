@@ -48,6 +48,11 @@ struct Summary {
     unknown: bool = false
 }
 
+fn List.highlighted(list: List, q: Queue, row: moro.Branch, st: Summary) -> bool {
+    if list.stash || list.batch.ids.is_empty() { return list.current(q, row) }
+    st.selected > 0 && st.selected == st.files
+}
+
 fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
     let stat = Summary {}
     let n = if row.folder() { row.members.len() } else { 1 }
@@ -66,6 +71,7 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
             if e.state == .Blocked { stat.issues += 1 }
         } else {
             let j = q.jobs[i]
+            if list.batch.ids.contains(j.id) { stat.selected += 1 }
             stat.size += std.num.min(j.size, std.u64.MAX - stat.size)
             if j.phase == .Busy { stat.live.push(i) }
             else { stat.bytes += std.num.min(j.bytes, std.u64.MAX - stat.bytes) }
@@ -249,7 +255,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     let tag = ROW + slot * 10
     let i = row.index
     let folder = row.folder()
-    let selected = list.current(s.q, row)
+    let selected = list.highlighted(s.q, row, st)
     let stash = list.stash
     let blocked = stash && !folder && s.q.stash[i].state != .Ready
     let closed = list.closed(row.key)
@@ -389,7 +395,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let st = list.row_summary(s.q, index)
         let branch = list.tree.rows[index]
         let i = branch.index
-        let selected = list.current(s.q, branch)
+        let selected = list.highlighted(s.q, branch, st)
         let name = if branch.section { branch.name.clone() }
             else if branch.folder() && list.stash { folder_title(branch, s.q.stash[i].ancestor, s.q.stash[i].group) }
             else if branch.folder() { folder_title(branch, "", s.q.jobs[i].group) }

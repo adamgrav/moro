@@ -1,0 +1,243 @@
+namespace desk
+
+const QUEUE_PAUSE: u64 = 200
+const QUEUE_RESUME: u64 = 201
+const QUEUE_END: u64 = 202
+const QUEUE_CLEAR: u64 = 203
+const QUEUE_DROP: u64 = 204
+
+// Both selection and drag survive slot recycling. Folder gestures capture
+// the matching jobs now, never children which arrive after the gesture.
+struct QueueAnchor { id: u64 = 0, key: str = "" }
+
+fn QueueAnchor.matches(anchor: QueueAnchor, q: Queue, row: moro.Branch) -> bool {
+    if row.folder() { return anchor.key == row.key }
+    !row.section && anchor.id == q.jobs[row.index].id
+}
+
+struct QueueSelection {
+    ids: Set<u64> = Set.new()
+    owners: Map<u64, str> = Map.new()
+    anchor: QueueAnchor = QueueAnchor {}
+    pause: bool = false
+    resume: bool = false
+    movable: bool = false
+}
+
+fn QueueSelection.contains(pick: QueueSelection, q: Queue, row: moro.Branch) -> bool {
+    if pick.ids.is_empty() || row.section { return false }
+    if !row.folder() { return pick.ids.contains(q.jobs[row.index].id) }
+    for i in row.members { if !pick.ids.contains(q.jobs[i].id) { return false } }
+    true
+}
+
+fn QueueSelection.choose(mut pick: QueueSelection, q: Queue, row: moro.Branch, remove: bool) {
+    let n = if row.folder() { row.members.len() } else { 1 }
+    for k in 0..n {
+        let id = q.jobs[if row.folder() { row.members[k] } else { row.index }].id
+        if remove {
+            let _ = pick.ids.remove(id)
+            let _ = pick.owners.remove(id)
+        } else if pick.ids.insert(id) && row.folder() { pick.owners.insert(id, row.key.clone()) }
+    }
+}
+
+// Prune on structural changes only. A filter may narrow a batch, never
+// broaden it to newly matching or previously hidden jobs.
+fn QueueSelection.refresh(mut pick: QueueSelection, q: Queue, indices: [u64]) {
+    if pick.ids.is_empty() { return }
+    let keep: Set<u64> = Set.new()
+    pick.pause = false
+    pick.resume = false
+    pick.movable = false
+    for i in indices {
+        let j = q.jobs[i]
+        if j.removing || !pick.ids.contains(j.id) { continue }
+        let _ = keep.insert(j.id)
+        if j.phase == .Busy || j.phase == .Queued || j.phase == .Waiting { pick.pause = true }
+        if j.phase == .Paused { pick.resume = true }
+        if j.movable() { pick.movable = true }
+    }
+    pick.owners.retain({ id, _ => keep.contains(id) })
+    pick.ids = move keep
+}
+
+fn List.clear_batch(mut list: List) {
+    if list.batch.ids.is_empty() { return }
+    list.summaries.clear()
+    list.batch = QueueSelection {}
+}
+
+fn List.anchor(list: List) -> QueueAnchor { QueueAnchor { id: list.selected, key: list.selected_folder.clone() } }
+
+fn List.extend(mut list: List, q: Queue, index: u64, flags: u64, move anchor: QueueAnchor) {
+    let range = flags & 131072 != 0
+    let additive = flags & 1048576 != 0
+    list.summaries.clear()
+    if list.batch.ids.is_empty() {
+        list.batch.anchor = move anchor
+        if additive && list.selection(q) is .Some(i) { list.batch.choose(q, list.tree.rows[i], false) }
+    }
+    if range {
+        let start = std.u64.MAX
+        let end: u64 = 0
+        for p in 0..list.tree.visible.len() {
+            let i = list.tree.visible[p]
+            if list.batch.anchor.matches(q, list.tree.rows[i]) { start = p }
+            if index == i { end = p }
+        }
+        if start == std.u64.MAX { start = end; list.batch.anchor = QueueAnchor {} }
+        if !additive { list.batch.ids.clear(); list.batch.owners.clear() }
+        for p in std.num.min(start, end)..(std.num.max(start, end) + 1) {
+            let row = list.tree.rows[list.tree.visible[p]]
+            if row.section || (row.folder() && !list.closed(row.key) && p != start && p != end) { continue }
+            list.batch.choose(q, row, false)
+        }
+    } else {
+        let remove = list.batch.contains(q, list.tree.rows[index])
+        list.batch.choose(q, list.tree.rows[index], remove)
+    }
+    list.focus(q, index)
+    if !range || (list.batch.anchor.id == 0 && list.batch.anchor.key.is_empty()) {
+        list.batch.anchor = list.anchor()
+    }
+    list.batch.refresh(q, list.indices)
+    if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
+}
+
+fn Window.queue_key(mut ui: Window, q: Queue, code: u64, flags: u64) -> bool needs { Mac } {
+    let cmd = flags & 1048576 != 0
+    if cmd && code == 0 {
+        ui.last_click = 0
+        ui.list.clear_batch()
+        for i in ui.list.indices { let _ = ui.list.batch.ids.insert(q.jobs[i].id) }
+        ui.list.batch.refresh(q, ui.list.indices)
+        if ui.list.selection(q).is_none() { ui.list.step(q, false) }
+        ui.list.batch.anchor = ui.list.anchor()
+        ui.list.summaries.clear()
+        return true
+    }
+    if !cmd && (code == 125 || code == 126) {
+        ui.last_click = 0
+        let anchor = ui.list.anchor()
+        ui.list.step(q, code == 126)
+        if flags & 131072 == 0 { ui.list.clear_batch() }
+        else if ui.list.selection(q) is .Some(i) { ui.list.extend(q, i, flags, move anchor) }
+        return true
+    }
+    if !cmd && code == 53 && !ui.list.batch.ids.is_empty() {
+        ui.list.clear_batch()
+        ui.list.selected = 0
+        ui.list.selected_folder = ""
+        return true
+    }
+    false
+}
+
+fn Window.selection_footer(mut ui: Window, t: Theme) needs { Mac } {
+    let pick = ui.list.batch
+    let key = "batch/${pick.ids.len()}/${pick.pause}/${pick.resume}/${pick.movable}"
+    if key == ui.footer_key { return }
+    ui.footer_key = move key
+    let pane = ui.footer
+    let w = ui.width
+    erase(pane)
+    paint(pane, t.side, 0.0)
+    let _ = box(pane, frame(0.0, 0.0, w, 1.0), t.rule, 0.0)
+    caption(pane, frame(23.0, 19.0, w - 560.0, 20.0), "${pick.ids.len()} selected", 13.0, 0.25, t.ink)
+    tool(pane, frame(w - 56.0, 11.0, 34.0, 32.0), FORGET, "trash", "Remove selected downloads…", t.red)
+    let x = w - 72.0
+    if pick.movable {
+        pill(pane, frame(x - 109.0, 12.0, 109.0, 31.0), QUEUE_END, "Move to End", t, false)
+        pill(pane, frame(x - 235.0, 12.0, 117.0, 31.0), PRIORITY, "Move to Front", t, false)
+        x -= 244.0
+    }
+    if pick.resume {
+        pill(pane, frame(x - 82.0, 12.0, 82.0, 31.0), QUEUE_RESUME, "Resume", t, false)
+        x -= 91.0
+    }
+    if pick.pause {
+        pill(pane, frame(x - 72.0, 12.0, 72.0, 31.0), QUEUE_PAUSE, "Pause", t, false)
+        x -= 81.0
+    }
+    pill(pane, frame(x - 66.0, 12.0, 66.0, 31.0), QUEUE_CLEAR, "Clear", t, false)
+}
+
+fn QueueSelection.menu(pick: QueueSelection, list: u64) needs { Mac } {
+    if pick.pause { item(list, "Pause Selection", QUEUE_PAUSE) }
+    if pick.resume { item(list, "Resume Selection", QUEUE_RESUME) }
+    if pick.movable { item(list, "Move to Front", PRIORITY); item(list, "Move to End", QUEUE_END) }
+    item(list, "Remove from Downloads (${pick.ids.len()})…", FORGET)
+}
+
+// A folder resume releases only its own pauses, including when a writer
+// is still acknowledging a stop. Explicit file selections remain independent.
+fn QueueSelection.jobs(pick: QueueSelection, q: Queue, resume: bool) -> Vec<u64> {
+    let held: Set<str> = Set.new()
+    if resume && !pick.owners.is_empty() {
+        for scope in q.group_pauses.values_view() { let _ = held.insert_str_view(scope) }
+        for id in q.group_pauses.keys_view() {
+            if pick.owners.get_view(id) is .Some(scope) { let _ = held.insert_str_view(scope) }
+        }
+    }
+    let jobs: Vec<u64> = Vec.new()
+    for i in 0..q.jobs.len() {
+        let j = q.jobs[i]
+        if !pick.ids.contains(j.id) || j.removing { continue }
+        if resume {
+            if j.phase != .Paused { continue }
+            if pick.owners.get_view(j.id) is .Some(scope) && held.contains(scope) {
+                if q.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { jobs.push(i) }
+                continue
+            }
+        }
+        jobs.push(i)
+    }
+    jobs
+}
+
+fn Window.queue_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, action: u64) -> bool needs { Interface } fails { Fault } {
+    if action == QUEUE_CLEAR {
+        ui.list.clear_batch()
+        ui.list.selected = 0
+        ui.list.selected_folder = ""
+        return true
+    }
+    if action == QUEUE_DROP {
+        let drag = std.mem.replace(mut ui.drag, QueueDrag {})
+        s.place_jobs(db, drag.ids, drag.before)?
+        ui.list.follow_move = true
+        ui.list.sort = 0
+        return true
+    }
+    let pick = ui.list.batch
+    if action == PRIORITY || action == QUEUE_END {
+        let before: Option<u64> = if action == PRIORITY { .Some(0) } else { .None }
+        if !pick.ids.is_empty() {
+            if !pick.movable { return true }
+            s.place_jobs(db, pick.ids, before)?
+        } else if ui.list.selection(s.q) is .Some(i) {
+            let single = QueueSelection {}
+            single.choose(s.q, ui.list.tree.rows[i], false)
+            s.place_jobs(db, single.ids, before)?
+        } else { return true }
+        ui.list.follow_move = true
+        ui.list.sort = 0
+        return true
+    }
+    if pick.ids.is_empty() { return false }
+    if action == FORGET {
+        let indices = pick.jobs(s.q, false)
+        if indices.is_empty() { return true }
+        let answer = get(s.removal_panel(indices)?, c"runModal")
+        if answer == 1001 { s.remove_group(bus, db, indices)? }
+        if answer == 1002 { s.control_as(bus, db, indices, .Pause, pick.owners)? }
+    } else if action == PRIMARY || action == QUEUE_PAUSE || action == QUEUE_RESUME {
+        let resume = action == QUEUE_RESUME || (action == PRIMARY && !pick.pause)
+        let indices = pick.jobs(s.q, resume)
+        if indices.is_empty() || (!resume && !pick.pause) { return true }
+        if resume { s.control(bus, db, indices, .Resume)? }
+        else { s.control_as(bus, db, indices, .Pause, pick.owners)? }
+    } else { return false }
+    true
+}

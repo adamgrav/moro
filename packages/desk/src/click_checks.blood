@@ -543,6 +543,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         else if mode == "active" || mode == "small" {
             try active_check(mut ui, mut s, bus, db, mut vault, origin, mode == "small")
         }
+        else if mode == "reorder" { try reorder_check(mut ui, mut s, bus, db, mut vault, origin) }
         else if mode == "idle" || mode == "idle-long" {
             try idle_check(mut ui, mut s, bus, db, mut vault, if mode == "idle" { 36000000000 } else { 190000000000 })
         }

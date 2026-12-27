@@ -1,0 +1,167 @@
+namespace desk
+
+struct QueueDrag {
+    down: bool = false
+    moving: bool = false
+    modified: bool = false
+    origin: Point = Point { x: 0.0, y: 0.0 }
+    edge: f64 = 0.0
+    next_scroll: u64 = 0
+    source: QueueAnchor = QueueAnchor {}
+    ids: Set<u64> = Set.new()
+    mark: u64 = 0
+    before: Option<u64> = .None
+}
+
+fn Window.stop_drag(mut ui: Window) needs { Mac } {
+    if ui.drag.mark != 0 { act(ui.drag.mark, c"removeFromSuperview") }
+    ui.drag = QueueDrag {}
+}
+
+// Only the invisible row body participates. Native disclosure, primary,
+// menu, scrollbar and Stash controls still receive normal AppKit events.
+fn Window.body_slot(ui: Window, point: Point) -> Option<u64> needs { Mac } {
+    let hit = Mac.pair(ui.root, Mac.sel(c"hitTest:"), point.x, point.y)
+    if one(hit, c"isKindOfClass:", Mac.cls(c"NSButton")) == 0 { return .None }
+    let tag = get(hit, c"tag")
+    if tag < ROW || tag >= CHOOSE || (tag - ROW) % 10 != 0 { return .None }
+    let slot = (tag - ROW) / 10
+    if slot >= ui.list.cells.len() || ui.list.cells[slot].signature.is_empty() { return .None }
+    .Some(slot)
+}
+
+fn Window.press_row(mut ui: Window, q: Queue, point: Point, flags: u64) -> bool needs { Mac } {
+    let .Some(slot) = ui.body_slot(point) else { return false }
+    let index = ui.list.cells[slot].index
+    let modified = flags & (131072 + 1048576) != 0
+    set(ui.id, c"makeFirstResponder:", 0)
+    if modified {
+        ui.last_click = 0
+        let anchor = ui.list.anchor()
+        ui.list.extend(q, index, flags, move anchor)
+    } else {
+        if !ui.list.batch.contains(q, ui.list.tree.rows[index]) { ui.list.clear_batch() }
+        ui.list.focus(q, index)
+    }
+    ui.drag = QueueDrag { down: true, modified, origin: point, source: ui.list.anchor() }
+    if ui.list.batch.contains(q, ui.list.tree.rows[index]) { ui.drag.ids = ui.list.batch.ids.clone() }
+    else if !ui.drag.modified {
+        for i in row_indices(ui.list.tree.rows[index]) { let _ = ui.drag.ids.insert(q.jobs[i].id) }
+    }
+    true
+}
+
+@derive(Copy)
+struct Insertion { before: Option<u64>, y: f64 }
+
+fn Window.insertion(ui: Window, q: Queue, point: Point) -> Option<Insertion> {
+    let y = ui.height - point.y - TOP
+    let h = ui.height - TOP - ui.foot_height()
+    if point.x < 0.0 || point.x >= ui.width || y < 0.0 || y >= h { return .None }
+    let top = std.f64.max(0.0, y + ui.list.y)
+    let n = ui.list.tree.visible.len()
+    let pos = (top / HEIGHT).to_u64()
+    let end = n.to_f64() * HEIGHT
+    if pos >= n || top > end - HEIGHT * 0.5 {
+        return .Some(Insertion { before: .None, y: TOP + end - ui.list.y })
+    }
+    let row = ui.list.tree.rows[ui.list.tree.visible[pos]]
+    if row.section { return .None }
+    // A folder's first pending job can differ from its first displayed
+    // child under Name, Size or Status sort.
+    let first = std.u64.MAX
+    let count = if row.folder() { row.members.len() } else { 1 }
+    for k in 0..count {
+        let i = if row.folder() { row.members[k] } else { row.index }
+        let j = q.jobs[i]
+        if !j.movable() { continue }
+        if first == std.u64.MAX || j.priority > q.jobs[first].priority ||
+            (j.priority == q.jobs[first].priority && i < first) { first = i }
+    }
+    if first == std.u64.MAX || ui.drag.ids.contains(q.jobs[first].id) { return .None }
+    .Some(Insertion { before: .Some(q.jobs[first].id), y: TOP + pos.to_f64() * HEIGHT - ui.list.y })
+}
+
+fn Window.indicate(mut ui: Window, target: Option<Insertion>) needs { Mac } {
+    if target is .Some(dest) {
+        ui.drag.before = dest.before
+        let y = std.f64.max(TOP, std.f64.min(dest.y - 1.0, ui.height - ui.foot_height() - 2.0))
+        let r = frame(15.0, y, ui.width - 30.0, 2.0)
+        if ui.drag.mark == 0 { ui.drag.mark = box(ui.root, r, theme(ui.dark).accent, 1.0) }
+        else { at(ui.drag.mark, r) }
+    } else if ui.drag.mark != 0 {
+        act(ui.drag.mark, c"removeFromSuperview")
+        ui.drag.mark = 0
+    }
+}
+
+// One row per tick at the viewport edge. No timer when the mouse leaves
+// the edge, reaches the limit, releases or cancels.
+fn Window.scroll_drag(mut ui: Window, q: Queue) needs { Mac, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now < ui.drag.next_scroll { return }
+    let bottom = ui.list.tree.visible.len().to_f64() * HEIGHT - (ui.height - TOP - ui.foot_height())
+    let y = std.f64.max(0.0, std.f64.min(bottom, ui.list.y + ui.drag.edge))
+    if y == ui.list.y { ui.drag.edge = 0.0; return }
+    ui.drag.next_scroll = now + 65000000
+    ui.list.scroll_to(y)
+    ui.list.y = rect(get(ui.list.scroll, c"contentView"), c"bounds").y
+    let target = ui.insertion(q, ui.drag.origin)
+    ui.indicate(target)
+}
+
+// Mouse-up must still point at the same durable destination as the last
+// insertion line. A completion, filter or scroll can move a row mid-drag.
+fn Window.queue_mouse(mut ui: Window, s: Session, event: u64, kind: u64) -> bool needs { Mac, std.sys.Clock } {
+    if ui.drag.down && (kind == 1 || kind == 3 || kind == 10) {
+        ui.stop_drag()
+        if kind == 10 && get(event, c"keyCode") == 53 { return true }
+    }
+    if kind != 1 && (!ui.drag.down || (kind != 2 && kind != 6)) { return false }
+    if ui.list.stash || ui.sheet.mode != .Closed || s.blocked() || get(event, c"window") != ui.id {
+        if ui.drag.down { ui.stop_drag() }
+        return false
+    }
+    let point = Mac.point(event, Mac.sel(c"locationInWindow"))
+    if kind == 1 { return ui.press_row(s.q, point, get(event, c"modifierFlags")) }
+    if !ui.drag.moving {
+        let dx = point.x - ui.drag.origin.x
+        let dy = point.y - ui.drag.origin.y
+        if dx * dx + dy * dy < 16.0 {
+            if kind == 2 {
+                if !ui.drag.modified && ui.body_slot(point) is .Some(slot) &&
+                    ui.drag.source.matches(s.q, ui.list.tree.rows[ui.list.cells[slot].index]) {
+                    send_action(ROW + slot * 10)
+                }
+                ui.stop_drag()
+            }
+            return true
+        }
+        ui.last_click = 0
+        ui.drag.moving = true
+        let ids = ui.drag.ids
+        let movable = for id in ids.items_view() {
+            if s.q.find(id) is .Some(i) && s.q.jobs[i].movable() { break true }
+        } else { false }
+        if !movable { ui.stop_drag(); return true }
+    }
+    let target = ui.insertion(s.q, point)
+    if kind == 2 {
+        if ui.drag.mark != 0 && target is .Some(dest) && dest.before == ui.drag.before {
+            act(ui.drag.mark, c"removeFromSuperview")
+            ui.drag.mark = 0
+            ui.drag.down = false
+            send_action(QUEUE_DROP)
+        } else { ui.stop_drag() }
+    } else {
+        ui.drag.origin = point
+        let y = ui.height - point.y - TOP
+        let h = ui.height - TOP - ui.foot_height()
+        let edge = if point.x < 0.0 || point.x >= ui.width || y < 0.0 || y >= h { 0.0 }
+            else if y < 18.0 { -HEIGHT } else if y > h - 18.0 { HEIGHT } else { 0.0 }
+        if ui.drag.edge != edge { ui.drag.next_scroll = std.sys.Clock.now() + 180000000 }
+        ui.drag.edge = edge
+        ui.indicate(target)
+    }
+    true
+}

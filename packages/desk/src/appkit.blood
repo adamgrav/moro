@@ -42,6 +42,7 @@ pub extern service Mac {
     fn rect(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64) -> u64 = "objc_msgSend";
     fn rect_arg(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64, arg: u64) -> u64 = "objc_msgSend";
     fn window(obj: u64, cmd: u64, x: f64, y: f64, w: f64, h: f64, style: u64, backing: u64, later: u8) -> u64 = "objc_msgSend";
+    fn mouse_event(obj: u64, cmd: u64, kind: u64, x: f64, y: f64, flags: u64, time: f64, number: u64, ctx: u64, event: u64, count: u64, pressure: f32) -> u64 = "objc_msgSend";
     fn key_event(obj: u64, cmd: u64, kind: u64, x: f64, y: f64, flags: u64, time: f64, number: u64, ctx: u64, chars: u64, basic: u64, repeat: u8, code: u16) -> u64 = "objc_msgSend";
     fn next(obj: u64, cmd: u64, mask: u64, until: u64, mode: u64, take: u8) -> u64 = "objc_msgSend";
     fn icon(obj: u64, cmd: u64, pt: f64, weight: f64) -> u64 = "objc_msgSend";

@@ -149,7 +149,7 @@ fn Session.start_over(mut s: Session, db: Store, i: u64) needs { SQL, Disk } fai
 // Commit the entire edit before changing the live queue or signaling workers.
 // Pause keeps each lane reserved until its worker acknowledges the stop.
 fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control) needs { SQL } fails { Fault } {
-    s.control_as(bus, db, indices, action, "")?
+    s.control_as(bus, db, indices, action, Map.new())?
 }
 
 fn Session.clearable(s: Session, j: Job, held: Set<u64>) -> bool {
@@ -157,7 +157,7 @@ fn Session.clearable(s: Session, j: Job, held: Set<u64>) -> bool {
         !s.extracting(j) && !j.removing && j.id != s.locked
 }
 
-fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control, owner: str) needs { SQL } fails { Fault } {
+fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control, owners: Map<u64, str>) needs { SQL } fails { Fault } {
     if action == .Promote {
         let selected: Set<u64> = Set.new()
         for i in indices { let _ = selected.insert(s.q.jobs[i].id) }
@@ -178,7 +178,7 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
             let _ = removed.insert(j.id)
         } else {
             db.save(j)?
-            if !owner.is_empty() || s.q.group_pauses.contains(j.id) { db.pause_group(j.id, owner)? }
+            if owners.contains(j.id) || s.q.group_pauses.contains(j.id) { db.pause_group(j.id, owners.get(j.id) ?? "")? }
             affected.push(i)
         }
     }
@@ -190,8 +190,9 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
         s.q.jobs.retain({ j => !removed.contains(j.id) })
     } else {
         for i in affected {
-            if owner.is_empty() { let _ = s.q.group_pauses.remove(s.q.jobs[i].id) }
-            else { s.q.group_pauses.insert(s.q.jobs[i].id, owner.clone()) }
+            let id = s.q.jobs[i].id
+            if owners.get_view(id) is .Some(owner) { s.q.group_pauses.insert(id, owner.to_owned()) }
+            else { let _ = s.q.group_pauses.remove(id) }
             if action == .Pause && s.q.jobs[i].phase == .Busy {
                 let _ = s.interrupted.remove(s.q.jobs[i].id)
                 bus.interrupt(s.q.jobs[i].id)

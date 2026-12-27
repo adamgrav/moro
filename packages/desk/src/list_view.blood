@@ -57,6 +57,8 @@ struct Title { name: str, folded: str }
 
 struct List {
     stash: bool = false
+    batch: QueueSelection = QueueSelection {}
+    follow_move: bool = false
     selected_folder: str = ""
     scroll_row: u64 = 0
     checked: Set<u64> = Set.new()
@@ -318,6 +320,11 @@ fn List.refresh(mut list: List, q: Queue) {
     }
     list.saved(q)
     list.downloads(q)
+    if !list.batch.ids.is_empty() {
+        if list.stash { list.clear_batch() }
+        else { list.batch.refresh(q, list.indices) }
+        if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
+    }
     list.tree = moro.Outline {}
     if list.stash {
         let pins = list.pinned
@@ -360,6 +367,12 @@ fn List.refresh(mut list: List, q: Queue) {
         list.search_folded.clear()
         list.tree.retain_folders(mut list.folded)
         list.tree.flatten(list.folded)
+    }
+    if list.follow_move {
+        list.follow_move = false
+        for p in 0..list.tree.visible.len() {
+            if list.current(q, list.tree.rows[list.tree.visible[p]]) { list.scroll_row = p + 1; break }
+        }
     }
     if list.selection(q).is_none() {
         list.selected = 0

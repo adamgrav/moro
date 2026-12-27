@@ -77,7 +77,9 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
             if s.q.jobs[i].phase == .Paused && !s.q.jobs[i].removing { chosen.push(i) }
         }
     }
-    s.control_as(bus, db, chosen, if pause { .Pause } else { .Resume }, if pause { scope.clone() } else { "" })?
+    let owners: Map<u64, str> = Map.new()
+    if pause && !scope.is_empty() { for i in chosen { owners.insert(s.q.jobs[i].id, scope.clone()) } }
+    s.control_as(bus, db, chosen, if pause { .Pause } else { .Resume }, owners)?
 }
 
 // A deferred recovery has no worker in this session. Explicit removal
@@ -148,7 +150,7 @@ fn Session.remove_group(mut s: Session, bus: Bus, db: Store, indices: [u64]) nee
     }
 }
 
-fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], scope: str) needs { Interface } fails { Fault } {
+fn Session.removal_panel(s: Session, indices: [u64]) -> u64 needs { Mac } fails { Fault } {
     let partial: u64 = 0
     let unfinished: u64 = 0
     let running = false
@@ -183,7 +185,11 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
     let remove = one(panel, c"addButtonWithTitle:", ns(if unfinished == 0 { "Remove" } else { "Stop and Remove" }))
     if unfinished > 0 { set(remove, c"setHasDestructiveAction:", 1) }
     if running { set(panel, c"addButtonWithTitle:", ns("Pause Instead")) }
-    let answer = get(panel, c"runModal")
+    panel
+}
+
+fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], scope: str) needs { Interface } fails { Fault } {
+    let answer = get(s.removal_panel(indices)?, c"runModal")
     if answer == 1001 { s.remove_group(bus, db, indices)? }
     if answer == 1002 { s.group_control(bus, db, indices, scope, true)? }
 }
@@ -261,6 +267,7 @@ fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut va
     ui.list.focus(s.q, index)
     set(ui.id, c"makeFirstResponder:", 0)
     let key = (action - ROW) % 10
+    if !ui.list.stash && (key != 2 || !ui.list.batch.contains(s.q, ui.list.tree.rows[index])) { ui.list.clear_batch() }
     let folder = ui.list.tree.rows[index].folder()
     if key == 2 {
         let cell = ui.list.cells[slot].view

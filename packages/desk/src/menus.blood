@@ -79,6 +79,7 @@ fn menus() needs { Mac } {
     let _ = choice(transfer, "File Details…", INFO, "i")
     let _ = choice(transfer, "Reveal in Finder", REVEAL, "r")
     item(transfer, "Move to Front", PRIORITY)
+    item(transfer, "Move to End", QUEUE_END)
     item(transfer, "Extract Archive", EXTRACT)
     item(transfer, "Remove from List…", FORGET)
     let window = section(bar, "Window")
@@ -129,6 +130,12 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
     let row = table.tree.rows[index]
     if row.section { return }
     let i = row.index
+    if !table.stash && !table.batch.ids.is_empty() {
+        let actions = menu("Selection")
+        table.batch.menu(actions)
+        popup(actions, parent, x, y)
+        return
+    }
     if !table.stash && !row.folder() { file_menu(s, s.q.jobs[i], parent, x, y); return }
     let list = menu("Actions")
     let stat = table.summary(s.q, row)
@@ -157,7 +164,10 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
     } else {
         if stat.active + stat.waiting > 0 { item(list, "Pause Folder", PRIMARY) }
         else if stat.paused > 0 { item(list, "Resume Folder", PRIMARY) }
-        if stat.waiting + stat.paused > 0 { item(list, "Move to Front", PRIORITY) }
+        if stat.waiting + stat.paused + stat.issues > 0 {
+            item(list, "Move to Front", PRIORITY)
+            item(list, "Move to End", QUEUE_END)
+        }
     }
     item(list, "Details…", INFO)
     separator(list)
@@ -190,7 +200,7 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
             item(list, "Extract Archive…", EXTRACT)
         }
     } else {
-        if job.phase != .Busy { item(list, "Move to Front", PRIORITY) }
+        if job.movable() { item(list, "Move to Front", PRIORITY); item(list, "Move to End", QUEUE_END) }
         if moro.volume(job.name).is_some() {
             item(list, "Pause Archive Parts", PAUSE_PARTS)
             item(list, "Resume Archive Parts", START_PARTS)

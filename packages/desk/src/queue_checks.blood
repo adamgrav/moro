@@ -1,0 +1,138 @@
+namespace desk
+
+// Post process-local NSEvents to the transparent test window. No system
+// input, real pointer movement, Accessibility permission or user queue.
+fn Window.pointer(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, kind: u64, pos: u64, flags: u64) needs { Interface } fails { Fault } {
+    ui.show(mut s)
+    let y = ui.height - TOP - (pos.to_f64() + 0.5) * HEIGHT + ui.list.y
+    let event = Mac.mouse_event(Mac.cls(c"NSEvent"), Mac.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+        kind, 164.0, y, flags, 0.0, get(ui.id, c"windowNumber"), 0, 1, 1, 0.0)
+    assert event != 0 && get(event, c"window") == ui.id
+    if kind == 1 { assert ui.body_slot(Point { x: 164.0, y }).is_some() }
+    let _ = Mac.two(desktop(), Mac.sel(c"postEvent:atStart:"), event, 1)
+    let pump = EventPump {}
+    assert pump.next(mut ui, mut s, bus, db, mut vault)?
+    ui.show(mut s)
+}
+
+fn Window.pick_row(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, pos: u64, flags: u64) needs { Interface } fails { Fault } {
+    ui.pointer(mut s, bus, db, mut vault, 1, pos, flags)?
+    assert ui.drag.down
+    ui.pointer(mut s, bus, db, mut vault, 2, pos, flags)?
+    assert !ui.drag.down
+}
+
+fn reorder_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Interface } fails { Fault } {
+    set(ui.id, c"orderFront:", 0)
+    s.network(bus, Connection { disconnected: true })
+    s.control_jobs(db, mut vault, base, 6)?
+    let deadline = seconds() + 900
+    s.q.jobs[1].phase = .Waiting
+    s.q.jobs[1].after = deadline
+    s.q.jobs[1].wait_reason = .Provider
+    db.save(s.q.jobs[1])?
+    let first = s.q.jobs[0].id
+    let second = s.q.jobs[1].id
+    let fourth = s.q.jobs[3].id
+    ui.show(mut s)
+    assert ui.list.tree.visible.len() == 7
+    ui.pick_row(mut s, bus, db, mut vault, 2, 0)?
+    assert ui.list.selected == second && ui.list.batch.ids.is_empty()
+    ui.pick_row(mut s, bus, db, mut vault, 4, 131072)?
+    assert ui.list.batch.ids.len() == 3 && ui.list.batch.ids.contains(second)
+    assert ui.keyboard(s, key_with_flags(ui.id, 126, 131072, false))
+    assert ui.list.batch.ids.len() == 2 && !ui.list.batch.ids.contains(fourth)
+    assert ui.keyboard(s, key_with_flags(ui.id, 125, 131072, false))
+    ui.pick_row(mut s, bus, db, mut vault, 3, 1048576)?
+    assert ui.list.batch.ids.len() == 2 && ui.list.batch.ids.contains(fourth)
+    ui.click(mut s, bus, db, mut vault, QUEUE_PAUSE)?
+    assert s.q.jobs[1].phase == .Paused && s.q.jobs[3].phase == .Paused && s.q.jobs[2].phase == .Queued
+    ui.click(mut s, bus, db, mut vault, QUEUE_RESUME)?
+    assert s.q.jobs[1].phase == .Waiting && s.q.jobs[1].after == deadline && s.q.jobs[3].phase == .Queued
+    ui.click(mut s, bus, db, mut vault, QUEUE_END)?
+    assert s.q.pending_order()[4] == second && s.q.pending_order()[5] == fourth
+    ui.handle(mut s, bus, db, mut vault, SORT + 1)?
+    ui.pointer(mut s, bus, db, mut vault, 1, 4, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 1, 0)?
+    assert ui.drag.mark != 0 && ui.drag.before == .Some(first) && ui.drag.ids.len() == 2
+    ui.pointer(mut s, bus, db, mut vault, 2, 1, 0)?
+    assert ui.drag.mark == 0 && ui.list.sort == 0
+    assert s.q.pending_order()[0] == second && s.q.pending_order()[1] == fourth
+    assert db.load("")?.pending_order()[0] == second && s.q.jobs[1].after == deadline
+    ui.pointer(mut s, bus, db, mut vault, 1, 1, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 8, 0)?
+    assert ui.drag.mark != 0 && ui.drag.before.is_none()
+    ui.pointer(mut s, bus, db, mut vault, 2, 8, 0)?
+    assert s.q.pending_order()[4] == second && s.q.pending_order()[5] == fourth
+    ui.click(mut s, bus, db, mut vault, PRIORITY)?
+    assert s.q.pending_order()[0] == second && s.q.pending_order()[1] == fourth
+
+    // A worker moving the target between drag and release cancels the drop.
+    ui.pointer(mut s, bus, db, mut vault, 1, 2, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 3, 0)?
+    assert ui.drag.before == .Some(first)
+    s.q.jobs[0].phase = .Busy
+    s.changed = true
+    ui.pointer(mut s, bus, db, mut vault, 2, 3, 0)?
+    assert !ui.drag.down && s.q.jobs[0].phase == .Busy && !bus.stopped(first)
+    assert ui.list.batch.ids.contains(second) && ui.list.batch.ids.contains(fourth)
+    ui.click(mut s, bus, db, mut vault, QUEUE_END)?
+    assert !bus.stopped(first) && s.q.jobs[0].phase == .Busy && s.q.pending_order()[4] == fourth
+    assert ui.keyboard(s, test_key(ui.id, 51, false, false)) && pop_action() == FORGET
+    let panel = s.removal_panel(ui.list.batch.jobs(s.q, false))?
+    assert string(get(panel, c"messageText")) == "Stop and remove 2 transfers?"
+    assert get(get(panel, c"buttons"), c"count") == 3 && s.q.jobs.len() == 6
+    set(ui.search, c"setStringValue:", ns("control-1"))
+    ui.show(mut s)
+    assert ui.list.batch.ids.len() == 1 && ui.list.batch.ids.contains(second)
+    set(ui.search, c"setStringValue:", ns(""))
+    ui.show(mut s)
+    assert ui.list.batch.ids.len() == 1
+    assert ui.keyboard(s, test_key(ui.id, 0, true, false)) && ui.list.batch.ids.len() == 6
+    assert ui.keyboard(s, test_key(ui.id, 53, false, false)) && ui.list.batch.ids.is_empty()
+    ui.handle(mut s, bus, db, mut vault, ORIGINAL_ORDER)?
+    s.q.jobs[0].phase = .Queued
+    s.q.jobs[4].group = "Mix"
+    s.q.jobs[5].group = "Mix"
+    s.control(bus, db, [5], .Pause)?
+    ui.show(mut s)
+    assert ui.list.tree.rows[ui.list.tree.visible[5]].folder()
+    ui.pick_row(mut s, bus, db, mut vault, 5, 1048576)?
+    ui.pick_row(mut s, bus, db, mut vault, 3, 1048576)?
+    assert ui.list.batch.ids.len() == 3
+    ui.click(mut s, bus, db, mut vault, QUEUE_PAUSE)?
+    assert s.q.group_pauses.contains(s.q.jobs[4].id) && !s.q.group_pauses.contains(s.q.jobs[5].id)
+    assert db.load("")?.group_pauses.contains(s.q.jobs[4].id)
+    ui.click(mut s, bus, db, mut vault, QUEUE_RESUME)?
+    assert s.q.jobs[4].phase == .Queued && s.q.jobs[5].phase == .Paused && s.q.jobs[2].phase == .Queued
+    ui.click(mut s, bus, db, mut vault, QUEUE_CLEAR)?
+    ui.pick_row(mut s, bus, db, mut vault, 5, 0)?
+    assert ui.list.tree.visible.len() == 6
+    ui.pointer(mut s, bus, db, mut vault, 1, 5, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 1, 0)?
+    assert ui.drag.ids.len() == 2 && ui.drag.mark != 0
+    ui.pointer(mut s, bus, db, mut vault, 2, 1, 0)?
+    assert s.q.pending_order()[0] == s.q.jobs[4].id && s.q.pending_order()[1] == s.q.jobs[5].id
+    assert ui.list.tree.visible.len() == 6 && ui.list.tree.rows[ui.list.tree.visible[1]].folder()
+    assert s.q.jobs[5].phase == .Paused && s.q.jobs[1].after == deadline
+    // Edge scrolling is bounded and Escape abandons the gesture.
+    s.control_jobs(db, mut vault, "$base/more", 30)?
+    s.changed = true
+    ui.pointer(mut s, bus, db, mut vault, 1, 1, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 12, 0)?
+    assert ui.drag.edge == HEIGHT && ui.drag.mark != 0
+    ui.drag.next_scroll = 0
+    ui.scroll_drag(s.q)
+    assert ui.list.y >= HEIGHT
+    let _ = Mac.two(desktop(), Mac.sel(c"postEvent:atStart:"), test_key(ui.id, 53, false, false), 1)
+    let pump = EventPump {}
+    assert pump.next(mut ui, mut s, bus, db, mut vault)?
+    assert !ui.drag.down && ui.drag.mark == 0 && s.q.pending_order()[0] == s.q.jobs[4].id
+    ui.pick_row(mut s, bus, db, mut vault, 2, 1048576)?
+    ui.click(mut s, bus, db, mut vault, QUEUE_END)?
+    assert ui.list.y > HEIGHT && ui.list.batch.ids.contains(first)
+    ui.page(true)
+    assert ui.list.batch.ids.is_empty()
+    assert ui.keyboard(s, test_key(ui.id, 0, true, false)) && pop_action() == PICK_MATCHES
+    assert bus.jobs.len() == 0 && s.writers.is_empty()
+}
