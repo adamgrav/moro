@@ -1,7 +1,7 @@
 namespace desk
 
 fn sample(id: u64, name: str, phase: Phase, size: u64, bytes: u64, host: str) -> Job {
-    Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "", folder: "/Example/Downloads" }
+    Job { id, name: name.clone(), phase, size, bytes, host: host.clone(), sealed: "", fingerprint: "demo-$id", folder: "/Example/Downloads" }
 }
 
 fn samples() -> Session {
@@ -25,11 +25,17 @@ fn samples() -> Session {
         let name = match i { 0 => "Field notes.mkv", 1 => "Interviews.mkv", 2 => "The making of Field notes.mkv",
             3 => "Gallery.mkv", 4 => "TV spot 01.mkv", _ => "TV spot 02.mkv" }
         q.stash.push(Saved { id: 100 + i, state: .Ready, name, group: path, ancestor: "Collection 2026", collection: "field", size: if i == 0 { 3500000000 } else { i * 39105000 },
-            host: "mega.nz", fingerprint: "", sealed: "" })
+            host: "mega.nz", fingerprint: "entry-$i", sealed: "", listing: "field", batch: 1 })
     }
-    q.stash.push(Saved { id: 106, state: .Blocked, name: "MEGA folder", host: "mega.nz", issue: "MEGA link no longer available", fingerprint: "", sealed: "" })
-    q.stash.push(Saved { id: 107, state: .Blocked, name: "Protected post", host: "lnk.snahp.eu", issue: "Skipped Snahp link", fingerprint: "", sealed: "" })
-    q.stash.push(Saved { id: 108, state: .Blocked, name: "Recording session", host: "web.example", issue: "Connection interrupted", fingerprint: "", sealed: "" })
+    q.cards.insert("field", Card { title: "Field notes", category: "Film club", pinned: true })
+    for i in 0..4 { q.history.insert("entry-$i", 1) }
+    for i in 1..=4 {
+        q.stash.push(Saved { id: 105 + i, state: .Ready, name: "Island masters.part$i.rar", collection: "album",
+            size: if i == 4 { 435000000 } else { 2000000000 }, known_parts: 4, host: "mega.nz", fingerprint: "album-$i", sealed: "" })
+    }
+    q.stash.push(Saved { id: 110, state: .Blocked, name: "MEGA folder", host: "mega.nz", issue: "MEGA link no longer available", fingerprint: "", sealed: "" })
+    q.stash.push(Saved { id: 111, state: .Blocked, name: "Protected post", host: "lnk.snahp.eu", issue: "Skipped Snahp link", fingerprint: "", sealed: "" })
+    q.stash.push(Saved { id: 112, state: .Blocked, name: "Recording session", host: "web.example", issue: "Connection interrupted", fingerprint: "", sealed: "" })
     Session.new(move q, Decoder { bin: "", profile: "" })
 }
 
@@ -70,8 +76,25 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
         let name = match mode { 1 => "light", 2 => "dark", 3 => "small", _ => "empty" }
         if !capture(ui.root, "$out/$name.png") { return 1 }
         if mode <= 2 {
-            let options = settings_sheet(theme(mode == 2), s.q.prefs)
+            let t = theme(mode == 2)
+            let prefs = s.q.prefs.clone()
+            prefs.menu_bar = true
+            prefs.scheduled = true
+            prefs.bandwidth = 31457280
+            prefs.extract_to = "/Example/Unpacked"
+            let options = settings_sheet(t, prefs)
             if !capture(options.pane, "$out/settings-$name.png") { return 1 }
+            options.tab(1)
+            if !capture(options.pane, "$out/transfers-$name.png") { return 1 }
+            options.tab(2)
+            if !capture(options.pane, "$out/extraction-$name.png") { return 1 }
+            let _ = ui.list.batch.ids.insert(3)
+            let _ = ui.list.batch.ids.insert(4)
+            s.changed = true
+            ui.show(mut s)
+            if !capture(ui.root, "$out/bulk-$name.png") { return 1 }
+            ui.list.clear_batch()
+            if !archive_scene(out, name, mode) { return 1 }
             s.store_error = "Disk full. Couldn't save the queue."
             s.reopen_at = seconds() + 30
             s.changed = true
@@ -88,6 +111,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
             s.changed = true
             s.toast = ImportToast { title: "Saved to Stash", detail: "1 link · 6 files · 4.1 GB", tone: .Saved, until: std.sys.Clock.now() + 4000000000 }
             s.locate_now = true
+            s.locate_stash = true
             s.locate = 100
             ui.show(mut s)
             if !capture(ui.root, "$out/import-$name.png") { return 1 }
@@ -98,6 +122,15 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
             ui.show(mut s)
             act(ui.root, c"display")
             if !capture(ui.root, "$out/stash-$name.png") { return 1 }
+            let card = organize_sheet(t, s.q, s.q.stash[0], ui.list.collections)
+            if !capture(card.pane, "$out/organize-$name.png") { return 1 }
+            ui.list.page = 4
+            s.changed = true
+            ui.show(mut s)
+            if !capture(ui.root, "$out/new-$name.png") { return 1 }
+            ui.list.page = 0
+            s.changed = true
+            ui.show(mut s)
             ui.list.collapse(ui.list.tree.visible[0])
             ui.list.checked.clear()
             ui.page(false)
@@ -148,8 +181,9 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     assert package.secret != 0 && review.secret == 0
     package.choose(volumes, SELECT_ALL, t)
     if !capture(package.pane, "$out/archives.png") { return 1 }
-    package.choose(volumes, CHOOSE + 5, t)
-    package.choose(volumes, CHOOSE + 3, t)
+    assert package.tree.rows[package.tree.visible[2]].archive
+    package.choose(volumes, CHOOSE + 6, t)
+    package.choose(volumes, CHOOSE + 4, t)
     assert package.extra.len() == 2
     if !capture(package.pane, "$out/parts.png") { return 1 }
     set(package.input, c"setStringValue:", ns("part1"))
@@ -178,7 +212,11 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     volumes.items.push(move plain)
     let separate = review_sheet(t, volumes, s.q.prefs.destination, false)
     separate.choose(volumes, SELECT_NONE, t)
-    separate.choose(volumes, CHOOSE + 2, t)
+    let first = for slot in 0..separate.row.len() {
+        let row = separate.tree.rows[separate.row[slot]]
+        if !row.folder() && row.index == 0 { break slot }
+    } else { return 1 }
+    separate.choose(volumes, CHOOSE + first, t)
     assert separate.extra.len() == 3
     separate.choose(volumes, SELECT_PARTS, t)
     assert separate.chosen(volumes).len() == 4 && !separate.keep[4] && !separate.keep[5] && !separate.keep[6]

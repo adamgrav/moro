@@ -1,0 +1,55 @@
+namespace desk
+
+// Offscreen fixtures rendered through the same AppKit views as real work.
+// No worker, browser, filesystem journal, user profile or Keychain.
+fn archive_scene(out: str, appearance_name: str, mode: u64) -> bool needs { Mac, Graphics, Timer, std.sys.Clock } {
+    let q = Queue { prefs: Prefs { destination: "/Example/Downloads", appearance: mode }, jobs: Vec.new() }
+    for n in 1..=4 {
+        if n == 3 { continue }
+        let size: u64 = if n < 4 { 2000000000 } else { 435000000 }
+        let j = sample(n, "Island masters.part$n.rar", .Done, size, size, "mega.nz")
+        j.collection = "album"
+        j.known_parts = 4
+        j.issue = WAIT_PARTS
+        j.pending = true
+        j.finished = n
+        q.jobs.push(move j)
+    }
+    q.stash.push(Saved { id: 90, state: .Ready, name: "Island masters.part3.rar", collection: "album",
+        size: 2000000000, known_parts: 4, host: "mega.nz", fingerprint: "third", sealed: "" })
+    let last = sample(5, "Tide tables.pdf", .Done, 1220000, 1220000, "docs.example.org")
+    last.group = "Research"
+    q.jobs.push(move last)
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    let ui = Window.open(s.q.prefs)
+    defer act(ui.id, c"close")
+    let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), 1000.0, 568.0)
+    s.changed = true
+    ui.show(mut s)
+    assert ui.list.tree.rows[1].archive
+    assert ui.list.row_summary(s.q, 1).missing == "3" && s.q.available_parts(0).len() == 1
+    if !capture(ui.root, "$out/missing-$appearance_name.png") { return false }
+    let final = sample(6, "Island masters.part3.rar", .Done, 2000000000, 2000000000, "mega.nz")
+    final.collection = "album"
+    final.known_parts = 4
+    final.finished = 5
+    s.q.jobs.push(move final)
+    s.q.stash.clear()
+    for j in mut s.q.jobs { j.issue = "" }
+    s.q.jobs[0].expansion = .Some(Expansion { input: 1, stage: Stage {}, members: [1, 2, 4, 6] })
+    s.unpacking = 1
+    s.unpack_percent = .Some(63)
+    s.changed = true
+    ui.show(mut s)
+    if !capture(ui.root, "$out/unpacking-$appearance_name.png") { return false }
+    let batch = Batch { items: Vec.new(), errors: Vec.new() }
+    for n in 1..=4 {
+        batch.items.push(Item { source: Source {}, host: "mega.nz", collection: "album", known_parts: 4,
+            name: "Island masters.part$n.rar", size: if n < 4 { 2000000000 } else { 435000000 } })
+    }
+    let t = theme(mode == 2)
+    let review = review_sheet(t, batch, s.q.prefs.destination, false)
+    review.choose(batch, CHOOSE + 3, t)
+    assert review.extra.len() == 3
+    capture(review.pane, "$out/check-parts-$appearance_name.png")
+}
