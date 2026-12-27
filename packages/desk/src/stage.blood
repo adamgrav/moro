@@ -17,7 +17,7 @@ fn io<T: ?Discard>(move result: Result<T, std.sys.IoError>) -> T needs { Disk } 
         .Err(e) => fail match e.kind {
             .Other { code } => disk_error(code)
             .NotFound => Fault { message: "File or folder missing", reason: .Storage }
-            .Denied => fault("No permission to use this folder")
+            .Denied | .NotPermitted => access_denied()
             .Exists => fault("File already exists")
             _ => fault("Couldn't access the file")
         }

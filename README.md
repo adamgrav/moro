@@ -123,7 +123,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 ## Build
 
-Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a RAR-capable 7-Zip. No package manager is required to run the built app.
+Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and a RAR-capable 7-Zip. No package manager is required to run the built app.
 
 ```sh
 nix develop

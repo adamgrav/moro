@@ -5,14 +5,14 @@ let
 in
 pkgs.stdenvNoCC.mkDerivation rec {
   pname = "blood";
-  version = "0.0.23";
+  version = "0.0.25";
   src = pkgs.fetchurl {
     url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-${target}.tar.gz";
     sha256 =
       if darwin then
-        "f211878a859e2c230a952092a10b07979783afc18d68ab321f4ea927c3e34355"
+        "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566"
       else
-        "22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a";
+        "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84";
   };
   sourceRoot = ".";
   dontConfigure = true;

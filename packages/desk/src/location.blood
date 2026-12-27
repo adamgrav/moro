@@ -32,7 +32,13 @@ fn low_space(message: str) -> Fault {
     Fault { message: message.clone(), retry: true, reason: .Storage, wait: 60 }
 }
 
+// Permission changes need user action. A remount or a timed retry won't fix them.
+fn access_denied() -> Fault {
+    fault("Access denied. Check file and folder permissions.")
+}
+
 fn disk_error(code: i32) -> Fault needs { Disk } {
+    if code == std.os.EPERM || code == std.os.EACCES { return access_denied() }
     let kind = Disk.issue(code)
     match kind {
         1 => low_space("Disk full. Free space to continue.")

@@ -195,7 +195,24 @@ fn check_busy_ranks(path: str) needs { Library } fails { Fault } {
     s.q.jobs[0].stage.discard()
 }
 
+fn check_permissions() needs { Disk } fails { Fault } {
+    for kind in [std.sys.IoKind.NotPermitted, std.sys.IoKind.Denied] {
+        let result: Result<u64, std.sys.IoError> = .Err(std.sys.IoError { kind, path: "/private/name" })
+        let issue = match move (try io(move result)) {
+            .Err(e) => e
+            .Ok(_) => fail fault("Expected denied file access")
+        }
+        assert !issue.retry && issue.reason == .Other
+        assert issue.message == "Access denied. Check file and folder permissions."
+    }
+    for code in [std.os.EPERM, std.os.EACCES] {
+        let issue = disk_error(code)
+        assert !issue.retry && issue.reason == .Other && issue.message == access_denied().message
+    }
+}
+
 fn journal_checks(path: str) needs { Library } fails { Fault } {
+    check_permissions()?
     check_busy_ranks(path)?
     for names in [["Foo.part1.rar", "Foo.r00"], ["Foo.zip", "Foo.zip.002"]] {
         let parts: Vec<Part> = Vec.new()
