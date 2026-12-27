@@ -1,12 +1,14 @@
 """Optional macOS integration test. Only fill an isolated 512 MiB sparse image."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import errno
 import os
 from pathlib import Path
 import plistlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 
 from soak_cases import check_outputs, phase, select_root
@@ -97,7 +99,45 @@ def fill_image(private, mount, leave_mib=0):
         filler.unlink()
 
 
+def journal_pressure(binary, private, mount):
+    # Fail the real WAL write, then release the filler and retry on the same connection.
+    parent, disk = private / "receipt-retry", mount / "wal"
+    parent.mkdir()
+    disk.mkdir()
+    select_root(parent, disk)
+    process = None
+    output = parent / "result.bin"
+    try:
+        with fill_image(private, mount, leave_mib=8):
+            process = subprocess.Popen([binary, "http://127.0.0.1:1", parent, "space-journal"],
+                                       stderr=subprocess.PIPE)
+            deadline = time.monotonic() + 30
+            blocked = parent / "blocked"
+            while not blocked.exists() or blocked.read_text() != "ready":
+                if process.poll() is not None:
+                    raise AssertionError(process.communicate()[1][-1200:])
+                assert time.monotonic() < deadline, "Expected a blocked history write"
+                time.sleep(.025)
+            assert output.read_bytes() == b"done" and not list(parent.glob(".moro-*"))
+            inode = output.stat().st_ino
+        (parent / "retry").touch()
+        errors = process.communicate(timeout=30)[1]
+        assert process.returncode == 0, errors[-1200:]
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate(timeout=10)
+    assert output.stat().st_ino == inode and output.read_bytes() == b"done"
+    assert list(parent.glob("result*.bin")) == [output] and not list(parent.glob(".moro-*"))
+    with closing(sqlite3.connect(disk / "receipts.db")) as db:
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db.execute("SELECT COUNT(*) FROM history").fetchone() == (1,)
+        assert db.execute("SELECT length(blob) FROM pressure").fetchall() == [(16777216,)]
+    print("Real WAL ENOSPC after publication recovered in place with one file and one history receipt")
+
+
 def space_pressure(binary, decoder, private, mount):
+    journal_pressure(binary, private, mount)
     # Reclaiming a 21 MiB partial would cover a 20 MiB replacement but
     # still leave less than the 16 MiB reserve for the rest of the app.
     web_restart.verify(binary, mount, fill_image(private, mount, leave_mib=8))

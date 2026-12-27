@@ -79,9 +79,58 @@ fn volume_checks(path: str, mode: str) needs { Library } fails { Fault } {
     assert db.load("")?.jobs.len() == 4
 }
 
+// The queue database lives on the small test volume. The destination
+// stays writable so only the transaction after the rename hits ENOSPC.
+priv fn journal_volume(path: str, dir: str) needs { Library } fails { Fault } {
+    let db = Store.open("$dir/receipts.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    db.settings(s.q.prefs)?
+    let item = Item { name: "result.bin", host: "example.net", source: Source { url: "https://example.net/test" } }
+    assert s.q.add(db, mut vault, [item])? == 1
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.writers.len() == 1 && bus.jobs.len() == 1
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("done"))?
+    }
+    // One large write inside the history transaction makes the failure
+    // deterministic even when APFS leaves a little free space.
+    db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER expand_receipt AFTER INSERT ON history BEGIN INSERT INTO pressure VALUES(zeroblob(16777216)); END; PRAGMA wal_checkpoint(TRUNCATE)")?
+    let id = s.q.jobs[0].id
+    tell(bus.updates, .Ready { id, receipt: Receipt { name: "", size: 4 } })
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.writers.is_empty()
+    assert s.store_error.contains("Disk full")
+    // A retry while the volume is still full must stay suspended.
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && s.writers.is_empty() && bus.jobs.len() == 1
+    let pending = db.load(path)?
+    assert pending.jobs[0].phase == .Publishing && pending.history.is_empty()
+    assert (std.sys.Fs.read_text("$path/result.bin") ?? "") == "done"
+    io(try std.sys.write_text("$path/blocked", "ready"))?
+    let end = std.sys.Clock.now() + 30000000000
+    while present("$path/retry").is_none() {
+        if std.sys.Clock.now() > end { fail fault("Waiting for test volume space") }
+        std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+    }
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    if s.blocked() { fail fault(s.store_error) }
+    assert s.q.jobs[0].phase == .Done && s.q.jobs[0].sealed.is_empty()
+    assert s.q.history.len() == 1 && bus.jobs.len() == 1 && s.writers.is_empty()
+}
+
 // Only the optional, bounded disposable volume fixture invokes this mode.
 fn storage_checks(path: str, mode: str) needs { Library } fails { Fault } {
     let dir = std.sys.Fs.read_text("$path/root") ?? fail fault("Missing fixture root")
+    if mode == "space-journal" { return journal_volume(path, dir)? }
     let db = Store.open("$path/space.db")?
     defer Store.close(move db)
     let secret = io(try std.sys.Fs.read_regular_bounded_nofollow("$path/test-key", 32))?
