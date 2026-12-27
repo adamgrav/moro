@@ -87,6 +87,10 @@ fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac
     true
 }
 
+fn Window.can_present(ui: Window) -> bool needs { Mac } {
+    get(ui.id, c"isVisible") != 0 && get(ui.id, c"isMiniaturized") == 0 && get(desktop(), c"isHidden") == 0
+}
+
 fn Window.closed(ui: Window) -> bool needs { Mac } {
     get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 && get(desktop(), c"isHidden") == 0
 }
@@ -114,7 +118,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     ui.show(mut s)
     // Keep draining workers when the window is closed. A new question
     // waits for a visible parent without turning on the active poll.
-    let present = ui.status.item == 0 || (get(ui.id, c"isVisible") != 0 && get(app, c"isHidden") == 0)
+    let present = ui.can_present()
     if present || ui.sheet.mode != .Closed { ui.questions(mut s) }
     ui.sync_status(mut s)
     if ui.drag.down {

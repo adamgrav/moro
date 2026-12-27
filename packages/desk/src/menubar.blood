@@ -87,6 +87,7 @@ fn Window.status_summary(ui: Window, s: Session) -> str needs { std.sys.Clock } 
     let title = if s.offline() { "Offline" }
         else if counts[1] > 0 { "${counts[1]} active   ·   ${moro.size_text(s.combined_rate())}/s" }
         else if s.unpacking != 0 { s.unpack_status() }
+        else if !s.recycling.is_empty() { "Moving originals to Trash…" }
         else if !s.checking.is_empty() && s.prompt.is_none() { "Checking links…" }
         else if counts[2] > 0 { "${counts[2]} waiting" }
         else if counts[3] > 0 { "${counts[3]} paused" }
@@ -114,7 +115,7 @@ fn Window.sync_status(mut ui: Window, mut s: Session) needs { Mac, std.sys.Clock
         return
     }
     let enabled = !s.blocked() && ui.sheet.mode == .Closed
-    let pause = enabled && ui.list.counts[1] + ui.list.counts[2] > 0
+    let pause = enabled && ui.list.pausable
     let resume = enabled && ui.list.counts[3] > 0
     let summary = ui.status_summary(s)
     let key = "$pause/$resume/$summary"

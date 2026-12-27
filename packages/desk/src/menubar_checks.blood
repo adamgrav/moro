@@ -74,7 +74,20 @@ fn status_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: 
     }
     assert db.load("")?.jobs[0].phase == .Done && string(get(ui.status.headline, c"title")) == "Ready"
 
+    assert !ui.can_present()
+    let completed = s.q.jobs[0].clone()
+    for phase in [Phase.Publishing, Phase.Done] {
+        s.q.jobs[0].phase = phase
+        s.q.jobs[0].wait_reason = .Volume
+        ui.list.refresh(s.q)
+        ui.sync_status(mut s)
+        assert !ui.list.pausable && get(ui.status.pause, c"isEnabled") == 0
+    }
+    s.q.jobs[0] = move completed
+    ui.list.refresh(s.q)
+    ui.sync_status(mut s)
     assert !ui.status.active && Mac.two(delegate, reopen, app, 0) == 0 && get(ui.id, c"isVisible") != 0
+    assert ui.can_present()
     set(ui.id, c"performClose:", 0)
     assert ui.closed()
     // A deferred question may not create an invisible sheet. ⌘W dismisses

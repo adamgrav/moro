@@ -93,6 +93,7 @@ struct List {
     page: u64 = 0
     selected: u64 = 0
     mega_waiting: bool = false
+    pausable: bool = false
     query: str = ""
     sort: u64 = 0
     ranked: bool = false
@@ -172,9 +173,11 @@ fn List.downloads(mut list: List, q: Queue) {
     let rest: Vec<u64> = Vec.new()
     let done: Vec<u64> = Vec.new()
     list.mega_waiting = false
+    list.pausable = false
     for at in 0..q.jobs.len() {
         let i = if !list.stash && list.sort == 1 { list.alphabetic[at] } else { at }
         let j = q.jobs[i]
+        if j.can_hold() { list.pausable = true }
         let group = if j.archive_wait() { 2 } else { category(j) }
         let provider: u64 = if j.host == "mega.nz" { 6 } else { 7 }
         list.counts[0] += 1

@@ -205,11 +205,15 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
     s.changed = true
 }
 
+fn Job.can_hold(j: Job) -> bool {
+    !j.removing && (j.phase == .Busy || j.phase == .Queued || j.phase == .Waiting)
+}
+
 fn Session.all(mut s: Session, bus: Bus, db: Store, pause: bool) needs { SQL } fails { Fault } {
     let indices: Vec<u64> = Vec.new()
     for i in 0..s.q.jobs.len() {
         let phase = s.q.jobs[i].phase
-        if (pause && (phase == .Busy || phase == .Queued || phase == .Waiting)) ||
+        if (pause && s.q.jobs[i].can_hold()) ||
             (!pause && phase == .Paused) { indices.push(i) }
     }
     s.control(bus, db, indices, if pause { .Pause } else { .Resume })?
