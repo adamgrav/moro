@@ -57,6 +57,8 @@ fn install() -> u64 needs { Mac } {
     let cls = Mac.subclass(Mac.cls(c"NSObject"), c"MoroDelegate", 0)
     let _ = Mac.method(cls, Mac.sel(c"moroAction:"), Mac.action().raw(), c"v@:@")
     let _ = Mac.method(cls, Mac.sel(c"applicationShouldTerminate:"), Mac.leave().raw(), c"Q@:@")
+    let _ = Mac.method(cls, Mac.sel(c"windowShouldClose:"), Mac.close_window().raw(), c"B@:@")
+    let _ = Mac.method(cls, Mac.sel(c"applicationShouldHandleReopen:hasVisibleWindows:"), Mac.reopen().raw(), c"B@:@B")
     Mac.register(cls)
     let delegate = auto(get(cls, c"new"))
     Mac.associate(desktop(), Mac.sel(c"moroActions"), make(c"NSMutableArray"), 1)

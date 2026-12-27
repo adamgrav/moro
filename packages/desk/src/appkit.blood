@@ -52,6 +52,8 @@ pub extern service Mac {
     fn image(obj: u64, cmd: u64, x: f64, y: f64, size: f64, h: f64, arg: u64, prop: f64) = "objc_msgSend";
     @c_symbol("moro_flipped") fn flip() -> std.ffi.CFn<fn(u64, u64) -> u8>;
     @c_symbol("moro_action") fn action() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("moro_close") fn close_window() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>;
+    @c_symbol("moro_reopen") fn reopen() -> std.ffi.CFn<fn(u64, u64, u64, u8) -> u8>;
     @c_symbol("moro_quit") fn leave() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
     @c_symbol("moro_drag") fn drag() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
     @c_symbol("moro_drop") fn drop() -> std.ffi.CFn<fn(u64, u64, u64) -> u8>;

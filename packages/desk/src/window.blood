@@ -21,6 +21,7 @@ struct Window {
     header_key: str = ""
     footer_key: str = ""
     sheet: Sheet = Sheet {}
+    status: StatusMenu = StatusMenu {}
     last_click: u64 = 0
     last_time: u64 = 0
 }
@@ -165,14 +166,19 @@ fn Window.header(ui: Window, t: Theme, suspended: bool) needs { Mac, Graphics } 
     let _ = box(pane, frame(19.0, TOP - 1.0, w - 38.0, 1.0), t.rule, 0.0)
 }
 
+fn Session.combined_rate(s: Session) -> u64 needs { std.sys.Clock } {
+    if s.rates.is_empty() { return 0 }
+    if !s.speeds.samples.is_empty() { return s.speeds.samples[s.speeds.samples.len() - 1] }
+    let speed: u64 = 0
+    for id in s.rates.keys_view() { speed += s.rate(id) }
+    speed
+}
+
 fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Timer, std.sys.Clock } {
     let pane = ui.footer
     let w = ui.width
     let list = ui.list
-    let speed: u64 = 0
-    if s.speeds.samples.is_empty() {
-        for id in s.rates.keys_view() { speed += s.rate(id) }
-    } else if !s.rates.is_empty() { speed = s.speeds.samples[s.speeds.samples.len() - 1] }
+    let speed = s.combined_rate()
     let busy = list.counts[1]
     let now = seconds()
     let active = busy + list.counts[2] > 0

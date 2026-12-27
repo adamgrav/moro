@@ -15,6 +15,7 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
         }
         return false
     }
+    if !cmd && ui.status.item != 0 && ui.closed() { return false }
     let editor = one(get(ui.id, c"firstResponder"), c"isKindOfClass:", Mac.cls(c"NSTextView")) != 0
     if code == 53 {
         if editor || !ui.list.query.is_empty() {
@@ -84,6 +85,10 @@ fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac
     true
 }
 
+fn Window.closed(ui: Window) -> bool needs { Mac } {
+    get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 && get(desktop(), c"isHidden") == 0
+}
+
 @derive(Copy)
 struct EventPump {
     native: bool = false
@@ -96,7 +101,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     let app = desktop()
     let pool = Mac.pool()
     defer Mac.pop(pool)
-    if get(ui.id, c"isVisible") == 0 && get(ui.id, c"isMiniaturized") == 0 && get(app, c"isHidden") == 0 { return false }
+    if ui.status.item == 0 && ui.closed() { return false }
     if pump.native {
         if move (try pump.environment(mut s, bus, db, Mac.signals())) is .Err(reason) {
             if !reason.journal { fail reason }
@@ -105,7 +110,11 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     }
     s.tick(bus, db, mut vault)?
     ui.show(mut s)
-    ui.questions(mut s)
+    // Keep draining workers when the window is closed. A new question
+    // waits for a visible parent without turning on the active poll.
+    let present = ui.status.item == 0 || (get(ui.id, c"isVisible") != 0 && get(app, c"isHidden") == 0)
+    if present || ui.sheet.mode != .Closed { ui.questions(mut s) }
+    ui.sync_status(mut s)
     let busy = if s.blocked() { 0 } else { ui.list.counts[1] }
     if pump.native {
         Mac.prevent_sleep(if s.prevent_sleep(busy) { 1 } else { 0 })
@@ -117,10 +126,10 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
         pump.redraw_until = std.sys.Clock.now() + 180000000
     }
     act(app, c"updateWindows")
-    let pending = ui.sheet.mode == .Closed && (s.prompt.is_some() || s.result.is_some() || s.locked != 0 || !s.notice.is_empty())
+    let pending = present && ui.sheet.mode == .Closed && s.has_question()
     let inspecting = !s.checking.is_empty() && s.prompt.is_none()
     let working = pending || busy > 0 || inspecting || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
-    let delay = if std.sys.Clock.now() < pump.redraw_until { 0.016 }
+    let delay = if present && std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if s.blocked() { 0.5 }
         else if working { 0.065 }
         else if !s.toast.title.is_empty() || pump.initial_until != 0 { 0.1 }
@@ -128,7 +137,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
         else if s.speeds.edge != 0 { 0.5 }
         else if s.wake != 0 || s.archive_wake != 0 || !s.undo.is_empty() || !s.banner.is_empty() { 0.9 }
         else { 10.0 }
-    let event = poll(delay)
+    let event = if get(commands(), c"count") == 0 { poll(delay) } else { 0 }
     if event != 0 {
         let kind = get(event, c"type")
         if kind == 22 || kind == 1 || kind == 10 { pump.redraw_until = std.sys.Clock.now() + 180000000 }
@@ -139,11 +148,14 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
         let tag = pop_action()
         if tag == 0 { break }
         if tag == TERMINATE { return false }
+        if tag == OPEN_MORO { show_window(ui.id); continue }
+        if ui.status.item != 0 && tag != HOLD_ALL && tag != PLAY_ALL && ui.closed() { show_window(ui.id) }
         if move (try ui.handle(mut s, bus, db, mut vault, tag)) is .Err(reason) {
             if reason.journal && reason.reason == .Storage {
                 s.freeze(bus, reason)
                 if ui.sheet.mode == .Closed { continue }
             }
+            if ui.status.item != 0 && !present { show_window(ui.id) }
             let _ = alert("Moro", reason.message, "")
         }
     }
@@ -153,6 +165,8 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
 fn events(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
     Mac.observe()
     defer Mac.unobserve()
+    defer ui.remove_status()
+    defer ui.sheet.close(ui.id)
     if s.q.prefs.notifications {
         s.awaiting_alerts = true
         Mac.alert_access()

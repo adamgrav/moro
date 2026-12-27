@@ -121,8 +121,8 @@ class _Server(ThreadingHTTPServer):
 
 
 @contextmanager
-def serve():
-    server = _Server(("127.0.0.1", 0), _Handler)
+def serve(handler=_Handler):
+    server = _Server(("127.0.0.1", 0), handler)
     host, port = server.server_address[:2]
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
     thread.start()

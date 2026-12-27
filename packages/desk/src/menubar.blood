@@ -1,0 +1,140 @@
+namespace desk
+
+const OPEN_MORO: u64 = 99997
+
+struct StatusMenu {
+    item: u64 = 0
+    headline: u64 = 0
+    pause: u64 = 0
+    resume: u64 = 0
+    key: str = ""
+    active: bool = false
+    failed: bool = false
+}
+
+fn show_window(window: u64) needs { Mac } {
+    let app = desktop()
+    if get(app, c"isHidden") != 0 { set(app, c"unhide:", 0) }
+    if get(window, c"isMiniaturized") != 0 { set(window, c"deminiaturize:", 0) }
+    set(window, c"makeKeyAndOrderFront:", 0)
+    act(app, c"activate")
+}
+
+// Only the main window has this delegate, and only while a status item
+// exists. A sheet owns ⌘W until it dismisses or cancels its own operation.
+@c_fn("moro_close")
+pub fn closing(_obj: u64, _sel: u64, window: u64) -> u8 needs { Mac } {
+    if get(window, c"attachedSheet") == 0 && Mac.lookup(window, Mac.sel(c"moroSheet")) == 0 {
+        set(window, c"orderOut:", 0)
+    }
+    0
+}
+
+@c_fn("moro_reopen")
+pub fn reopening(_obj: u64, _sel: u64, app: u64, visible: u8) -> u8 needs { Mac } {
+    let window = Mac.lookup(app, Mac.sel(c"moroMenuBarWindow"))
+    if window == 0 || (visible != 0 && get(window, c"isVisible") != 0 && get(window, c"isMiniaturized") == 0) { return 1 }
+    show_window(window)
+    0
+}
+
+fn Window.remove_status(mut ui: Window) needs { Mac } {
+    let entry = ui.status.item
+    if entry != 0 {
+        set(ui.id, c"setDelegate:", 0)
+        Mac.associate(desktop(), Mac.sel(c"moroMenuBarWindow"), 0, 1)
+        set(get(entry, c"statusBar"), c"removeStatusItem:", entry)
+        Mac.associate(ui.id, Mac.sel(c"moroStatusItem"), 0, 1)
+    }
+    ui.status = StatusMenu {}
+}
+
+fn Window.install_status(mut ui: Window) -> bool needs { Mac } {
+    let bar = get(Mac.cls(c"NSStatusBar"), c"systemStatusBar")
+    let entry = Mac.real(bar, Mac.sel(c"statusItemWithLength:"), -2.0)
+    let button = get(entry, c"button")
+    if button == 0 {
+        if entry != 0 { set(bar, c"removeStatusItem:", entry) }
+        return false
+    }
+    let list = menu("Moro")
+    set(list, c"setAutoenablesItems:", 0)
+    let headline = make(c"NSMenuItem")
+    set(headline, c"setEnabled:", 0)
+    set(list, c"addItem:", headline)
+    separator(list)
+    item(list, "Open Moro", OPEN_MORO)
+    let pause = choice(list, "Pause All", HOLD_ALL, "")
+    let resume = choice(list, "Resume All", PLAY_ALL, "")
+    separator(list)
+    let _ = choice(list, "Quit Moro", TERMINATE, "q")
+    set(entry, c"setMenu:", list)
+    // Keep the autoreleased item alive across event pools. NSStatusBar
+    // itself does not own it. Dock reopen uses the same window and queue.
+    Mac.associate(ui.id, Mac.sel(c"moroStatusItem"), entry, 1)
+    Mac.associate(desktop(), Mac.sel(c"moroMenuBarWindow"), ui.id, 1)
+    set(ui.id, c"setDelegate:", get(desktop(), c"delegate"))
+    ui.status = StatusMenu { item: entry, headline, pause, resume }
+    true
+}
+
+fn Session.has_question(s: Session) -> bool {
+    s.prompt.is_some() || s.result.is_some() || s.locked != 0 || !s.notice.is_empty()
+}
+
+// Keep filenames, questions, links and diagnostic text inside the window.
+fn Window.status_summary(ui: Window, s: Session) -> str needs { std.sys.Clock } {
+    if s.blocked() { return "Queue suspended" }
+    let counts = ui.list.counts
+    let title = if s.offline() { "Offline" }
+        else if counts[1] > 0 { "${counts[1]} active   ·   ${moro.size_text(s.combined_rate())}/s" }
+        else if s.unpacking != 0 { "Extracting archive…" }
+        else if !s.checking.is_empty() && s.prompt.is_none() { "Checking links…" }
+        else if counts[2] > 0 { "${counts[2]} waiting" }
+        else if counts[3] > 0 { "${counts[3]} paused" }
+        else { "" }
+    if s.has_question() || counts[5] > 0 {
+        if title.is_empty() { return "Needs attention" }
+        title.push("   ·   Needs attention")
+    }
+    if title.is_empty() { "Ready" } else { move title }
+}
+
+fn Window.sync_status(mut ui: Window, mut s: Session) needs { Mac, std.sys.Clock } {
+    if !s.q.prefs.menu_bar {
+        if ui.status.item != 0 || ui.status.failed {
+            if ui.closed() { show_window(ui.id) }
+            ui.remove_status()
+        }
+        return
+    }
+    if ui.status.failed { return }
+    if ui.status.item == 0 && !ui.install_status() {
+        ui.status.failed = true
+        if !s.notice.is_empty() { s.notice.push("\n\n") }
+        s.notice.push("Moro couldn’t add its menu bar item. Closing the window will quit Moro. Turn the option off and on to try again.")
+        return
+    }
+    let enabled = !s.blocked() && ui.sheet.mode == .Closed
+    let pause = enabled && ui.list.counts[1] + ui.list.counts[2] > 0
+    let resume = enabled && ui.list.counts[3] > 0
+    let summary = ui.status_summary(s)
+    let key = "$pause/$resume/$summary"
+    if key == ui.status.key { return }
+    let button = get(ui.status.item, c"button")
+    let active = !s.offline() && !s.blocked() && ui.list.counts[1] > 0
+    if ui.status.key.is_empty() || active != ui.status.active {
+        let image = glyph(if active { "tray.and.arrow.down.fill" } else { "tray.and.arrow.down" }, 16.0, 0.1)
+        if image != 0 { set(image, c"setTemplate:", 1) }
+        set(button, c"setImage:", image)
+        set(button, c"setTitle:", ns(if image == 0 { "↓" } else { "" }))
+        ui.status.active = active
+    }
+    ui.status.key = move key
+    let hint = ns("Moro   ·   $summary")
+    set(button, c"setToolTip:", hint)
+    set(button, c"setAccessibilityLabel:", hint)
+    set(ui.status.headline, c"setTitle:", ns(summary))
+    set(ui.status.pause, c"setEnabled:", if pause { 1 } else { 0 })
+    set(ui.status.resume, c"setEnabled:", if resume { 1 } else { 0 })
+}

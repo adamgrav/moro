@@ -1,0 +1,123 @@
+namespace desk
+
+fn status_click(ui: Window, tag: u64) needs { Mac } {
+    let list = get(ui.status.item, c"menu")
+    let at = one(list, c"indexOfItemWithTag:", tag)
+    assert at < get(list, c"numberOfItems") && get(one(list, c"itemAtIndex:", at), c"isEnabled") != 0
+    set(list, c"performActionForItemAtIndex:", at)
+}
+
+fn test_status_item(mut ui: Window, mut s: Session) needs { Mac, std.sys.Clock } {
+    let pool = Mac.pool()
+    defer Mac.pop(pool)
+    s.q.prefs.menu_bar = true
+    ui.sync_status(mut s)
+    assert ui.status.item != 0
+    // Keep the synthetic status item out of the system menu bar while
+    // testing native actions on the private, transparent window.
+    set(ui.status.item, c"setVisible:", 0)
+}
+
+fn status_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Interface } fails { Fault } {
+    let pump = EventPump {}
+    let app = desktop()
+    let delegate = get(app, c"delegate")
+    let reopen = Mac.sel(c"applicationShouldHandleReopen:hasVisibleWindows:")
+    set(ui.id, c"orderFront:", 0)
+    assert !s.q.prefs.menu_bar && Mac.two(delegate, reopen, app, 0) != 0
+    let item = Item { name: "file", source: Source { url: "$base/file?private-query" }, host: "127.0.0.1" }
+    assert s.q.add(db, mut vault, [item])? == 1
+    s.network(bus, Connection { disconnected: true })
+    ui.show(mut s)
+    test_status_item(mut ui, mut s)
+    let entry = ui.status.item
+    let button = get(entry, c"button")
+    assert get(get(button, c"image"), c"isTemplate") != 0 && get(button, c"imagePosition") != 0
+    assert Mac.two(delegate, reopen, app, 1) != 0
+    assert string(get(button, c"toolTip")).contains("Offline")
+    assert get(ui.status.resume, c"isEnabled") == 0
+    db.settings(s.q.prefs)?
+    s.freeze(bus, Fault { journal: true, reason: .Storage, message: "private diagnostic" })
+    ui.sync_status(mut s)
+    assert get(ui.status.pause, c"isEnabled") == 0 && string(get(ui.status.headline, c"title")) == "Queue suspended"
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.q.prefs.menu_bar
+    s.network(bus, Connection {})
+
+    // Close with an active writer. Finalization, persistence and delivery
+    // to the chosen folder must all finish without opening the window.
+    s.tick(bus, db, mut vault)?
+    ui.show(mut s)
+    ui.sync_status(mut s)
+    assert s.q.jobs[0].phase == .Busy && ui.status.item == entry
+    assert ui.status.active && get(get(button, c"image"), c"isTemplate") != 0
+    let hint = string(get(button, c"accessibilityLabel"))
+    assert hint.contains("1 active") && hint.contains("/s") && !hint.contains("private-query")
+    set(ui.id, c"performClose:", 0)
+    let start = std.sys.Clock.now()
+    while !s.rates.contains(s.q.jobs[0].id) {
+        if std.sys.Clock.now() - start > 5000000000 { fail fault("Background download did not start") }
+        assert pump.next(mut ui, mut s, bus, db, mut vault)? && ui.closed()
+    }
+    status_click(ui, HOLD_ALL)
+    while s.q.jobs[0].phase != .Paused {
+        if std.sys.Clock.now() - start > 5000000000 { fail fault("Background pause timed out") }
+        assert pump.next(mut ui, mut s, bus, db, mut vault)? && ui.closed()
+    }
+    assert s.writers.is_empty() && s.q.jobs[0].bytes > 0 && db.load("")?.jobs[0].phase == .Paused
+    assert get(ui.status.pause, c"isEnabled") == 0 && string(get(ui.status.headline, c"title")) == "1 paused"
+    status_click(ui, PLAY_ALL)
+    while s.q.jobs[0].phase != .Done {
+        if std.sys.Clock.now() - start > 5000000000 { fail fault("Background download timed out") }
+        assert pump.next(mut ui, mut s, bus, db, mut vault)? && ui.closed()
+    }
+    assert db.load("")?.jobs[0].phase == .Done && string(get(ui.status.headline, c"title")) == "Ready"
+
+    assert !ui.status.active && Mac.two(delegate, reopen, app, 0) == 0 && get(ui.id, c"isVisible") != 0
+    set(ui.id, c"performClose:", 0)
+    assert ui.closed()
+    // A deferred question may not create an invisible sheet. ⌘W dismisses
+    // the sheet first and never hides the parent behind it.
+    s.locked = s.q.jobs[0].id
+    status_click(ui, OPEN_MORO)
+    assert pump.next(mut ui, mut s, bus, db, mut vault)?
+    assert !ui.closed() && ui.sheet.mode == .Closed && s.locked != 0
+    assert string(get(ui.status.headline, c"title")) == "Needs attention"
+    ui.questions(mut s)
+    assert ui.sheet.mode == .Password && get(ui.id, c"attachedSheet") != 0
+    assert one(delegate, c"windowShouldClose:", ui.id) == 0 && !ui.closed()
+    assert ui.keyboard(s, test_key(ui.id, 13, true, false))
+    assert pump.next(mut ui, mut s, bus, db, mut vault)?
+    assert ui.sheet.mode == .Closed && s.locked == 0 && !ui.closed()
+    for _ in 0..50 {
+        if get(ui.id, c"attachedSheet") == 0 { break }
+        let event = poll(0.01)
+        if event != 0 { set(app, c"sendEvent:", event) }
+    }
+    set(ui.id, c"performClose:", 0)
+    assert ui.closed()
+    s.q.prefs.menu_bar = false
+    ui.sync_status(mut s)
+    assert ui.status.item == 0 && !ui.closed() && get(ui.id, c"delegate") == 0
+    assert Mac.two(delegate, reopen, app, 0) != 0
+    set(ui.id, c"performClose:", 0)
+    assert !pump.next(mut ui, mut s, bus, db, mut vault)?
+    set(ui.id, c"orderFront:", 0)
+    test_status_item(mut ui, mut s)
+    // Quit must cancel a stalled writer even with the window closed.
+    let next = Item { name: "keep", source: Source { url: "$base/keep" }, host: "127.0.0.1" }
+    assert s.q.add(db, mut vault, [next])? == 1
+    s.schedule = true
+    s.changed = true
+    set(ui.id, c"performClose:", 0)
+    let begin = std.sys.Clock.now()
+    while !s.rates.contains(s.q.jobs[1].id) {
+        if std.sys.Clock.now() - begin > 5000000000 { fail fault("Second background download did not start") }
+        assert pump.next(mut ui, mut s, bus, db, mut vault)? && ui.closed()
+    }
+    status_click(ui, TERMINATE)
+    events(mut ui, mut s, bus, db, mut vault)?
+    assert ui.closed() && ui.status.item == 0 && Mac.lookup(ui.id, Mac.sel(c"moroStatusItem")) == 0
+    assert !pump.next(mut ui, mut s, bus, db, mut vault)?
+}
