@@ -52,6 +52,40 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     ui.click(mut s, bus, db, mut vault, DISMISS)?
 }
 
+// A file at the same position in two filtered results may have an
+// identical name, size and status. Reuse must still update its path.
+fn check_stash_path(mut ui: Window, move q: Queue) needs { Interface } {
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    ui.list.collection.clear()
+    for part in ["North", "South"] {
+        s.q.stash.push(Saved {
+            id: s.q.stash.len() + 100, state: .Ready, host: "mega.nz",
+            name: "Frame.bin", group: "Vault/$part", ancestor: "Survey",
+            size: 78, fingerprint: part.clone(), sealed: ""
+        })
+    }
+    for part in ["North", "South"] {
+        set(ui.search, c"setStringValue:", ns(part))
+        ui.show(mut s)
+        assert ui.list.indices.len() == 1 && ui.list.tree.visible.len() == 3
+        let target = locate(ui.root, ROW + 20)
+        let path = "Survey/Vault/$part/Frame.bin"
+        assert target != 0 && string(get(target, c"toolTip")).contains(path)
+    }
+    // A refresh can move the same leaf under a different share root.
+    s.q.stash[s.q.stash.len() - 1].ancestor = "Archive"
+    s.changed = true
+    ui.show(mut s)
+    let target = locate(ui.root, ROW + 20)
+    let path = "Archive/Vault/South/Frame.bin"
+    assert target != 0 && string(get(target, c"toolTip")).contains(path)
+    assert string(get(target, c"accessibilityLabel")).contains(path)
+    for tag in [ROW + 22, ROW + 24] {
+        let control = locate(ui.root, tag)
+        assert control != 0 && string(get(control, c"accessibilityLabel")).contains(path)
+    }
+}
+
 // Independent launches use one temporary store and key. Drive the
 // actual paste, disclosure, folder selection, delete, undo and start buttons.
 fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
@@ -125,6 +159,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         ui.handle(mut s, bus, db, mut vault, COLLECTION)?
         ui.show(mut s)
         assert ui.list.collection == "Studio" && ui.list.indices.len() == 2 && ui.list.pinned.len() == 2
+        if mode == "outline-save" { check_stash_path(mut ui, db.load(dir)?) }
         return
     }
     if mode == "outline-done" {

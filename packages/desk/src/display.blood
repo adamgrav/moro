@@ -228,11 +228,8 @@ fn Gauge.update(mut g: Gauge, s: Session, row: moro.Branch, stash: bool, w: f64,
         g.status = status.clone()
     }
     let tip = if folder || st.unpacking { info.clone() }
-        else if stash {
-            let entry = s.q.stash[i]
-            let path = listing_path(entry.ancestor, entry.group)
-            if path.is_empty() { "$name · $status" } else { "$path/$name · $status" }
-        } else {
+        else if stash { "$name · $status" }
+        else {
             let j = s.q.jobs[i]
             "${j.host} · ${moro.size_text(j.bytes)} / $amount · ${j.issue}"
         }
@@ -266,7 +263,7 @@ fn outline_title(parent: u64, r: Rect, name: str, folder: bool, size: f64, ink: 
     set(title, c"setAttributedStringValue:", text)
 }
 
-fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str) -> Gauge needs { Mac } {
+fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str, path: str) -> Gauge needs { Mac } {
     let g = Gauge {}
     let tag = ROW + slot * 10
     let i = row.index
@@ -291,9 +288,10 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     } else { let _ = box(parent, frame(19.0, HEIGHT - 1.0, w - 38.0, 1.0), t.rule, 0.0) }
     if row.depth > 0 { let _ = box(parent, frame(left - 9.0, 0.0, 1.0, HEIGHT), t.rule, 0.0) }
     if folder { disclosure(parent, left, HEIGHT, tag + 3, name, closed, t) }
+    let spoken = if path.is_empty() { name.clone() } else { "$path/$name" }
     let x = left + 23.0
     if stash && !blocked {
-        tickbox(parent, x, HEIGHT, tag + 4, name, st.selectable, st.selected)
+        tickbox(parent, x, HEIGHT, tag + 4, spoken, st.selectable, st.selected)
         x += 28.0
     }
     let (icon, tint) = if stash && row.depth == 0 && list.pinned.contains(i) { ("pin.fill", t.accent) }
@@ -331,10 +329,10 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         }
     }
     let right = if blocked { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
-    g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, name, true)
-    g.update(s, row, stash, w, st, status, name)
+    g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, spoken, true)
+    g.update(s, row, stash, w, st, status, spoken)
     if find_parts { let _ = native_button(parent, frame(w - 339.0, 4.0, 126.0, 30.0), tag + 6, "Find Parts…") }
-    tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
+    tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $spoken", t.dim)
     g
 }
 
@@ -462,6 +460,14 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             (branch.folder() || (s.q.jobs[i].phase == .Busy && !s.q.jobs[i].removing)))
         let fixed = if live { "" } else { "$status/${st.bytes}" }
         let token = "${s.blocked()}/${list.stash}/$job/${list.pinned.contains(i)}/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.expansion_id}/${st.needs_parts}/${st.recycling}/${st.missing}/${st.issues}/${st.unknown}"
+        // Two searches can put indistinguishable leaves in one slot.
+        // Include the path spoken by the controls, even if an existing
+        // entry was moved to a different parent during refresh.
+        let path = if list.stash && !branch.folder() {
+            let entry = s.q.stash[i]
+            listing_path(entry.ancestor, entry.group)
+        } else { "" }
+        if !path.is_empty() { token.push("/"); token.push(path) }
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
         list.cells[slot].job = job
@@ -476,7 +482,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)
         list.cells[slot].gauge = Gauge {}
         erase(row)
-        let gauge = paint_entry(row, list, s, branch, slot, w, t, st, status, name)
+        let gauge = paint_entry(row, list, s, branch, slot, w, t, st, status, name, path)
         if live { list.cells[slot].gauge = move gauge }
     }
 }
