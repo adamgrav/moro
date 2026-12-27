@@ -191,6 +191,28 @@ Across 18 Stash cases, the median compiler-only change was +0.3%. Nine were fast
 
 The updated native test host measured 27.6 MiB of physical footprint in a 29.96 s idle sample. It verified 64 small files and five 160 MiB transfers, with 63.60 MiB/s at the median of the final three under a 64 MiB/s cap. A separate 1,080-job uninterrupted run passed in 19 min 18 s, with a largest sampled footprint of 50.30 MiB. All transfers used local fixtures.
 
+### Stash on disk
+
+I compared the two 0.6 builds, `670e961` and `4e0483c`, using eight alternating pairs at each of three sizes. These timings include the application changes. A private test host injected a resolved listing in the ordinary paste flow, using a fresh SQLite database and an ephemeral key. The save interval covers staging, sealing the saved links, committing the rows and updating the result. It excludes the provider response and drawing the window.
+
+| Initial files | Save on 0.0.25 | Refresh on 0.0.25 | Restore on 0.0.25 |
+| ---: | ---: | ---: | ---: |
+| 20 | 0.52 ms | 0.41 ms | 0.35 ms |
+| 2,000 | 15.43 ms | 27.86 ms | 18.13 ms |
+| 19,998 | 178.94 ms | 256.82 ms | 209.60 ms |
+
+After saving, the test pinned and labeled the import. The next listing changed every source key, reversed the order, renamed and moved a file, omitted one and added another. The third listing restored the missing file and added one more. Across 48 databases, the test reloaded and opened 1,056,960 ready entries, checked the stable identities, verified that a missing file could not be opened and tested that an extra paste at 20,000 items left the list intact. Each database passed its integrity check. Searches for the synthetic share and key markers found none in the database files.
+
+A separate transparent AppKit window alternated a collapsed 20,000-item share with two searches. The file suffix matched half the rows. A collection name matched all 20,000. The 0.0.25 build took 8.51 ms to restore the collapsed outline, 17.30 ms for the first search and 18.37 ms for the second. These are medians of four process medians after 100 warm-up updates each. They exclude the window server. All runs used fewer than 60 outline cells.
+
+Across four runs, the median change in physical footprint between updates 100 and 1,000 was +0.92 MiB on the share search and +0.49 MiB on the tab test. The largest sampled footprint for the share on the new build was 54.78 MiB. The [earlier reuse comparison](#reusing-native-controls) used three repetitions and different builds.
+
+### Local transfers on 0.0.25
+
+The [backlog test](../tests/backlog.py) saved and checked 3,000 small HTTP files in 4.32 seconds. The [four-file test](../tests/batch.py) at a limit of four reached 58.78 MiB/s on a 60 MiB/s shared link and 115.64 MiB/s with a separate 18 MiB/s cap per connection. Each figure is the median across four trials. The worker host sustained 63.52 MiB/s under a 64 MiB/s cap. These are separate from the window measurements above.
+
+The [range matrix](../tests/range_matrix.py) included 72 local transfers. On a 64 MiB object with an 18 MiB/s per-connection cap, automatic scheduling reached a median of 88.76 MiB/s and a single request reached 17.68 MiB/s. With a 930 ms reply delay on a 128 MiB object, one request reached 43.30 MiB/s and automatic scheduling reached 27.94 MiB/s. The latter case has only two trials per plan. Adapting after the first replies still costs time. These tests use simulated server behavior and cannot predict live MEGA speeds.
+
 ### Clean build
 
 The private package uses `4e0483c`. With a fresh home and compiler cache, a clean Git archive of that revision passed the tests and packaging again. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. This is a result for one pair of app builds. ZIP timestamps and ad hoc signatures can vary. The app has an ad hoc signature and has not been notarized.
