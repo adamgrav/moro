@@ -30,7 +30,7 @@ fn organize_sheet(t: Theme, q: Queue, saved: Saved, collections: [str]) -> Sheet
     place(p.category, 130.0, 136.0, 367.0, 32.0)
     add(p.pane, p.category)
     p.pinned = setting(p.pane, 181.0, "Pin at the top of Stash", card.pinned)
-    caption(p.pane, frame(26.0, 217.0, 470.0, 20.0), "Named, collected and pinned imports stay in Stash after downloading.", 12.5, 0.0, t.dim)
+    caption(p.pane, frame(26.0, 217.0, 470.0, 20.0), "A name, collection or pin keeps this import in Stash after download.", 12.5, 0.0, t.dim)
     caption(p.pane, frame(26.0, 237.0, 470.0, 20.0), "Clear all three to move files out of Stash when they start.", 12.5, 0.0, t.dim)
     p
 }

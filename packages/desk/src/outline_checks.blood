@@ -26,6 +26,12 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     assert db.load("")?.stash.len() == 4 && ui.list.picked == 1
     ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
     assert ui.sheet.keep[1] && !ui.sheet.keep[0]
+    assert get(ui.sheet.submit, c"keyEquivalentModifierMask") & 1048576 != 0
+    // A search or password edit cannot start an accidental transfer.
+    set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.input)
+    assert !ui.keyboard(s, test_key(ui.id, 36, false, false)) && pop_action() == 0
+    assert ui.keyboard(s, test_key(ui.id, 36, true, false)) && pop_action() == ACCEPT
+    assert ui.keyboard(s, test_key(ui.id, 76, true, true)) && pop_action() == 0
     assert ui.keyboard(s, test_key(ui.id, 53, false, false)) && pop_action() == DISMISS
     ui.click(mut s, bus, db, mut vault, DISMISS)?
     assert s.result.is_none() && ui.sheet.mode == .Closed && s.q.jobs.len() == 1
