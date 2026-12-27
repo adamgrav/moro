@@ -1,0 +1,62 @@
+namespace desk
+
+fn Job.movable(j: Job) -> bool {
+    !j.removing && (j.phase == .Queued || j.phase == .Waiting || j.phase == .Paused || j.phase == .Failed)
+}
+
+// The vector itself stays sorted by immutable job ID for worker replies and
+// binary searches. These ranks only control the next admissions and the
+// Queue Order view. Reordering cannot acknowledge a worker or retry a job.
+fn Queue.pending_order(q: Queue) -> Vec<u64> {
+    let indices: Vec<u64> = Vec.new()
+    for i in 0..q.jobs.len() {
+        if q.jobs[i].movable() { indices.push(i) }
+    }
+    indices.sort_by_key({ i => std.u64.MAX - q.jobs[i].priority })
+    let ids = Vec.with_capacity<u64>(indices.len())
+    for i in indices { ids.push(q.jobs[i].id) }
+    ids
+}
+
+fn Session.rank(mut s: Session, db: Store, order: [u64], clear: bool) needs { SQL } fails { Fault } {
+    let changed: Vec<u64> = Vec.new()
+    let ranks: Vec<u64> = Vec.new()
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for n in 0..order.len() {
+        let i = s.q.find(order[n]) ?? continue
+        let priority = if clear { 0 } else { order.len() - n }
+        if s.q.jobs[i].priority == priority { continue }
+        let record = s.q.jobs[i].clone()
+        record.priority = priority
+        db.save(record)?
+        changed.push(i)
+        ranks.push(priority)
+    }
+    db.run(c"COMMIT")?
+    for k in 0..changed.len() { s.q.jobs[changed[k]].priority = ranks[k] }
+    s.schedule = true
+    s.changed = true
+}
+
+// None moves to the back. Zero is reserved for moving to the front.
+fn Session.place_jobs(mut s: Session, db: Store, ids: Set<u64>, before: Option<u64>) needs { SQL } fails { Fault } {
+    if ids.is_empty() { return }
+    let order = s.q.pending_order()
+    let target = before
+    if before == .Some(0) {
+        target = for id in order {
+            if !ids.contains(id) { break .Some(id) }
+        } else { .None }
+    }
+    let contains = for id in order { if ids.contains(id) { break true } } else { false }
+    if !contains || (target is .Some(id) && ids.contains(id)) { return }
+    let next = moro.reposition(order, ids, target)
+    s.rank(db, next, false)?
+}
+
+fn Session.reset_order(mut s: Session, db: Store) needs { SQL } fails { Fault } {
+    let ids: Vec<u64> = Vec.new()
+    for job in s.q.jobs { if job.priority > 0 { ids.push(job.id) } }
+    s.rank(db, ids, true)?
+}

@@ -269,6 +269,9 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         s.all(bus, db, action == HOLD_ALL)?
     } else if action == ORDER {
         sort_menu(ui)
+    } else if action == ORIGINAL_ORDER {
+        s.reset_order(db)?
+        ui.list.sort = 0
     } else if action == CANCEL_LOOKUP {
         s.cancel_batch(bus, db)?
     } else if action == CLEAR {

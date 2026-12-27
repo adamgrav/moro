@@ -118,6 +118,8 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
             }
             if paused && !resumed && s.q.jobs[0].phase == .Paused {
                 s.control(bus, db, [0], .Promote)?
+                assert s.q.jobs[0].phase == .Paused
+                s.control(bus, db, [0], .Resume)?
                 resumed = true
             }
             if s.q.jobs[0].phase == .Done && !s.q.jobs[2].extracted.is_empty() &&

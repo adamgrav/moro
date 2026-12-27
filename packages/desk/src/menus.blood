@@ -9,6 +9,7 @@ const FORGET: u64 = 35
 const PAUSE_PARTS: u64 = 36
 const START_PARTS: u64 = 37
 const OPEN_OUTPUT: u64 = 38
+const ORIGINAL_ORDER: u64 = 49
 const SORT: u64 = 50
 
 fn menu(title: str) -> u64 needs { Mac } {
@@ -171,6 +172,8 @@ fn sort_menu(ui: Window) needs { Mac } {
         let row = choice(order, options[i], SORT + i, "")
         if ui.list.sort == i { set(row, c"setState:", 1) }
     }
+    separator(order)
+    item(order, "Reset Queue Order", ORIGINAL_ORDER)
     popup(order, ui.top, ui.width - 146.0, 104.0)
 }
 

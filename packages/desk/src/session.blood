@@ -97,7 +97,7 @@ fn Job.primary_control(j: Job) -> Control {
 }
 
 fn Job.control(mut j: Job, action: Control) -> bool {
-    if j.removing || j.phase == .Publishing { return false }
+    if action == .Promote || j.removing || j.phase == .Publishing { return false }
     if action == .Clear { return j.phase == .Done }
     if j.phase == .Done { return false }
     if action == .Pause {
@@ -106,7 +106,6 @@ fn Job.control(mut j: Job, action: Control) -> bool {
     } else {
         if j.phase == .Busy { return false }
         j.phase = .Queued
-        if action == .Promote { j.priority = 1 }
         j.failures = 0
     }
     if j.wait_reason == .Provider && j.after != 0 {
@@ -151,6 +150,12 @@ fn Session.clearable(s: Session, j: Job, held: Set<u64>) -> bool {
 }
 
 fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], action: Control, owner: str) needs { SQL } fails { Fault } {
+    if action == .Promote {
+        let selected: Set<u64> = Set.new()
+        for i in indices { let _ = selected.insert(s.q.jobs[i].id) }
+        s.place_jobs(db, selected, .Some(0))?
+        return
+    }
     let removed: Set<u64> = Set.new()
     let held = if action == .Clear { s.q.deferred_members([]) } else { Set.new() }
     let affected: Vec<u64> = Vec.new()

@@ -37,6 +37,21 @@ fn check_folder_control(path: str) needs { Library } fails { Fault } {
         assert bus.stopped(writer) && s.q.jobs[1].phase == .Busy && s.q.jobs[2].phase == .Paused
         assert db.load(path)?.jobs[1].phase == .Paused
         assert s.acknowledge(bus, db, writer)?.is_none() && s.q.jobs[1].phase == .Paused
+        // Promotion must never wake manually paused files or drop the
+        // folder pause owner. The database and live ranks change together.
+        db.run(c"CREATE TRIGGER reject_move BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+        assert (try s.control(bus, db, [2, 1], .Promote)).is_err()
+        assert s.q.jobs[2].priority == 0 && db.load(path)?.jobs[2].priority == 0
+        db.run(c"DROP TRIGGER reject_move")?
+        s.control(bus, db, [2, 1], .Promote)?
+        assert s.q.jobs[1].priority > s.q.jobs[2].priority && s.q.jobs[2].priority > s.q.jobs[0].priority
+        let moved = db.load(path)?
+        assert moved.group_pauses.len() == 2 && moved.jobs[0].phase == .Paused && moved.jobs[1].phase == .Paused
+        assert moved.jobs[1].priority == s.q.jobs[1].priority
+        let selected: Set<u64> = Set.new()
+        let _ = selected.insert(s.q.jobs[1].id)
+        s.place_jobs(db, selected, .None)?
+        assert s.q.jobs[2].priority > s.q.jobs[0].priority && s.q.jobs[0].priority > s.q.jobs[1].priority
         s.control(bus, db, indices, .Clear)?
         assert s.q.jobs.len() == 4 && s.q.jobs[3].issue == WAIT_PARTS
     }

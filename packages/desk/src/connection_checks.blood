@@ -79,7 +79,10 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     let restart = s.q.jobs[4].primary_control()
     s.control(bus, db, [4], restart)?
     assert s.q.jobs[4].phase == .Waiting && s.q.jobs[4].after == deadline
-    s.control(bus, db, [4], .Promote)?
+    s.control(bus, db, [0, 3, 4], .Promote)?
+    assert s.q.jobs[4].after == deadline && s.q.jobs[0].phase == .Paused
+    assert s.q.jobs[3].failures == 1 && s.q.jobs[3].after > 0
+    s.reset_order(db)?
     s.network(bus, Connection { changed_route: true })
     assert s.q.jobs[3].after == 0 && s.q.jobs[3].failures == 1
     // Path reevaluations must not turn a failing origin into a tight loop.
