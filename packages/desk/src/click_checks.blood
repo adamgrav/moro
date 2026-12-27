@@ -305,7 +305,11 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             }
             if selected > 1 && (!split || second) {
                 // In name order, part 1 is already listed on a second pass.
-                ui.click(mut s, bus, db, mut vault, CHOOSE + 2)?
+                let slot = for index in 0..ui.sheet.row.len() {
+                    let child = ui.sheet.tree.rows[ui.sheet.row[index]]
+                    if !child.folder() && ui.sheet.keep[child.index] { break index }
+                } else { fail fault("Missing selectable volume") }
+                ui.click(mut s, bus, db, mut vault, CHOOSE + slot)?
                 assert ui.sheet.extra.len() == 1
                 ui.click(mut s, bus, db, mut vault, SELECT_PARTS)?
                 assert ui.sheet.extra.is_empty()

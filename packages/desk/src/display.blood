@@ -36,6 +36,8 @@ struct Summary {
     unpacking: bool = false
     archive_waiting: u64 = 0
     needs_parts: bool = false
+    missing: str = ""
+    recycling: bool = false
     files: u64 = 0
     size: u64 = 0
     bytes: u64 = 0
@@ -57,10 +59,12 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
     let stat = Summary {}
     let n = if row.folder() { row.members.len() } else { 1 }
     stat.files = n
+    let seen = Coverage {}
     for at in 0..n {
         let i = if row.folder() { row.members[at] } else { row.index }
         if list.stash {
             let e = q.stash[i]
+            if row.archive { seen.add(e.name, e.known_parts) }
             stat.size += std.num.min(e.size, std.u64.MAX - stat.size)
             if e.size == 0 { stat.unknown = true }
             if e.state == .Ready && !list.listed.contains(e.fingerprint) {
@@ -71,6 +75,8 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
             if e.state == .Blocked { stat.issues += 1 }
         } else {
             let j = q.jobs[i]
+            if row.archive { seen.add(j.name, j.known_parts) }
+            if j.holding.is_some() && !j.archive_wait() { stat.recycling = true }
             if list.batch.ids.contains(j.id) { stat.selected += 1 }
             stat.size += std.num.min(j.size, std.u64.MAX - stat.size)
             if j.phase == .Busy { stat.live.push(i) }
@@ -90,6 +96,10 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
             }
             if attention(j) { stat.issues += 1 }
         }
+    }
+    if row.archive && !list.filtered() {
+        stat.missing = seen.gap()
+        if !stat.missing.is_empty() { stat.needs_parts = true }
     }
     stat
 }
@@ -118,6 +128,8 @@ fn List.row_summary(mut list: List, q: Queue, index: u64) -> Summary {
 }
 
 fn Summary.status(st: Summary, closed: bool) -> str {
+    if st.recycling && st.active == 0 { return "Moving to Trash…" }
+    if !st.missing.is_empty() && st.active == 0 && st.paused + st.waiting == 0 { return "Missing ${st.missing}" }
     if closed && st.issues > 0 { return if st.issues == 1 { "1 issue" } else { "${st.issues} issues" } }
     if st.active > 0 { return "${st.active} active" }
     if st.waiting + st.archive_waiting > 0 { return "${st.waiting + st.archive_waiting} waiting" }
@@ -281,6 +293,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         x += 28.0
     }
     let (icon, tint) = if stash && row.depth == 0 && list.pinned.contains(i) { ("pin.fill", t.accent) }
+        else if row.archive { ("archivebox.fill", t.accent) }
         else if folder { ("folder.fill", t.ocean) }
         else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
         else { file_shape(name, t) }
@@ -292,7 +305,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, if s.inspection_blocked && s.q.stash[i].state == .Checking { "Retry" } else { s.q.stash[i].action() }) }
         else { align(parent, frame(w - 161.0, 11.0, 95.0, 19.0), amount, 12.0, 0.0, t.dim, 1) }
     } else {
-        let finished = st.done == st.files && st.archive_waiting == 0 && st.expansion_id == 0 && !st.needs_parts && !s.extracting(s.q.jobs[i])
+        let finished = st.done == st.files && st.archive_waiting == 0 && st.expansion_id == 0 && !st.needs_parts && !st.recycling && !s.extracting(s.q.jobs[i])
         let shade = if st.issues > 0 && (!folder || closed || st.active == 0) { t.red } else if finished { t.mint } else { t.dim }
         let mark = if shade == t.red { "exclamationmark.triangle" } else if finished { "checkmark.circle" } else { "" }
         let offset = if mark.is_empty() { 0.0 } else { 21.0 }
@@ -408,8 +421,10 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let status = if branch.section { "" } else if branch.folder() {
             if !list.stash && s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
             else if !list.stash { st.status(list.closed(branch.key)) }
+            else if !st.missing.is_empty() { "Missing ${st.missing}" }
             else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
             else if st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }
+            else if branch.archive { if list.filtered() { "${parts_text(st.files)} shown" } else { parts_text(st.files) } }
             else if st.fresh < st.files || list.pinned.contains(i) { "${st.files} files · ${st.fresh} new" }
             else { files_text(st.files) }
         } else if list.stash {
@@ -438,7 +453,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let live = st.unpacking || (!list.stash && st.active > 0 && !s.blocked() &&
             (branch.folder() || (s.q.jobs[i].phase == .Busy && !s.q.jobs[i].removing)))
         let fixed = if live { "" } else { "$status/${st.bytes}" }
-        let token = "${s.blocked()}/${list.stash}/$job/${list.pinned.contains(i)}/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.expansion_id}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        let token = "${s.blocked()}/${list.stash}/$job/${list.pinned.contains(i)}/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.expansion_id}/${st.needs_parts}/${st.recycling}/${st.missing}/${st.issues}/${st.unknown}"
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
         list.cells[slot].job = job

@@ -1,5 +1,28 @@
 namespace moro
 
+test "virtual sets never alias physical directories or unrelated imports" {
+    let tree = Outline {}
+    for i in [3u64, 1, 2] {
+        let set = Bundle { identity: "set-a", title: "Movie.rar", number: i }
+        tree.add_item(i, "/out", "Films", true, .Some(set))
+    }
+    tree.add(4, "/out", "Films/Movie.rar", true)
+    tree.add_item(5, "/out", "Films", true, .Some(Bundle { identity: "set-b", title: "Movie.rar", number: 1 }))
+    tree.add(6, "/out", "Films", true)
+    tree.order_folders({ _ => "Extra" })
+    let closed = Set.new<str>()
+    tree.flatten(closed)
+    assert tree.rows.len() == 11 && tree.visible.len() == 11
+    let row = tree.rows[2]
+    assert row.archive && row.name == "Movie.rar" && row.members.len() == 3 && row.depth == 1
+    assert tree.rows[row.children[0]].index == 1 && tree.rows[row.children[2]].index == 3
+    assert tree.rows[1].members.len() == 6 && tree.rows[1].children.len() == 4
+    tree.toggle(mut closed, 2)
+    tree.flatten(closed)
+    assert tree.visible.len() == 8 && !tree.rows[6].archive
+}
+
+
 test "outline keeps loose files at root and nested folders under each destination" {
     let tree = Outline {}
     tree.add(2, "/A", "Show/Season", true)

@@ -1,0 +1,57 @@
+namespace desk
+
+// The view keeps archive identity separate from the on-disk path. A
+// standalone .rar stays a file until a real sibling or the listing identifies
+// it as an old-style set. Never infer a final part from a suffix alone.
+struct Packs {
+    volumes: Map<u64, moro.Bundle> = Map.new()
+    first: Set<u64> = Set.new()
+    multipart: Set<str> = Set.new()
+}
+
+fn Packs.record(mut sets: Packs, i: u64, name: str, collection: str, group: str, known: u64, root: Location) {
+    if name.len() < 5 { return }
+    let end = name.byte(name.len() - 1)
+    if end != 'r' && end != 'R' && !std.text.is_ascii_digit(end) { return }
+    let .Some(v) = moro.volume(name) else { return }
+    if v.series == .Single { return }
+    let kind = if v.series == .Rar { "rar" } else if v.series == .Part { "part" } else { "split" }
+    let origin = if root.uuid.is_empty() { "dev/${root.device}" } else { root.uuid.clone() }
+    let key = "$kind/${root.inode}/$origin/${collection.len()}:$collection/$group/${v.group}"
+    if v.series == .Rar {
+        if v.number == 1 && known < 2 { let _ = sets.first.insert(i) }
+        else { let _ = sets.multipart.insert_str_view(key) }
+    }
+    sets.volumes.insert(i, moro.Bundle { identity: key, title: v.group.clone(), number: v.number })
+}
+
+fn Packs.bundle(sets: Packs, i: u64) -> Option<moro.Bundle> {
+    let .Some(v) = sets.volumes.get_view(i) else { return .None }
+    if sets.first.contains(i) && !sets.multipart.contains(v.identity) { return .None }
+    .Some(v.to_owned())
+}
+
+fn parts_text(n: u64) -> str { if n == 1 { "1 part" } else { "$n parts" } }
+
+struct Coverage {
+    numbers: Vec<u64> = Vec.new()
+    expected: u64 = 0
+}
+
+fn Coverage.add(mut seen: Coverage, name: str, known: u64) {
+    let .Some(part) = moro.volume(name) else { return }
+    seen.numbers.push(part.number)
+    seen.expected = std.num.max(seen.expected, known)
+}
+
+fn Coverage.gap(seen: Coverage) -> str {
+    moro.missing_parts(seen.numbers, seen.expected)
+}
+
+fn Coverage.title(seen: Coverage, filtered: bool) -> str {
+    let n = seen.numbers.len()
+    if filtered { return "${parts_text(n)} shown" }
+    let gap = seen.gap()
+    if gap.is_empty() { return parts_text(n) }
+    "Missing $gap"
+}

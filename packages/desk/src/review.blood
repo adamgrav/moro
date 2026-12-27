@@ -125,13 +125,15 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         p.matches.clear()
         p.tree = moro.Outline {}
         p.search_closed.clear()
+        let packs = Packs {}
         for i in 0..batch.items.len() {
             let item = batch.items[i]
+            packs.record(i, item.name, item.collection, item.path, item.known_parts, Location {})
             if query.is_empty() || std.text.lower(item.name).contains(query) || item.host.contains(query) ||
                 std.text.lower(listing_path(item.ancestor, item.path)).contains(query) {
                 p.matches.push(i)
                 let scope = if !item.listing.is_empty() { item.listing.clone() } else if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }
-                p.tree.add(i, stash_scope(scope, item.ancestor), item.path, false)
+                p.tree.add_item(i, stash_scope(scope, item.ancestor), item.path, false, packs.bundle(i))
             }
         }
         p.tree.order_folders({ i => batch.items[i].name.clone() })
@@ -182,11 +184,15 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
             disclosure(v, left, ROW_H, EXPAND_REVIEW + slot, name, if p.label.is_empty() { p.closed.contains(branch.key) } else { p.search_closed.contains(branch.key) }, t)
         }
         tickbox(v, left + 22.0, ROW_H, CHOOSE + slot, name, count, picked)
-        let (icon, tint) = if folder { ("folder.fill", t.ocean) } else { file_shape(name, t) }
+        let (icon, tint) = if branch.archive { ("archivebox.fill", t.accent) } else if folder { ("folder.fill", t.ocean) } else { file_shape(name, t) }
         symbol(v, frame(left + 50.0, 0.0, 19.0, ROW_H), icon, 14.0, 0.1, tint)
         outline_title(v, frame(left + 75.0, 8.0, 335.0 - left, 19.0), name, folder, 12.5,
             if count == 0 { t.dim } else { t.ink }, t.dim)
-        let contents = if folder { files_text(indices.len()) } else if item.downloaded { "Downloaded" } else { host_name(item.host) }
+        let contents = if branch.archive {
+            let seen = Coverage {}
+            for i in indices { seen.add(batch.items[i].name, batch.items[i].known_parts) }
+            seen.title(!query.is_empty())
+        } else if folder { files_text(indices.len()) } else if item.downloaded { "Downloaded" } else { host_name(item.host) }
         caption(v, frame(417.0, 9.0, 78.0, 18.0), contents, 11.5, 0.02, t.dim)
         let amount = if count == 0 { "Already listed" } else { size_label(bytes, unknown) }
         align(v, frame(496.0, 9.0, 92.0, 18.0), amount, 12.0, 0.11, t.dim, 1)

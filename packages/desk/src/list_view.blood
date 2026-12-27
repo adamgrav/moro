@@ -271,7 +271,7 @@ fn List.saved(mut list: List, q: Queue) {
     for i in 0..q.stash.len() {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
-        let _ = roots.insert(if entry.group.is_empty() { "file/${entry.id}" }
+        let _ = roots.insert(if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
             else { "${entry.scope()}/${std.text.split(entry.group, "/")[0]}" })
         if !list.stash { continue }
         let card = q.card(entry)
@@ -326,6 +326,7 @@ fn List.refresh(mut list: List, q: Queue) {
         if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
     }
     list.tree = moro.Outline {}
+    let packs = Packs {}
     if list.stash {
         let pins = list.pinned
         list.indices.sort_by({ a, b =>
@@ -339,7 +340,11 @@ fn List.refresh(mut list: List, q: Queue) {
         })
         for i in list.indices {
             let e = q.stash[i]
-            list.tree.add(i, e.scope(), e.group, false)
+            if e.state == .Ready { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
+        }
+        for i in list.indices {
+            let e = q.stash[i]
+            list.tree.add_item(i, e.scope(), e.group, false, packs.bundle(i))
         }
         list.tree.order_folders({ i => q.stash[i].name.clone() })
         // Seed the closed state once per new root. Never reset a user's
@@ -356,7 +361,11 @@ fn List.refresh(mut list: List, q: Queue) {
     } else {
         for i in list.indices {
             let j = q.jobs[i]
-            list.tree.add(i, j.folder, j.group, true)
+            packs.record(i, j.name, j.collection, j.group, j.known_parts, j.root)
+        }
+        for i in list.indices {
+            let j = q.jobs[i]
+            list.tree.add_item(i, j.folder, j.group, true, packs.bundle(i))
         }
         if list.sort == 1 || (list.sort == 0 && !list.ranked) { list.tree.order_folders({ i => q.jobs[i].title() }) }
     }

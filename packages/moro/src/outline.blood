@@ -10,6 +10,8 @@ pub struct Branch {
     pub depth: u64 = 0
     pub index: u64
     pub section: bool = false
+    pub archive: bool = false
+    pub ordinal: u64 = 0
     pub children: Vec<u64> = Vec.new()
     pub members: Vec<u64> = Vec.new()
 }
@@ -42,17 +44,38 @@ fn Outline.branch(mut tree: Outline, parent: u64, key: str, name: str, depth: u6
     at
 }
 
+// Virtual archive parents never enter the filesystem path cache. The key
+// also includes the import identity, even within a shared destination.
+pub struct Bundle { pub identity: str, pub title: str, pub number: u64 }
+
+fn Outline.leaf(mut tree: Outline, parent: u64, index: u64, depth: u64, bundle: Option<Bundle>) {
+    if bundle is .Some(set) {
+        let prefix = if parent == std.u64.MAX { "" } else { tree.rows[parent].key.clone() }
+        let key = "@${prefix.len()}:$prefix${set.identity}"
+        let branch = tree.branch(parent, key, set.title, depth, index, false)
+        tree.rows[branch].archive = true
+        tree.rows[branch].members.push(index)
+        let _ = tree.append(branch, Branch { index, depth: depth + 1, ordinal: set.number })
+    } else {
+        let _ = tree.append(parent, Branch { index, depth })
+    }
+}
+
 // A destination is a section heading. Files directly inside it have depth
 // zero. For Stash a scope identifies the public share, even if two shares
 // have identical display names. Prefix the scope by length to avoid aliases.
 pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destination: bool) {
+    tree.add_item(index, scope, path, destination, .None)
+}
+
+pub fn Outline.add_item(mut tree: Outline, index: u64, scope: str, path: str, destination: bool, bundle: Option<Bundle>) {
     // Large shares usually contain runs of files in the same folder.
     // Reuse only its ancestors. Each leaf and membership is still new.
     if !tree.trail.is_empty() && destination == tree.last_destination &&
         path == tree.last_path && scope == tree.last_scope {
         for row in tree.trail { tree.rows[row].members.push(index) }
         let length = tree.trail.len()
-        let _ = tree.append(tree.trail[length - 1], Branch { index, depth: length })
+        tree.leaf(tree.trail[length - 1], index, length, bundle)
         return
     }
     let parent = std.u64.MAX
@@ -76,7 +99,7 @@ pub fn Outline.add(mut tree: Outline, index: u64, scope: str, path: str, destina
             depth += 1
         }
     }
-    let _ = tree.append(parent, Branch { index, depth })
+    tree.leaf(parent, index, depth, bundle)
 }
 
 /// Forget removed folders using the keys of a complete outline for this view.
@@ -160,6 +183,12 @@ pub fn Outline.order_folders(mut tree: Outline, title: u64 -> str) {
     let siblings: Vec<Sibling> = Vec.new()
     for i in 0..tree.rows.len() {
         if !tree.rows[i].folder() || tree.rows[i].children.len() < 2 { continue }
+        if tree.rows[i].archive {
+            let ids = tree.rows[i].children.clone()
+            ids.sort_by_key({ at => tree.rows[at].ordinal })
+            tree.rows[i].children = move ids
+            continue
+        }
         siblings.clear()
         for index in tree.rows[i].children {
             let child = tree.rows[index]
