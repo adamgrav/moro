@@ -1,0 +1,56 @@
+namespace desk
+
+// A receipt is a one-way source fingerprint and the completion time. It
+// contains no name, URL, decryption key, file path or reusable credential.
+// It can advise the user, never prove that a file still exists.
+priv fn Store.receipt(db: Store, job: Job) needs { SQL } fails { Fault } {
+    if job.fingerprint.is_empty() || job.finished == 0 { return }
+    let stmt = db.prepare(c"INSERT INTO history(finished,fingerprint) VALUES(?,?) ON CONFLICT(fingerprint) DO UPDATE SET finished=max(finished,excluded.finished)")?
+    put_pair(stmt, job.finished, job.fingerprint)?
+}
+
+// The intent row survives both a crash after rename and a history write
+// failure. Recovery reaches the same commit point as normal publication.
+fn Store.complete(db: Store, job: Job) needs { SQL } fails { Fault } {
+    db.run(c"SAVEPOINT publication")?
+    errdefer { db.run(c"ROLLBACK TO publication; RELEASE publication") ?? () }
+    db.save(job)?
+    db.receipt(job)?
+    db.run(c"RELEASE publication")?
+}
+
+priv fn Store.first_history(db: Store) -> bool needs { SQL } fails { Fault } {
+    let stmt = db.prepare(c"PRAGMA user_version")?
+    defer { let _ = SQL.end(stmt) }
+    let rc = SQL.step(stmt)
+    if rc != 100 { checked(rc)?; fail fault("Couldn't read the queue version") }
+    SQL.number(stmt, 0) == 0
+}
+
+fn Queue.load_history(mut q: Queue, db: Store) needs { SQL } fails { Fault } {
+    // Seed existing installations once. Forget History must stay forgotten
+    // even if the user still has completed rows in the Downloads outline.
+    if db.first_history()? {
+        db.run(c"SAVEPOINT backfill")?
+        errdefer { db.run(c"ROLLBACK TO backfill; RELEASE backfill") ?? () }
+        for job in q.jobs {
+            if job.phase == .Done { db.receipt(job)? }
+        }
+        db.run(c"PRAGMA user_version=1; RELEASE backfill")?
+    }
+    let stmt = db.prepare(c"SELECT fingerprint,finished FROM history")?
+    defer { let _ = SQL.end(stmt) }
+    loop {
+        let rc = SQL.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { checked(rc)?; fail fault("Couldn't read download history") }
+        let key = SQL.string(stmt, 0) ?? fail fault("Invalid history record")
+        let finished = SQL.number(stmt, 1)
+        if finished > 0 { q.history.insert(key, finished.to_u64()) }
+    }
+}
+
+fn Queue.forget_history(mut q: Queue, db: Store) needs { SQL } fails { Fault } {
+    db.run(c"DELETE FROM history")?
+    q.history = Map.new()
+}

@@ -167,8 +167,8 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     job.failures = 0
     job.wait_reason = .Other
     job.after = 0
+    db.complete(job)?
     job.stage.discard()
-    db.save(job)?
 }
 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {
@@ -221,6 +221,7 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
         db.save(job)?
     } else if !job.target.is_empty() && job.stage.done(job.target, job.size) {
         job.finish(db)?
+        q.history.insert(job.fingerprint.clone(), job.finished)
     } else {
         job.phase = .Queued
         job.target = ""

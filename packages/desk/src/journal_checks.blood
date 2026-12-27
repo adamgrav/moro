@@ -234,7 +234,16 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     defer Store.close(move db)
     let q = db.load("")?
     assert q.jobs.len() == 5 && q.prefs.destination == path
+    // A rename alone is not a receipt. A write failure must preserve the
+    // intent, allowing exactly the already-published file to recover.
+    assert q.history.is_empty()
+    db.run(c"CREATE TRIGGER reject_receipt BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    assert (try q.recover(db)).is_err()
+    let retry = db.load("")?
+    assert retry.jobs[1].phase == .Publishing && retry.history.is_empty()
+    db.run(c"DROP TRIGGER reject_receipt")?
     q.recover(db)?
+    assert q.history.len() == 1 && q.history.contains(q.jobs[1].fingerprint)
     assert q.jobs[0].bytes == 3 && q.jobs[0].phase == .Queued
     assert q.jobs[1].phase == .Done && q.jobs[1].finished > 0
     assert q.jobs[2].phase == .Queued && q.jobs[2].target.is_empty()
@@ -253,6 +262,22 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     assert fresh.jobs[1].sealed.is_empty() && fresh.jobs[2].sealed.is_empty()
     assert q.add(db, mut vault, samples)? == 0
     assert fresh.prefs.mega_after == q.prefs.mega_after
+    assert fresh.history.len() == 2 && fresh.history.contains(q.jobs[2].fingerprint)
+    // An upgrade seeds only finished jobs, once.
+    db.run(c"DELETE FROM history; PRAGMA user_version=0")?
+    let s = Session.new(db.load("")?, Decoder { bin: "", profile: "" })
+    assert s.q.history.len() == 2
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    s.control(bus, db, [1], .Clear)?
+    let cleared = db.load("")?
+    assert cleared.jobs.len() == 4 && cleared.history.contains(q.jobs[1].fingerprint)
+    // History is advisory. Deliberate re-adds are allowed after removal.
+    assert cleared.add(db, mut vault, [samples[1].clone()])? == 1
+    assert cleared.add(db, mut vault, [samples[1].clone()])? == 0
+    cleared.forget_history(db)?
+    assert cleared.history.is_empty() && db.load("")?.history.is_empty()
+    assert db.load("")?.jobs.len() == 5
 }
 
 // Called twice in different test processes. Only this fixture substitutes
@@ -332,6 +357,7 @@ fn check_modified_file(path: str) needs { Library } fails { Fault } {
     }
     let fresh = db.load(path)?
     fresh.recover(db)?
+    assert fresh.history.is_empty()
     assert fresh.jobs[0].phase == .Failed && fresh.jobs[0].issue.contains("changed")
     assert (std.sys.Fs.read_text(j.target) ?? "") == "two"
     let s = Session.new(move fresh, Decoder { bin: "", profile: "" })

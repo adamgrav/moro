@@ -309,6 +309,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.failed(db, i, issue)?
                 return
             }
+            s.q.history.insert(s.q.jobs[i].fingerprint.clone(), s.q.jobs[i].finished)
             if receipt.hint is .Some(hint) && hint.route == s.route { s.stream_hint = hint.clone() }
             if s.q.jobs[i].pending { s.pending.push(id) } else { s.outcome(.Saved) }
         }
