@@ -198,7 +198,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         else if list.mega_waiting && s.q.prefs.mega_after > now { "MEGA quota   ·   Retry in ${moro.interval(s.q.prefs.mega_after - now)}" }
         else if busy > 0 { "${moro.size_text(speed)}/s   ·   $busy active" }
         else if s.hold_starts && list.counts[2] > 0 { "Scheduled for ${moro.clock_text(s.q.prefs.start)} · local time" }
-        else if s.unpacking > 0 { "Extracting archive…" }
+        else if s.unpacking > 0 { s.unpack_status() }
         else if list.counts[2] > 0 { "Waiting to download" }
         else if list.counts[3] > 0 { "Downloads paused" }
         else { "Ready" }

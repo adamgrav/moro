@@ -86,7 +86,7 @@ fn Window.status_summary(ui: Window, s: Session) -> str needs { std.sys.Clock } 
     let counts = ui.list.counts
     let title = if s.offline() { "Offline" }
         else if counts[1] > 0 { "${counts[1]} active   ·   ${moro.size_text(s.combined_rate())}/s" }
-        else if s.unpacking != 0 { "Extracting archive…" }
+        else if s.unpacking != 0 { s.unpack_status() }
         else if !s.checking.is_empty() && s.prompt.is_none() { "Checking links…" }
         else if counts[2] > 0 { "${counts[2]} waiting" }
         else if counts[3] > 0 { "${counts[3]} paused" }

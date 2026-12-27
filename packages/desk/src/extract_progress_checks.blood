@@ -1,0 +1,106 @@
+namespace desk
+
+// Exercise the real sandboxed helper, queue owner and AppKit rows without
+// a socket or a persistent vault. The only test output is numeric.
+fn check_extract_progress(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, mode: str) needs { Interface } fails { Fault } {
+    let root = s.q.prefs.destination.clone()
+    let item = Item { name: "Set.zip", path: "Folder", host: "example.org", source: Source { url: "https://example.org/Set.zip" } }
+    assert s.q.add(db, mut vault, [item])? == 1
+    let _ = s.q.jobs[0].prepare(db, mut vault)?
+    let bytes = io(try std.sys.Fs.read("$root/input.zip"))?
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, bytes.view_of())?
+    }
+    s.q.jobs[0].publish(db, Receipt { size: bytes.len(), name: "" })?
+    let id = s.q.jobs[0].id
+    assert s.unpack(bus, db, mut vault, 0, "one-use-fixture-secret")?
+    let serial = s.unpack_serial
+    ui.show(mut s)
+    assert ui.status_summary(s) == "Extracting archive…"
+    let target: u64 = 0
+    for cell in ui.list.cells {
+        if cell.job == id {
+            target = cell.gauge.target
+            assert label_value(cell.gauge.text) == "—"
+            assert get(cell.gauge.track, c"isHidden") != 0 && get(cell.gauge.fill, c"isHidden") != 0
+        }
+    }
+    assert target != 0
+    s.apply(bus, db, mut vault, .ExtractProgress { id: id + 1, serial, percent: 99 })?
+    s.apply(bus, db, mut vault, .ExtractProgress { id, serial: serial - 1, percent: 99 })?
+    s.apply(bus, db, mut vault, .ExtractProgress { id, serial, percent: 101 })?
+    assert !s.changed && s.unpack_percent.is_none()
+    let start = std.sys.Clock.now()
+    let canceled: u64 = 0
+    let samples = ""
+    while s.unpacking != 0 {
+        if std.sys.Clock.now() - start > 20000000000 { fail fault("Extraction timed out") }
+        let .Ok(event) = bus.updates.try_recv() else {
+            std.sys.Clock.sleep(std.time.Duration { ns: 2000000 })
+            continue
+        }
+        let value: Option<u64> = if event is .ExtractProgress { percent, .. } { .Some(percent) } else { .None }
+        s.apply(bus, db, mut vault, move event)?
+        let .Some(p) = value else { continue }
+        if canceled != 0 { continue }
+        assert !s.changed && s.unpack_percent == value && s.q.jobs[0].bytes == bytes.len()
+        ui.show(mut s)
+        assert ui.status_summary(s) == "Extracting archive   ·   $p%"
+        assert ui.footer_key.contains(ui.status_summary(s))
+        let rows: u64 = 0
+        for cell in ui.list.cells {
+            let g = cell.gauge
+            if g.text == 0 { continue }
+            if cell.job == id { assert g.target == target }
+            assert label_value(g.text) == "$p%" && label_value(g.caption) == "Extracting…"
+            assert get(g.track, c"isHidden") == 0
+            assert (get(g.fill, c"isHidden") == 0) == (p > 0)
+            assert string(get(g.target, c"accessibilityLabel")).contains("$p%")
+            assert string(get(g.target, c"toolTip")).contains("$p%")
+            rows += 1
+        }
+        assert rows == 2
+        samples.push("$p\n")
+        if mode == "extract-progress-synthetic" && p == 64 {
+            // A simultaneous download and its ancestor retain their
+            // byte fractions while the completed file shows extraction.
+            let other = s.q.jobs[0].clone()
+            other.id = id + 1
+            other.name = "Other.bin"
+            other.expansion = .None
+            other.phase = .Busy
+            other.size = 3
+            other.bytes = 1
+            s.q.jobs.push(move other)
+            s.changed = true
+            ui.show(mut s)
+            let live: u64 = 0
+            for cell in ui.list.cells {
+                if cell.gauge.text == 0 { continue }
+                let expected = if cell.job == id { "64%" } else if cell.job == 0 { "50%" } else { "33%" }
+                assert label_value(cell.gauge.text) == expected
+                live += 1
+            }
+            assert live == 3 && ui.status_summary(s).contains("1 active")
+            s.q.jobs.truncate(1)
+            s.changed = true
+        }
+        if mode == "extract-progress-stop" {
+            canceled = std.sys.Clock.now()
+            bus.interrupt(id)
+            s.apply(bus, db, mut vault, .ExtractProgress { id, serial, percent: 99 })?
+            assert s.unpack_percent == value
+        }
+    }
+    if canceled != 0 { assert std.sys.Clock.now() - canceled < 1000000000 }
+    s.apply(bus, db, mut vault, .ExtractProgress { id, serial, percent: 99 })?
+    assert s.unpack_percent.is_none() && s.q.jobs[0].expansion.is_none()
+    ui.show(mut s)
+    assert !ui.status_summary(s).contains("Extracting") && !ui.footer_key.contains("Extracting")
+    if mode == "extract-progress-stop" { assert canceled != 0 && s.q.jobs[0].issue == "Extraction stopped" }
+    else if mode == "extract-progress-locked" { assert s.locked == id && s.q.jobs[0].issue == "Archive password required or incorrect" }
+    else { assert s.q.jobs[0].issue.is_empty() && !s.q.jobs[0].extracted.is_empty() }
+    io(try std.sys.write_text("$root/samples", samples))?
+}

@@ -24,6 +24,8 @@ python3 -B tests/extract.py .work/probe "$MORO_7Z" "$@"
 python3 -B tests/session.py .work/probe "$MORO_7Z"
 python3 -B tests/soak_cases.py .work/probe "$MORO_7Z"
 python3 -B tests/endurance.py .work/probe "$MORO_7Z" --cycles 2
+/usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/progress_decoder.c -o .work/progress-decoder
+python3 -B tests/extract_progress.py .work/smoke "$MORO_7Z" .work/progress-decoder
 python3 -B tests/smoke.py .work/smoke
 python3 -B tests/window_bench.py .work/smoke
 python3 -B tests/outline.py .work/smoke "$MORO_7Z"

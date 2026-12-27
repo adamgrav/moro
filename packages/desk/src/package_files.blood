@@ -51,6 +51,10 @@ fn Session.remember(mut s: Session, added: u64, password: str) {
 fn Session.extracting(s: Session, job: Job) -> bool {
     if s.unpacking == 0 { return false }
     let .Some(i) = s.q.find(s.unpacking) else { return false }
+    if s.q.jobs[i].expansion is .Some(run) && !run.members.is_empty() {
+        let n = std.slice.partition_point(run.members, { id => id < job.id })
+        return n < run.members.len() && run.members[n] == job.id
+    }
     family(job, s.q.jobs[i])
 }
 
