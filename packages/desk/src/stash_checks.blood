@@ -292,8 +292,61 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     s.scan_done(bus, db, mut vault, move gone)
     let stale = db.load(path)?
     assert stale.stash.len() == 2 && stale.stash[0].state == .Blocked && stale.stash[1].state == .Blocked
-    fixture_listing(mut s, bus, db, mut vault, link, [first, second])?
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     assert s.q.stash[0].id == one && s.q.stash[1].id == two && s.q.stash[1].state == .Ready
+    let token = s.q.stash[0].token()
+    assert (try s.q.organize(db, token, "A/B", "", true)).is_err()
+    assert s.q.cards.is_empty() && db.load(path)?.cards.is_empty()
+    s.q.organize(db, token, "  Spring  ", "Albums", true)?
+    let a = db.load(path)?
+    assert a.card(a.stash[1]).pinned && a.card(a.stash[0]).title == "Spring"
+    assert a.card(a.stash[0]).category == "Albums" && a.stash[0].name == first.name
+    let picked = s.q.new_files([0])
+    let folder = "$path/Albums"
+    io(try std.sys.Fs.create_dir(folder))?
+    let root = Location.read(folder)?
+    db.run(c"CREATE TRIGGER reject_card BEFORE INSERT ON library BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    assert (try s.start_saved(db, mut vault, picked, folder, root)).is_err()
+    assert s.q.jobs.is_empty() && db.load(path)?.jobs.is_empty()
+    assert s.q.card(s.q.stash[0]).destination.is_empty()
+    db.run(c"DROP TRIGGER reject_card")?
+    s.start_saved(db, mut vault, picked, folder, root)?
+    assert s.q.stash.len() == 2 && s.q.jobs.len() == 1
+    assert s.q.jobs[0].folder == folder && s.q.jobs[0].name == first.name
+    assert s.q.new_files([0, 1]).len() == 1
+    let third = second.clone()
+    third.name = "Frame 3.png"
+    third.source.id = "File0003"
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), third.clone()])?
+    assert s.toast.detail == "1 new · 1 removed · 0 downloaded"
+    assert s.q.stash.len() == 3 && s.q.stash[0].id == one && s.q.stash[1].state == .Blocked
+    let fresh = s.q.new_files([0, 1, 2])
+    assert fresh.len() == 1 && fresh.contains(s.q.stash[2].id)
+    assert db.load(path)?.card(s.q.stash[2]).destination == folder
+    s.start_saved(db, mut vault, fresh, "", Location {})?
+    assert s.q.jobs.len() == 2 && s.q.jobs[1].root.same(root) && s.q.jobs[1].folder == folder
+    assert s.q.jobs[1].name == third.name
+    let removed: Set<u64> = Set.new()
+    for e in s.q.stash { let _ = removed.insert(e.id) }
+    s.unstash(bus, db, removed)?
+    assert db.load(path)?.cards.is_empty() && s.q.stash.is_empty()
+    s.restore(db)?
+    assert db.load(path)?.cards.len() == 1 && s.q.stash.len() == 3
+    assert s.q.card(s.q.stash[0]).title == "Spring"
+    // A prior receipt survives clearing Downloads, but no file is requeued
+    // when an ongoing share is refreshed or its visible bookmark restored.
+    let finished = s.q.jobs[0].clone()
+    finished.phase = .Done
+    finished.finished = wall_seconds()
+    finished.sealed = ""
+    db.complete(finished)?
+    db.write(finished.id, "")?
+    s.q = db.load(path)?
+    fixture_listing(mut s, bus, db, mut vault, link, [first, second, third])?
+    assert s.toast.detail == "0 new · 0 removed · 1 downloaded"
+    let eligible = s.q.new_files([0, 1, 2])
+    assert eligible.len() == 1 && eligible.contains(two)
+    assert bus.jobs.len() == 0 && s.q.jobs.len() == 1
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {

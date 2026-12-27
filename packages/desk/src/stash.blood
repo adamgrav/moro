@@ -40,6 +40,10 @@ fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
 
 // Commit the entire edit before changing the view or starting inspection.
 fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>) needs { SQL } fails { Fault } {
+    q.edit_library(db, drop, move fresh, Map.new())?
+}
+
+fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>) needs { SQL } fails { Fault } {
     let kept: u64 = 0
     let bytes: u64 = 0
     for entry in q.stash { if !drop.contains(entry.id) { kept += 1; bytes += entry.cost() } }
@@ -50,7 +54,21 @@ fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Sav
     errdefer { db.run(c"ROLLBACK") ?? () }
     for id in drop.items_view() { db.record(true, id, "")? }
     for saved in fresh { db.record(true, saved.id, std.json.encode(saved))? }
+    let gone = q.retire_cards(db, drop, fresh)?
+    let apply: Set<str> = Set.new()
+    if !restore.is_empty() {
+        for entry in fresh {
+            let token = entry.token()
+            if !q.cards.contains(token) && restore.lookup(token) is .Some(card) && apply.insert_str_view(token) {
+                db.card(token, card)?
+            }
+        }
+    }
     db.run(c"COMMIT")?
+    for key in gone.items_view() { let _ = q.cards.remove(key) }
+    for key in apply.items_view() {
+        if restore.lookup(key) is .Some(card) { q.cards.insert(key.clone(), card.clone()) }
+    }
     q.stash.retain({ entry => !drop.contains(entry.id) })
     let reorder = false
     for saved in fresh {
@@ -275,6 +293,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let fresh: Vec<Saved> = Vec.new()
     let blocked: Map<str, u64> = Map.new()
     let known: Map<str, u64> = Map.new()
+    let past: Set<str> = Set.new()
     let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
@@ -285,6 +304,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             replacement = entry.replaces
         } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
+            if !entry.listing.is_empty() { let _ = past.insert_str_view(entry.listing) }
         } else if entry.state == .Blocked {
             blocked.insert(entry.fingerprint.clone(), entry.id)
         }
@@ -317,6 +337,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     batch.identify(s.scanning)
     let id = s.q.next()
     let missing: u64 = 0
+    let downloaded: u64 = 0
+    let added: u64 = 0
+    let refresh = false
     let existing_job: u64 = 0
     let existing_bookmark: u64 = 0
     let first_new: u64 = 0
@@ -327,15 +350,24 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         let listing = if !item.refresh.is_empty() { digest(item.refresh) }
             else if !item.source.id.is_empty() { digest("https://mega.nz/file/${item.source.id}#${item.source.key}") }
             else { "" }
-        if !item.refresh.is_empty() { let _ = listings.insert_str_view(listing) }
+        if !item.refresh.is_empty() {
+            let _ = listings.insert_str_view(listing)
+            if past.contains(listing) { refresh = true }
+        }
+        item.downloaded = s.q.history.contains(tag)
+        if item.downloaded { downloaded += 1 }
         let _ = observed.insert_str_view(tag)
         if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
         if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
         if listed.lookup_str(tag) is .Some(already) {
             if existing_job == 0 { existing_job = already }
             item.listed = true
-            summary.duplicates += 1
-            continue
+            // A transfer can coexist with a kept bookmark. Refresh its
+            // metadata without losing its selected path or enabling a second GET.
+            if !known.contains(tag) {
+                summary.duplicates += 1
+                continue
+            }
         }
         let target = id
         let original = s.scanning
@@ -346,6 +378,8 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             else { summary.record(item.size) }
             if previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
                 item = previous.item(mut vault)?
+                item.listed = listed.contains(tag)
+                item.downloaded = s.q.history.contains(tag)
                 continue
             }
             if item.source.folder.is_empty() && previous.group.is_empty() { item.collection = previous.collection.clone() }
@@ -358,6 +392,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             original = previous.batch
             let _ = drop.insert(target)
         } else {
+            if !item.downloaded { added += 1 }
             if first_new == 0 { first_new = id }
             id += 1
             summary.record(item.size)
@@ -427,6 +462,13 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if downloads { s.feedback("Already in Downloads", existing_job, false) }
     else { s.feedback("", target, true) }
     s.toast = summary.toast(downloads, !listings.is_empty(), batch.failed)
+    if refresh && batch.failed.is_empty() {
+        s.toast.title = "Share refreshed"
+        s.toast.detail = "$added new · $missing removed · $downloaded downloaded"
+        s.toast.tone = if missing > 0 { .Partial } else if added > 0 { .Saved } else { .Info }
+    } else if downloaded > 0 && !downloads && summary.saved > 0 && batch.failed.is_empty() {
+        s.toast.title = "Saved to Stash · $downloaded previously downloaded"
+    }
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
@@ -481,7 +523,13 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
         if !dependent { removed.push(entry.clone()) }
     }
     if removed.is_empty() { return }
+    let cards: Map<str, Card> = Map.new()
+    for entry in removed {
+        let key = entry.token()
+        if !cards.contains(key) && s.q.cards.lookup(key) is .Some(card) { cards.insert(key, card.clone()) }
+    }
     s.q.edit_stash(db, drop, Vec.new())?
+    s.undo_cards = move cards
     if interrupt { s.stop_listing(bus) } else { s.prune_reviews() }
     s.undo = move removed
     s.undo_until = seconds() + 12
@@ -493,7 +541,7 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
 fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault } {
     if s.undo.is_empty() || seconds() >= s.undo_until { return }
     let known: Set<str> = Set.new()
-    for j in s.q.jobs { let _ = known.insert_str_view(j.fingerprint) }
+    let downloads = s.q.in_downloads()
     let provisional: Set<str> = Set.new()
     for entry in s.q.stash {
         if entry.state == .Checking && entry.replaces != 0 {
@@ -503,13 +551,15 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
     let saved: Vec<Saved> = Vec.new()
     for entry in s.undo {
         if known.contains(entry.fingerprint) { continue }
+        if downloads.contains(entry.fingerprint) && !(s.undo_cards.lookup(entry.token()) ?? Card {}).keep() { continue }
         // A proposed replacement may still fail without saving anything.
         // Its URL can suppress a duplicate check, never a saved link.
         if entry.state == .Checking && provisional.contains(entry.fingerprint) { continue }
         saved.push(entry.clone())
     }
     let n = saved.len()
-    s.q.edit_stash(db, Set.new(), move saved)?
+    s.q.edit_library(db, Set.new(), move saved, s.undo_cards)?
+    s.undo_cards = Map.new()
     s.undo.clear()
     s.feedback(if n == 0 { "Already in the list" } else { "$n restored to Stash" }, 0, true)
     s.changed = true
@@ -595,6 +645,7 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
 
 fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {
     let families: Set<str> = Set.new()
+    let active = q.in_downloads()
     let extra: Vec<u64> = Vec.new()
     for entry in q.stash {
         if !selected.contains(entry.id) { continue }
@@ -603,7 +654,7 @@ fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {
     }
     if families.is_empty() { return extra }
     for entry in q.stash {
-        if entry.state != .Ready || selected.contains(entry.id) { continue }
+        if entry.state != .Ready || selected.contains(entry.id) || active.contains(entry.fingerprint) { continue }
         if families.contains(volume_key(entry.collection, entry.group, entry.name)) { extra.push(entry.id) }
     }
     extra

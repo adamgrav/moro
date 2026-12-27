@@ -1,0 +1,109 @@
+namespace desk
+
+// One record per resolved import. These labels never become part of a URL,
+// an archive identity or an output path. Named and pinned imports are durable
+// bookmarks. Ordinary rows still move from Stash into Downloads.
+@derive(std.Json)
+struct Card {
+    title: str = ""
+    category: str = ""
+    pinned: bool = false
+    destination: str = ""
+    root: Location = Location {}
+}
+
+fn Card.keep(c: Card) -> bool { c.pinned || !c.title.is_empty() || !c.category.is_empty() }
+
+fn Saved.token(e: Saved) -> str {
+    if !e.group.is_empty() && !e.listing.is_empty() { return e.listing.clone() }
+    // A group of directly pasted volumes shares one label and destination.
+    if e.group.is_empty() && !e.collection.is_empty() {
+        let volume = volume_key(e.collection, "", e.name)
+        if !volume.is_empty() { return volume }
+    }
+    e.fingerprint.clone()
+}
+
+fn Queue.card(q: Queue, saved: Saved) -> Card {
+    if q.cards.is_empty() { return Card {} }
+    q.cards.lookup(saved.token()) ?? Card {}
+}
+
+fn put_text(stmt: u64, token: str, payload: str) needs { SQL } fails { Fault } {
+    defer { let _ = SQL.end(stmt) }
+    provide { std.mem.Arena } {
+        let key = std.ffi.CStr.from_str(token) ?? fail fault("Invalid record identity")
+        checked(SQL.bind_string(stmt, 1, key, -1, std.u64.MAX))?
+        if !payload.is_empty() {
+            let text = std.ffi.CStr.from_str(payload) ?? fail fault("Invalid record")
+            checked(SQL.bind_string(stmt, 2, text, -1, std.u64.MAX))?
+        }
+    }
+    let rc = SQL.step(stmt)
+    if rc != 101 { checked(rc)? }
+}
+
+fn Store.card(db: Store, token: str, value: Card) needs { SQL } fails { Fault } {
+    put_text(db.prepare(c"INSERT OR REPLACE INTO library(token,payload) VALUES(?,?)")?, token, std.json.encode(value))?
+}
+
+fn Queue.load_cards(mut q: Queue, db: Store) needs { SQL } fails { Fault } {
+    let stmt = db.prepare(c"SELECT token,payload FROM library")?
+    defer { let _ = SQL.end(stmt) }
+    let bad = fault("Invalid Stash preferences")
+    loop {
+        let rc = SQL.step(stmt)
+        if rc == 101 { break }
+        if rc != 100 { checked(rc)?; fail bad }
+        let key = SQL.string(stmt, 0) ?? fail bad
+        let card = std.json.decode<Card>(SQL.string(stmt, 1) ?? fail bad) ?? fail bad
+        q.cards.insert(key, card)
+    }
+}
+
+fn Queue.organize(mut q: Queue, db: Store, token: str, title: str, category: str, pinned: bool) needs { SQL } fails { Fault } {
+    let exists = for entry in q.stash {
+        if entry.state != .Checking && entry.token() == token { break true }
+    } else { false }
+    if !exists { fail fault("This import is no longer in Stash") }
+    let card = q.cards.lookup(token) ?? Card {}
+    let invalid = fault("Use up to 96 characters without slashes or control characters.")
+    card.title = moro.library_label(title) ?? fail invalid
+    card.category = moro.library_label(category) ?? fail invalid
+    card.pinned = pinned
+    db.card(token, card)?
+    q.cards.insert(token.clone(), move card)
+}
+
+// Called inside the caller's transaction. Removing the last bookmark forgets
+// both its preferred destination and display metadata. An Undo can supply the
+// saved metadata along with the original sealed rows.
+fn Queue.retire_cards(q: Queue, db: Store, drop: Set<u64>, fresh: [Saved]) -> Set<str> needs { SQL } fails { Fault } {
+    let gone: Set<str> = Set.new()
+    if drop.is_empty() || q.cards.is_empty() { return gone }
+    for key in q.cards.keys_view() { let _ = gone.insert_str_view(key) }
+    for entry in q.stash {
+        if !drop.contains(entry.id) { let _ = gone.remove(entry.token()) }
+    }
+    for entry in fresh { let _ = gone.remove(entry.token()) }
+    for key in gone.items_view() { put_text(db.prepare(c"DELETE FROM library WHERE token=?")?, key, "")? }
+    gone
+}
+
+fn Queue.in_downloads(q: Queue) -> Set<str> {
+    let active: Set<str> = Set.new()
+    for j in q.jobs { let _ = active.insert_str_view(j.fingerprint) }
+    active
+}
+
+fn Queue.new_files(q: Queue, indices: [u64]) -> Set<u64> {
+    let active = q.in_downloads()
+    let fresh: Set<u64> = Set.new()
+    for i in indices {
+        let e = q.stash[i]
+        if e.state == .Ready && !active.contains(e.fingerprint) && !q.history.contains(e.fingerprint) {
+            let _ = fresh.insert(e.id)
+        }
+    }
+    fresh
+}

@@ -68,12 +68,21 @@ fn Queue.add(mut q: Queue, db: Store, mut vault: Vault, items: [Item]) -> u64 ne
 }
 
 fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destination: str, selected: Location) -> u64 needs { Library } fails { Fault } {
+    // An empty override honors each import's own destination. Only use the
+    // global folder for entries with no preference, even in a mixed selection.
+    let folder = if destination.is_empty() { q.prefs.destination.clone() } else { destination.clone() }
     let root = if selected.inode != 0 { selected.clone() }
-        else if destination == q.prefs.destination && q.prefs.root.inode != 0 { q.prefs.root.clone() }
-        else { Location.read(destination)? }
-    let seen: Set<str> = Set.new()
-    for job in q.jobs {
-        let _ = seen.insert_str_view(job.fingerprint)
+        else if folder == q.prefs.destination { q.prefs.root.clone() }
+        else { Location {} }
+    let seen = q.in_downloads()
+    let tokens: Map<u64, str> = Map.new()
+    let updates: Map<str, Card> = Map.new()
+    let wants: Set<u64> = Set.new()
+    for item in items { if item.saved_id != 0 { let _ = wants.insert(item.saved_id) } }
+    if !wants.is_empty() {
+        for entry in q.stash {
+            if wants.contains(entry.id) { tokens.insert(entry.id, entry.token()) }
+        }
     }
     let fresh: Vec<Job> = Vec.new()
     let moved: Set<u64> = Set.new()
@@ -83,8 +92,26 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         let tag = fingerprint(item.source)
         if !seen.insert_str_view(tag) { continue }
         if q.jobs.len() + fresh.len() >= MAX_ROWS { fail fault("Clear some history before adding more files") }
+        let path = folder.clone()
+        let place = root.clone()
         if item.saved_id != 0 {
-            let _ = moved.insert(item.saved_id)
+            let key = tokens.lookup(item.saved_id) ?? fail fault("This selection changed. Choose the files again in Stash.")
+            let card = q.cards.lookup(key) ?? Card {}
+            if !card.keep() { let _ = moved.insert(item.saved_id) }
+            if destination.is_empty() && !card.destination.is_empty() {
+                path = card.destination.clone()
+                place = card.root.clone()
+            } else if !updates.contains(key) {
+                if root.inode == 0 { root = Location.read(folder)? }
+                place = root.clone()
+                card.destination = path.clone()
+                card.root = root.clone()
+                updates.insert(key, move card)
+            }
+        }
+        if place.inode == 0 {
+            if root.inode == 0 { root = Location.read(folder)? }
+            place = root.clone()
         }
         let sealed = vault.seal(id, item.source)?
         // A shared folder can be selected incrementally. Independent imports
@@ -93,15 +120,33 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
             else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
         fresh.push(Job { id, sealed, collection, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
-            size: item.size, group: item.path.clone(), folder: destination.clone(), root: root.clone() })
+            size: item.size, group: item.path.clone(), folder: path, root: place })
         id += 1
     }
     let count = fresh.len()
+    if count == 0 { return 0 }
+    // A one-shot link is forgotten completely when it leaves Stash.
+    let kept: Set<str> = Set.new()
+    if !updates.is_empty() {
+        for entry in q.stash {
+            if moved.contains(entry.id) { continue }
+            let key = entry.token()
+            if updates.contains(key) { let _ = kept.insert(key) }
+        }
+    }
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for job in fresh { db.save(job)? }
     for key in moved.items_view() { db.record(true, key, "")? }
+    let gone = q.retire_cards(db, moved, [])?
+    for key in kept.items_view() {
+        if updates.lookup(key) is .Some(card) { db.card(key, card)? }
+    }
     db.run(c"COMMIT")?
+    for key in gone.items_view() { let _ = q.cards.remove(key) }
+    for key in kept.items_view() {
+        if updates.remove(key) is .Some(card) { q.cards.insert(key.clone(), move card) }
+    }
     if !moved.is_empty() { q.stash.retain({ entry => !moved.contains(entry.id) }) }
     q.next_id = id
     for job in fresh { q.jobs.push(job.clone()) }

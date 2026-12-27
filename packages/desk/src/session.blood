@@ -25,6 +25,7 @@ struct Session {
     inspection_blocked: bool = false
     check_pending: bool = true
     undo: Vec<Saved> = Vec.new()
+    undo_cards: Map<str, Card> = Map.new()
     undo_until: u64 = 0
     toast: ImportToast = ImportToast {}
     paste_batch: u64 = 0
@@ -371,6 +372,7 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
     if !s.toast.title.is_empty() && now >= s.toast.until { s.toast = ImportToast {} }
     if !s.undo.is_empty() && seconds() >= s.undo_until {
         s.undo.clear()
+        s.undo_cards = Map.new()
         s.changed = true
     }
     if !s.banner.is_empty() && s.banner_until != 0 && seconds() >= s.banner_until {

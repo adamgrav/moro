@@ -72,6 +72,7 @@ struct Queue {
     stash: Vec<Saved> = Vec.new()
     next_id: u64 = 1
     history: Map<str, u64> = Map.new()
+    cards: Map<str, Card> = Map.new()
     group_pauses: Map<u64, str> = Map.new()
     kept_partial: bool = false
 }
@@ -99,7 +100,7 @@ fn Store.open(path: str) -> Store needs { SQL, Timer } fails { Fault } {
         let db = Store { handle, clock: WaitClock.read() }
         errdefer Store.close(move db)
         checked(rc)?
-        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS history(fingerprint TEXT PRIMARY KEY,finished INTEGER NOT NULL) WITHOUT ROWID; BEGIN EXCLUSIVE; COMMIT;")?
+        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS history(fingerprint TEXT PRIMARY KEY,finished INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS library(token TEXT PRIMARY KEY,payload TEXT NOT NULL) WITHOUT ROWID; BEGIN EXCLUSIVE; COMMIT;")?
         db
     }
 }
@@ -211,5 +212,6 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
         q.stash.push(move saved)
     }
     q.load_history(db)?
+    q.load_cards(db)?
     q
 }
