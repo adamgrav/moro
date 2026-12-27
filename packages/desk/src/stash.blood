@@ -57,6 +57,15 @@ fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<S
     let gone = q.retire_cards(db, drop, fresh)?
     let apply: Set<str> = Set.new()
     if !restore.is_empty() {
+        // A refresh may have restored the same bookmark under a new ID
+        // while Undo was visible. Never overwrite a newer organizer edit.
+        for entry in q.stash {
+            if drop.contains(entry.id) { continue }
+            let token = entry.token()
+            if !q.cards.contains(token) && restore.lookup(token) is .Some(card) && apply.insert_str_view(token) {
+                db.card(token, card)?
+            }
+        }
         for entry in fresh {
             let token = entry.token()
             if !q.cards.contains(token) && restore.lookup(token) is .Some(card) && apply.insert_str_view(token) {
@@ -100,7 +109,7 @@ fn Saved.item(entry: Saved, mut vault: Vault) -> Item needs { Keys } fails { Fau
     let source = vault.open(entry.id, entry.sealed)?
     // Only Stash retains the enclosing public share URL for a refresh.
     let refresh = if !source.folder.is_empty() { std.mem.replace(mut source.url, "") } else { "" }
-    Item { source, refresh, saved_id: entry.id, collection: entry.collection.clone(),
+    Item { source, refresh, listing: entry.listing.clone(), saved_id: entry.id, collection: entry.collection.clone(),
         name: entry.name.clone(), host: entry.host.clone(), size: entry.size,
         path: entry.group.clone(), ancestor: entry.ancestor.clone(), known_parts: entry.known_parts }
 }
@@ -112,10 +121,22 @@ fn volume_key(collection: str, path: str, name: str) -> str {
     "$kind/$collection/$path/${v.group}"
 }
 
+// The selected subtree limits both the path on disk and which
+// namesakes can contribute a volume to an archive. File selections still
+// share their containing folder's on-disk hierarchy.
+fn Item.archive_scope(item: Item, batch: u64) -> str needs { Crypto } {
+    if item.source.folder.is_empty() { return "$batch" }
+    if !item.refresh.is_empty() && moro.address(item.refresh) is .Some(addr) &&
+        moro.share(addr.path) is .Some(share) && share.subtree {
+        return digest("${item.source.folder}/${share.child}")
+    }
+    digest(item.source.folder)
+}
+
 fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
     let counts: Map<str, u64> = Map.new()
     for item in mut b.items {
-        item.collection = if item.source.folder.is_empty() { "$batch" } else { digest(item.source.folder) }
+        item.collection = item.archive_scope(batch)
         let key = volume_key(item.collection, item.path, item.name)
         if key.is_empty() { continue }
         let n = counts.lookup_str(key) ?? 0
@@ -292,6 +313,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()
     let blocked: Map<str, u64> = Map.new()
+    let retry_batches: Map<str, u64> = Map.new()
     let known: Map<str, u64> = Map.new()
     let past: Set<str> = Set.new()
     let listed: Map<str, u64> = Map.new()
@@ -307,6 +329,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             if !entry.listing.is_empty() { let _ = past.insert_str_view(entry.listing) }
         } else if entry.state == .Blocked {
             blocked.insert(entry.fingerprint.clone(), entry.id)
+            if entry.batch != 0 { retry_batches.insert(entry.fingerprint.clone(), entry.batch) }
         }
     }
     if drop.is_empty() { return }
@@ -354,10 +377,18 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             let _ = listings.insert_str_view(listing)
             if past.contains(listing) { refresh = true }
         }
+        item.listing = listing.clone()
         item.downloaded = s.q.history.contains(tag)
         if item.downloaded { downloaded += 1 }
         let _ = observed.insert_str_view(tag)
-        if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
+        if blocked.lookup_str(tag) is .Some(old) {
+            let _ = drop.insert(old)
+            // Separately retried direct volumes still belong to their
+            // original paste. A replacement URL starts a new collection.
+            if item.source.folder.is_empty() && retry_batches.lookup_str(tag) is .Some(original_batch) {
+                item.collection = "$original_batch"
+            }
+        }
         if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
         if listed.lookup_str(tag) is .Some(already) {
             if existing_job == 0 { existing_job = already }
@@ -392,7 +423,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             original = previous.batch
             let _ = drop.insert(target)
         } else {
-            if !item.downloaded { added += 1 }
+            added += 1
             if first_new == 0 { first_new = id }
             id += 1
             summary.record(item.size)
@@ -464,7 +495,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     s.toast = summary.toast(downloads, !listings.is_empty(), batch.failed)
     if refresh && batch.failed.is_empty() {
         s.toast.title = "Share refreshed"
-        s.toast.detail = "$added new · $missing removed · $downloaded downloaded"
+        s.toast.detail = "$added added · $missing removed · $downloaded downloaded"
         s.toast.tone = if missing > 0 { .Partial } else if added > 0 { .Saved } else { .Info }
     } else if downloaded > 0 && !downloads && summary.saved > 0 && batch.failed.is_empty() {
         s.toast.title = "Saved to Stash · $downloaded previously downloaded"
@@ -558,10 +589,14 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
         saved.push(entry.clone())
     }
     let n = saved.len()
+    let before = s.q.cards.len()
     s.q.edit_library(db, Set.new(), move saved, s.undo_cards)?
     s.undo_cards = Map.new()
     s.undo.clear()
-    s.feedback(if n == 0 { "Already in the list" } else { "$n restored to Stash" }, 0, true)
+    let note = if n != 0 { "$n restored to Stash" }
+        else if before < s.q.cards.len() { "Import settings restored" }
+        else { "Already in the list" }
+    s.feedback(note, 0, true)
     s.changed = true
     s.check_pending = true
 }

@@ -130,7 +130,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
             if query.is_empty() || std.text.lower(item.name).contains(query) || item.host.contains(query) ||
                 std.text.lower(listing_path(item.ancestor, item.path)).contains(query) {
                 p.matches.push(i)
-                let scope = if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }
+                let scope = if !item.listing.is_empty() { item.listing.clone() } else if item.collection.is_empty() { item.source.folder.clone() } else { item.collection.clone() }
                 p.tree.add(i, stash_scope(scope, item.ancestor), item.path, false)
             }
         }

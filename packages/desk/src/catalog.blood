@@ -24,6 +24,24 @@ fn Saved.token(e: Saved) -> str {
     e.fingerprint.clone()
 }
 
+// A review only overrides an import's folder if the user picks a new one.
+// Stash rows stay ID-ordered, even when the visible outline is filtered.
+fn Queue.review_path(q: Queue, batch: Batch, checked: [bool]) -> str {
+    if q.cards.is_empty() { return q.prefs.destination.clone() }
+    let only = for yes in checked { if yes { break true } } else { false }
+    let path = ""
+    for i in 0..batch.items.len() {
+        let item = batch.items[i]
+        if item.listed || (only && !checked[i]) { continue }
+        let row = std.slice.partition_point(q.stash, { e => e.id < item.saved_id })
+        let card = if row < q.stash.len() && q.stash[row].id == item.saved_id { q.card(q.stash[row]) } else { Card {} }
+        let dest = if card.destination.is_empty() { q.prefs.destination.clone() } else { card.destination.clone() }
+        if !path.is_empty() && path != dest { return "Per import" }
+        path = move dest
+    }
+    if path.is_empty() { q.prefs.destination.clone() } else { path }
+}
+
 fn Queue.card(q: Queue, saved: Saved) -> Card {
     if q.cards.is_empty() { return Card {} }
     q.cards.lookup(saved.token()) ?? Card {}

@@ -236,6 +236,10 @@ fn List.closed(list: List, key: str) -> bool {
     if list.filtered() { list.search_folded.contains(key) } else { list.folded.contains(key) }
 }
 
+fn Saved.scope(e: Saved) -> str {
+    stash_scope(if e.listing.is_empty() { e.collection.clone() } else { e.listing.clone() }, e.ancestor)
+}
+
 fn stash_scope(collection: str, ancestor: str) -> str {
     if ancestor.is_empty() { collection.clone() } else { "$collection/$ancestor" }
 }
@@ -266,7 +270,7 @@ fn List.saved(mut list: List, q: Queue) {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
         let _ = roots.insert(if entry.group.is_empty() { "file/${entry.id}" }
-            else { "${stash_scope(entry.collection, entry.ancestor)}/${std.text.split(entry.group, "/")[0]}" })
+            else { "${entry.scope()}/${std.text.split(entry.group, "/")[0]}" })
         if !list.stash { continue }
         let card = q.card(entry)
         if card.pinned { let _ = list.pinned.insert(i) }
@@ -328,7 +332,7 @@ fn List.refresh(mut list: List, q: Queue) {
         })
         for i in list.indices {
             let e = q.stash[i]
-            list.tree.add(i, stash_scope(e.collection, e.ancestor), e.group, false)
+            list.tree.add(i, e.scope(), e.group, false)
         }
         list.tree.order_folders({ i => q.stash[i].name.clone() })
         // Seed the closed state once per new root. Never reset a user's

@@ -110,6 +110,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
                 updates.insert(key, move card)
             }
         }
+        if place.inode == 0 && path != folder { place = Location.read(path)? }
         if place.inode == 0 {
             if root.inode == 0 { root = Location.read(folder)? }
             place = root.clone()

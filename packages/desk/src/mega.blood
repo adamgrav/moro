@@ -27,6 +27,7 @@ struct Item {
     saved_id: u64 = 0
     collection: str = ""
     refresh: str = ""
+    listing: str = ""
 }
 
 struct Ticket {

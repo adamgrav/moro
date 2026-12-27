@@ -21,7 +21,7 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
     if s.prompt is .Some(question) {
         ui.present(answer_sheet(t, question, ""))
     } else if s.result is .Some(batch) {
-        ui.present(review_sheet(t, batch, s.q.prefs.destination))
+        ui.present(review_sheet(t, batch, s.q.review_path(batch, [])))
     } else if s.locked != 0 {
         let .Some(index) = s.q.find(s.locked) else { s.locked = 0; return }
         let prompt = Challenge { password: true, retry: false }
@@ -81,7 +81,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         return
     }
     if action == PICK_DIR {
-        if choose_folder(ui.sheet.destination) is .Some(path) {
+        let from = if ui.sheet.destination.starts_with("/") { ui.sheet.destination.clone() } else { s.q.prefs.destination.clone() }
+        if choose_folder(from) is .Some(path) {
             let folder = io(try std.sys.Fs.resolve(path))?
             ui.sheet.root = Location.read(folder)?
             set(ui.sheet.dir, c"setStringValue:", ns(folder))
@@ -92,6 +93,10 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     if !ok && action != DISMISS && !(mode == .Unlock && action == SKIP_LINK) {
         if mode == .Review && s.result is .Some(batch) {
             ui.sheet.choose(batch, action, theme(ui.dark))
+            if ui.sheet.root.inode == 0 {
+                ui.sheet.destination = s.q.review_path(batch, ui.sheet.keep)
+                set(ui.sheet.dir, c"setStringValue:", ns(ui.sheet.destination))
+            }
         }
         return
     }
@@ -151,7 +156,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
             if items.is_empty() { return }
             let secret = if ui.sheet.secret == 0 { "" } else { label_value(ui.sheet.secret) }
             if !valid_password(secret) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
-            let added = s.q.add_to(db, mut vault, items, ui.sheet.destination, ui.sheet.root)?
+            let override = if ui.sheet.root.inode == 0 { "" } else { ui.sheet.destination.clone() }
+            let added = s.q.add_to(db, mut vault, items, override, ui.sheet.root)?
             s.remember(added, secret)
             if added == 0 { s.notice = "Those files are already in your list." }
             s.schedule = true

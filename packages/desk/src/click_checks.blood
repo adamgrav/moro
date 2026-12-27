@@ -47,12 +47,37 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     assert get(ui.sheet.notifications, c"state") == 0 && get(ui.sheet.stay_awake, c"state") == 0
     set(ui.sheet.notifications, c"setState:", 1)
     set(ui.sheet.stay_awake, c"setState:", 1)
+    set(ui.sheet.tabs, c"setSelectedSegment:", 1)
+    ui.handle(mut s, bus, db, mut vault, SETTINGS_PAGE)?
+    assert get(ui.sheet.pages[1], c"isHidden") == 0 && get(ui.sheet.pages[0], c"isHidden") == 1
+    set(ui.sheet.bandwidth, c"selectItemAtIndex:", 3)
+    set(ui.sheet.scheduled, c"setState:", 1)
+    set(ui.sheet.start_time, c"setStringValue:", ns("22:30"))
+    set(ui.sheet.end_time, c"setStringValue:", ns("06:45"))
     set(ui.sheet.parallel, c"selectItemAtIndex:", 1)
+    set(ui.sheet.tabs, c"setSelectedSegment:", 2)
+    ui.handle(mut s, bus, db, mut vault, SETTINGS_PAGE)?
+    assert get(ui.sheet.pages[2], c"isHidden") == 0 && get(ui.sheet.pages[1], c"isHidden") == 1
+    assert get(ui.sheet.remember, c"state") == 0 && get(ui.sheet.cleanup, c"state") == 0
+    set(ui.sheet.remember, c"setState:", 1)
+    set(ui.sheet.tabs, c"setSelectedSegment:", 0)
+    ui.handle(mut s, bus, db, mut vault, SETTINGS_PAGE)?
     set(ui.sheet.appearance, c"selectItemAtIndex:", 2)
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
     assert s.q.prefs.parallel == 2 && s.q.prefs.appearance == 2
     assert s.q.prefs.stay_awake && s.q.prefs.notifications && s.request_alerts
     assert s.prevent_sleep(1) && !s.prevent_sleep(0)
+    let prefs = db.load("")?.prefs.clone()
+    assert prefs.scheduled && prefs.start == 1350 && prefs.end == 405 && prefs.remember_passwords
+    assert !prefs.trash_archives && prefs.bandwidth == rates()[3]
+    ui.handle(mut s, bus, db, mut vault, PRESET + 6)?
+    assert s.limit() == rates()[6] && s.preset_ends > seconds()
+    ui.handle(mut s, bus, db, mut vault, RESET_PRESET)?
+    assert s.limit() == prefs.bandwidth && s.preset_ends == 0
+    s.q.prefs.bandwidth = 0
+    s.q.prefs.scheduled = false
+    s.q.prefs.remember_passwords = false
+    db.settings(s.q.prefs)?
     let pump = EventPump {}
     pump.environment(mut s, bus, db, 2)?
     assert !s.prevent_sleep(1)

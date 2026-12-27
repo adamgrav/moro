@@ -318,8 +318,13 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     third.name = "Frame 3.png"
     third.source.id = "File0003"
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), third.clone()])?
-    assert s.toast.detail == "1 new · 1 removed · 0 downloaded"
+    assert s.toast.detail == "1 added · 1 removed · 0 downloaded"
     assert s.q.stash.len() == 3 && s.q.stash[0].id == one && s.q.stash[1].state == .Blocked
+    let unfiled = Item { name: "extra", host: "example.net", source: Source { url: "https://example.net/extra" } }
+    let review = Batch { items: [s.q.stash[2].item(mut vault)?, unfiled], errors: Vec.new() }
+    assert s.q.review_path(review, []) == "Per import"
+    assert s.q.review_path(review, [true, false]) == folder
+    assert s.q.review_path(review, [false, true]) == path
     let fresh = s.q.new_files([0, 1, 2])
     assert fresh.len() == 1 && fresh.contains(s.q.stash[2].id)
     assert db.load(path)?.card(s.q.stash[2]).destination == folder
@@ -342,14 +347,80 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     db.complete(finished)?
     db.write(finished.id, "")?
     s.q = db.load(path)?
-    fixture_listing(mut s, bus, db, mut vault, link, [first, second, third])?
-    assert s.toast.detail == "0 new · 0 removed · 1 downloaded"
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone(), third.clone()])?
+    assert s.toast.detail == "0 added · 0 removed · 1 downloaded"
     let eligible = s.q.new_files([0, 1, 2])
     assert eligible.len() == 1 && eligible.contains(two)
     assert bus.jobs.len() == 0 && s.q.jobs.len() == 1
+    // A refresh can add back some of the same files with different row
+    // IDs. Undo still restores the original library card.
+    s.unstash(bus, db, removed)?
+    assert s.q.cards.is_empty()
+    fixture_listing(mut s, bus, db, mut vault, link, [second.clone()])?
+    s.restore(db)?
+    assert db.load(path)?.cards.len() == 1 && s.q.stash.len() == 3
+    for e in s.q.stash { assert s.q.card(e).title == "Spring" && s.q.card(e).root.same(root) }
+    let drop_active: Set<u64> = Set.new()
+    for e in s.q.stash { if e.name == third.name { let _ = drop_active.insert(e.id) } }
+    s.unstash(bus, db, drop_active)?
+    let remove_all: Set<u64> = Set.new()
+    for e in s.q.stash { let _ = remove_all.insert(e.id) }
+    // Another post resolves to the same share while Undo is visible.
+    // Both files will be present by the time we restore, so there are
+    // no new rows to insert, only a card to recover.
+    s.inspect(bus, db, mut vault, "https://lnk.snahp.eu/other", false, 0)?
+    let _ = bus.tools.try_recv()
+    s.unstash(bus, db, remove_all)?
+    first.refresh = link.clone()
+    second.refresh = link.clone()
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), second.clone()], errors: Vec.new() })
+    assert s.q.stash.len() == 2 && s.q.cards.is_empty()
+    s.restore(db)?
+    assert db.load(path)?.cards.len() == 1 && s.q.card(s.q.stash[0]).title == "Spring"
+    let remove_one: Set<u64> = Set.new()
+    for e in s.q.stash { if e.name == first.name { let _ = remove_one.insert(e.id) } }
+    s.unstash(bus, db, remove_one)?
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second])?
+    assert s.toast.detail == "1 added · 0 removed · 1 downloaded"
+    // Two identically named subtrees cannot share an archive or card.
+    let other = first.clone()
+    let root_scope = first.archive_scope(1)
+    first.refresh = "$link/folder/Folder02"
+    other.refresh = "$link/folder/Folder03"
+    assert first.archive_scope(1) != root_scope && first.archive_scope(1) != other.archive_scope(1)
+}
+
+fn check_canceled_parts(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/retry-parts.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.inspect(bus, db, mut vault, "https://example.net/Set.part1.rar\nhttps://example.net/Set.part2.rar", false, 0)?
+    let _ = bus.tools.try_recv()
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, Batch { items: Vec.new(), errors: Vec.new() })
+    for _ in 0..2 {
+        s.q = db.load(path)?
+        let row = for i in 0..s.q.stash.len() {
+            if s.q.stash[i].state == .Blocked { break i }
+        } else { fail fault("Missing canceled part") }
+        s.retry_saved(bus, db, mut vault, row)?
+        s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    }
+    assert s.q.stash.len() == 2 && s.q.stash[0].token() == s.q.stash[1].token()
+    for _ in 0..2 {
+        let pick: Set<u64> = Set.new()
+        let _ = pick.insert(s.q.stash[0].id)
+        s.start_saved(db, mut vault, pick, "", Location {})?
+    }
+    assert s.q.jobs.len() == 2 && family(s.q.jobs[0], s.q.jobs[1])
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    check_canceled_parts(path)?
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
