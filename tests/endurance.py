@@ -134,7 +134,11 @@ def exercise(args, folder):
                             f"Kit-{n}/Notes/readme.txt": message}
                 for name, payload in expected.items():
                     assert (folder / name).read_bytes() == payload, name
-                assert not list(folder.glob(".moro-*"))
+                leftovers = list(folder.glob(".moro-*"))
+                assert not leftovers, (n, deaths, [
+                    sorted(child.name for child in path.iterdir()) if path.is_dir() and not path.is_symlink()
+                    else "replaced" for path in leftovers
+                ])
                 results.update({name: hashlib.sha256(payload).digest() for name, payload in expected.items()})
                 seen.append(n)
                 if args.observe_every and (n == 1 or n % args.observe_every == 0):

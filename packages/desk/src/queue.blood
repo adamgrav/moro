@@ -218,8 +218,11 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     finished.failures = 0
     finished.wait_reason = .Other
     finished.after = 0
-    db.complete(finished)?
+    // The exclusive rename has already succeeded. Recovery identifies the
+    // file at its final path. Retire our temporary files before the receipt
+    // commits so a quit after that commit cannot leave them behind.
     finished.stage.discard()
+    db.complete(finished)?
     job = move finished
 }
 

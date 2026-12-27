@@ -139,8 +139,8 @@ fn Queue.publish_archive(mut q: Queue, db: Store, id: u64) -> Expansion needs { 
     published
 }
 
-// The output and all parts have one outcome. Don't mutate the live records
-// or remove staging data until the transaction has committed.
+// The output and all parts have one outcome. Update the live rows only
+// after the transaction commits.
 fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
     let .Some(index) = q.find(id) else { return }
     let entry = q.jobs[index].clone()
@@ -149,6 +149,10 @@ fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: st
     let members: Set<u64> = Set.new()
     if entry.expansion is .Some(run) {
         for member in run.members { let _ = members.insert(member) }
+        // Retire the private workspace while its identity is still on disk.
+        // On success the rename intent already identifies the published
+        // directory without this workspace, even if the final write fails.
+        run.discard()
     }
     let affected: Vec<u64> = Vec.new()
     let edits: Vec<Job> = Vec.new()
@@ -172,7 +176,6 @@ fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: st
     }
     db.run(c"COMMIT")?
     for k in 0..affected.len() { q.jobs[affected[k]] = edits[k].clone() }
-    if entry.expansion is .Some(run) { run.discard() }
 }
 
 fn Queue.recover_archive(mut q: Queue, db: Store, i: u64) needs { Library } fails { Fault } {

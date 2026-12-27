@@ -120,6 +120,9 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
         s.tick(bus, db, mut vault)?
         assert s.blocked() && s.unpacking == 0 && bus.tools.len() == 0
         assert s.q.jobs[0].expansion.is_some() && s.q.jobs[0].extracted.is_empty()
+        // A quit just after COMMIT must not strand the decoder's private
+        // directory. The journal's target and inode survive a rejected edit.
+        assert present(run.stage.dir).is_none()
         let marker = io(try std.sys.Fs.lstat(dest))?
         db.run(c"PRAGMA max_page_count=100000; DROP TRIGGER reject_output")?
         s.reopen_at = 0

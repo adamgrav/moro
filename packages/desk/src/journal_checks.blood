@@ -296,6 +296,10 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     assert (try q.recover(db)).is_err()
     let retry = db.load("")?
     assert retry.jobs[1].phase == .Publishing && retry.history.is_empty()
+    // The failed receipt still has a durable rename intent. A successful
+    // retry must not depend on retaining temporary files until after commit.
+    assert present(retry.jobs[1].stage.dir).is_none()
+    assert retry.jobs[1].stage.done(retry.jobs[1].target, 3)
     db.run(c"DROP TRIGGER reject_receipt")?
     q.recover(db)?
     assert q.history.len() == 1 && q.history.contains(q.jobs[1].fingerprint)
