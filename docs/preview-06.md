@@ -37,7 +37,7 @@ The 0.5 comparison uses the previous local release and disposable queues. No tes
 
 ## Performance
 
-The performance tests use generated data and release builds. The transfer tables report MiB/s. A MiB is 1,048,576 bytes. The GUI displays decimal units for ordinary file rates.
+The original performance tests below used generated data and release builds on Blood 0.0.23. See [the upgrade comparison](#blood-0025) for the current package. The transfer tables report MiB/s. A MiB is 1,048,576 bytes. The GUI displays decimal units for ordinary file rates.
 
 ### Stash
 
@@ -169,9 +169,31 @@ The two uninterrupted runs each grew one queue to 1,080 rows. Both held 9–15 n
 
 These figures cover the window process. macOS accounts for resident memory and physical footprint differently, especially under pressure. The runs overlapped and other work was active on the Mac. The samples do not establish peak memory, battery use or a throughput comparison. The repeated fixed-queue measurements above isolate UI changes more closely.
 
+### Blood 0.0.25
+
+The workspace moved from 0.0.23 to [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25). The [0.0.24 changes](https://github.com/anomalyco/blood/releases/tag/v0.0.24) include new file error distinctions and a way to transfer an owned string to a byte vector. The [staging path](../packages/desk/src/stage.blood) now handles both access-denied and operation-not-permitted failures without reconnecting. Temporary test directories returned EACCES with ordinary permissions and EPERM with the immutable flag. Both showed the folder permission message with no private path.
+
+The [vault](../packages/desk/src/vault.blood) takes the bytes of serialized link data directly and clears that temporary vector after sealing it. Temporary password buffers are cleared after use too. Strings elsewhere in the program, the native UI and system services can still retain copies. Existing links use the same on-disk format.
+
+The new build passed the portable checks in all four modes on both platforms. On macOS, the native suite covered 100 mixed recovery trials with two forced exits per trial, the disk, timeout and sanitizer suites, RAR extraction and the 0.5 upgrade. Four runs swapped compiler builds between save, start and completion with a common 0.6 schema. The same 30 light and dark screenshots matched byte for byte.
+
+For the compiler comparison, the same `670e961` code used each pin. For the release comparison, the baseline was `7e4dfbc` on 0.0.23 and the candidate was `4e0483c` on 0.0.25. We used eight alternating process pairs for checks and Stash, and the same 240 matched redraws per size and sort described above. All changes below are medians of paired ratios.
+
+| Comparison | Earlier | Later | Time change |
+| --- | ---: | ---: | ---: |
+| Compiler only, cold `blood check` | 1,024.71 ms | 1,005.84 ms | −1.7% |
+| Compiler only, 20,000 jobs, Queue | 5.81 ms | 5.82 ms | +1.3% |
+| Compiler only, 20,000 jobs, Name | 5.60 ms | 5.47 ms | −1.5% |
+| 0.5 to 0.6, 20,000 jobs, Queue | 6.91 ms | 5.95 ms | −14.9% |
+| 0.5 to 0.6, 20,000 jobs, Name | 7.61 ms | 5.75 ms | −24.1% |
+
+Across 18 Stash cases, the median compiler-only change was +0.3%. Nine were faster. The redraw gains between releases come mainly from the application work. Process load and warm filesystem caches limit conclusions about small differences. The check used fresh home and cache directories, verdict reuse disabled and no compiler daemon.
+
+The updated native test host measured 27.6 MiB of physical footprint in a 29.96 s idle sample. It verified 64 small files and five 160 MiB transfers, with 63.60 MiB/s at the median of the final three under a 64 MiB/s cap. A separate 1,080-job uninterrupted run passed in 19 min 18 s, with a largest sampled footprint of 50.30 MiB. All transfers used local fixtures.
+
 ### Clean build
 
-The private package uses `670e961`. After adding the optional full-volume test, I built and tested a clean Git archive at `a290344` with a separate home and compiler cache. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. The ZIP timestamps may differ. The app has an ad hoc signature and has not been notarized.
+The private package uses `4e0483c`. With a fresh home and compiler cache, a clean Git archive of that revision passed the tests and packaging again. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. This is a result for one pair of app builds. ZIP timestamps and ad hoc signatures can vary. The app has an ad hoc signature and has not been notarized.
 
 ## Repeat the checks
 
