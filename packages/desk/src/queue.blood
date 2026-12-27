@@ -254,7 +254,7 @@ fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
             continue
         }
         if q.jobs[i].phase == .Done {
-            if q.jobs[i].holding.is_some() { q.return_original(db, i, false)? }
+            if q.jobs[i].holding.is_some() { q.return_original(db, i)? }
             else if q.jobs[i].expansion.is_some() { q.recover_archive(db, i)? }
             continue
         }

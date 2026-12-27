@@ -8,7 +8,7 @@ import tempfile
 def check(probe, decoder):
     for case in ("late", "disabled", "rejected", "declined", "canceled", "missing", "empty",
                  "changed", "partial", "crash", "collision", "success", "swapped", "lost",
-                 "staged", "during", "extra", "revoke"):
+                 "staged", "during", "extra", "revoke", "edited", "storage", "suspended"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             source = root / "input"
@@ -43,7 +43,7 @@ def check(probe, decoder):
             for i, original in enumerate(parts):
                 visible = root / original.name
                 binned = root / "Test Bin" / original.name
-                if case in {"success", "lost"} or (case in {"partial", "during"} and i == 0):
+                if case in {"success", "lost", "storage", "suspended"} or (case in {"partial", "during", "edited"} and i == 0):
                     assert not visible.exists() and binned.read_bytes() == original.read_bytes()
                 else:
                     assert not binned.exists()
@@ -56,12 +56,12 @@ def check(probe, decoder):
                     else:
                         assert visible.read_bytes() == original.read_bytes()
             extracted = {"missing": "moved/file.bin", "empty": "moved"}.get(case, "Set/file.bin")
-            if case == "swapped":
+            if case in {"swapped", "edited"}:
                 assert (root / extracted).read_bytes() == bytes(len(payload))
                 extracted = "moved"
             assert (root / extracted).read_bytes() == payload
             assert not list(root.glob(".moro-*")), case
-    print("Opt-in post-extraction cleanup passed 18 scenarios with a simulated Trash service")
+    print("Opt-in post-extraction cleanup passed 21 scenarios with a simulated Trash service")
 
 
 if __name__ == "__main__":

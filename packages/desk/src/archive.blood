@@ -17,7 +17,19 @@ const EXTRACTION_RESERVE: u64 = 268435456
 struct Decoder { bin: str, profile: str }
 struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
 struct Archive { dir: str, parts: Vec<Part>, root: Location = Location {}, cleanup: bool = false }
-struct Contents { files: u64 = 0, bytes: u64 = 0, stamp: str = "" }
+struct ObservedFile {
+    path: str
+    identity: Stage
+    length: u64
+}
+
+struct Contents {
+    files: u64 = 0
+    bytes: u64 = 0
+    stamp: str = ""
+    // Only the worker's post-publication pass collects this list.
+    observed: Vec<ObservedFile> = Vec.new()
+}
 struct Decoded { answered: bool, verified: Contents }
 
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
@@ -182,7 +194,11 @@ fn inspect_tree(root: str, mode: Inspection, stopped: () -> bool) -> Contents ne
             let fd = io(try std.sys.Fs.open(child, .ReadNonBlockNoFollow))?
             defer std.sys.Fs.close_quiet(move fd)
             if verify { records.push(output_stamp(fd, stat, child[root.len()..], mut block, stopped)?) }
-            if !protect { continue }
+            if !protect {
+                let identity = Stage { file: stat.inode, dev: stat.dev, modified: stat.modified.ns }
+                totals.observed.push(ObservedFile { path: move child, identity, length: stat.len })
+                continue
+            }
             // Extract data, never grant executable permissions.
             if Extract.mode(fd.borrow().raw_fd(), 384) != 0 { fail invalid }
             quarantine(fd)?

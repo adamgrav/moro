@@ -53,7 +53,7 @@ fn Session.revisit_archives(mut s: Session, db: Store) needs { Library } fails {
         if !s.q.jobs[i].archive_wait() { continue }
         if now >= s.q.jobs[i].after || (s.volumes_changed && s.q.jobs[i].wait_reason == .Volume) {
             if s.q.jobs[i].holding.is_some() {
-                s.q.return_original(db, i, false)?
+                s.q.return_original(db, i)?
             } else if s.q.jobs[i].expansion.is_some() {
                 s.q.recover_archive(db, i)?
             } else {

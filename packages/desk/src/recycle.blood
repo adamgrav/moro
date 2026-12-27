@@ -86,6 +86,13 @@ fn Recycle.ready(r: Recycle) -> bool needs { Disk, std.sys.Fs } {
     r.holding.check() && r.output.at_home() && r.output.published()
 }
 
+fn Contents.intact(tree: Contents, stopped: () -> bool) -> bool needs { std.sys.Fs } {
+    for entry in tree.observed {
+        if stopped() || !entry.identity.done(entry.path, entry.length) { return false }
+    }
+    true
+}
+
 fn Recycle.perform(r: Recycle, recycle: str -> bool, stopped: () -> bool) -> Set<u64> needs { Extraction } {
     let moved: Set<u64> = Set.new()
     if !r.ready() || stopped() { return moved }
@@ -94,11 +101,15 @@ fn Recycle.perform(r: Recycle, recycle: str -> bool, stopped: () -> bool) -> Set
     let actual = inspect_tree(r.output.target, .Recheck, stopped) ?? return moved
     if actual.files == 0 || actual.files != r.verified.files || actual.bytes != r.verified.bytes ||
         actual.stamp.is_empty() || actual.stamp != r.verified.stamp { return moved }
+    // A native Trash call can block. Check file identities and change
+    // times across handoffs without hashing every output once per volume.
+    // Keep originals if an unusually large set would require excessive I/O.
+    if actual.observed.len() != actual.files || r.parts.len() > 1000000 / actual.files { return moved }
     for p in r.parts {
         if stopped() || !p.stage.done(p.path, p.size) { return moved }
     }
     for p in r.parts {
-        if stopped() || !r.ready() || !p.stage.done(p.path, p.size) { break }
+        if stopped() || !actual.intact(stopped) || !r.ready() || !p.stage.done(p.path, p.size) { break }
         let held = r.holding.path(p.path)
         if held.is_empty() || !(move_exclusive(p.path, held) ?? false) { break }
         if stopped() || !r.ready() || !p.stage.done(held, p.size) || !recycle(held) {
@@ -186,7 +197,16 @@ fn Job.restore_original(mut j: Job, h: Holding, held: str) -> bool needs { Disk,
     false
 }
 
-fn Queue.return_original(mut q: Queue, db: Store, i: u64, moved: bool) needs { Library } fails { Fault } {
+// Keep successful handoffs through an in-process journal outage. A
+// cold restart still treats missing inputs without a receipt as unknown.
+fn Session.note_trashed(mut s: Session, moved: Set<u64>) {
+    for id in moved.items_view() {
+        let i = s.q.find(id) ?? continue
+        if s.recycling.contains(id) && s.q.jobs[i].holding.is_some() { s.q.jobs[i].trashed = true }
+    }
+}
+
+fn Queue.return_original(mut q: Queue, db: Store, i: u64) needs { Library } fails { Fault } {
     let j = q.jobs[i].clone()
     let .Some(h) = j.holding else { return }
     if move (try j.mount()) is .Err(_) {
@@ -194,16 +214,15 @@ fn Queue.return_original(mut q: Queue, db: Store, i: u64, moved: bool) needs { L
         return
     }
     let held = h.path(j.target)
-    if !moved && !j.restore_original(h, held) {
+    if !j.trashed && !j.restore_original(h, held) {
         let wait = Fault { message: "Archive kept in $held. Restore it in Finder.", reason: .Storage, wait: 300 }
         q.defer_archive(db, i, wait)?
         return
     }
     h.close()
-    j.trashed = moved
     // The Trash operation can succeed just before the process dies. No
     // receipt means we cannot claim to know where this file went.
-    j.original_missing = !moved && !j.stage.done(j.target, j.size)
+    j.original_missing = !j.trashed && !j.stage.done(j.target, j.size)
     j.holding = .None
     j.wait_reason = .Other
     j.after = 0
@@ -213,10 +232,11 @@ fn Queue.return_original(mut q: Queue, db: Store, i: u64, moved: bool) needs { L
 }
 
 fn Session.recycled(mut s: Session, db: Store, moved: Set<u64>) needs { Library } fails { Fault } {
+    s.note_trashed(moved)
     let ids = std.mem.replace(mut s.recycling, Set.new())
     for id in ids.items_view() {
         if s.q.find(id) is .Some(i) {
-            s.q.return_original(db, i, moved.contains(id))?
+            s.q.return_original(db, i)?
             if s.q.jobs[i].archive_wait() { s.check_archive(i) }
         }
     }

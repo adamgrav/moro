@@ -97,12 +97,27 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
         let name = std.path.file_name(item) ?? return false
         if mode == "declined" || (mode == "partial" && name.ends_with("002")) { return false }
         if mode == "during" { bus.retain_archives(true) }
+        if mode == "edited" && name.ends_with("001") {
+            assert move_exclusive("${plan.output.target}/file.bin", "$path/moved") ?? false
+            assert move_exclusive("$path/same-size", "${plan.output.target}/file.bin") ?? false
+        }
         move_exclusive(item, "$path/Test Bin/$name") ?? false
     }, { => mode == "canceled" || cleanup_stopped(bus.cancel) })
-    let expected: u64 = if mode == "success" || mode == "lost" { 2 } else if mode == "partial" || mode == "during" { 1 } else { 0 }
+    let expected: u64 = if mode == "success" || mode == "lost" || mode == "storage" || mode == "suspended" { 2 }
+        else if mode == "partial" || mode == "during" || mode == "edited" { 1 } else { 0 }
     assert moved.len() == expected
     if mode == "lost" { return }
-    s.apply(bus, db, mut vault, .Recycled { moved })?
+    if mode == "storage" {
+        db.run(c"CREATE TRIGGER reject_receipt BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'no write'); END;")?
+        assert (try s.apply(bus, db, mut vault, .Recycled { moved })).is_err()
+        db.run(c"DROP TRIGGER reject_receipt")?
+        s.reload(db)?
+    } else if mode == "suspended" {
+        s.freeze(bus, Fault { journal: true, reason: .Storage, message: "pause" })
+        let _ = bus.updates.send(.Recycled { moved })
+        s.drain(bus)
+        s.reload(db)?
+    } else { s.apply(bus, db, mut vault, .Recycled { moved })? }
     assert s.recycling.is_empty()
     let fresh = db.load(path)?
     for i in 0..2 {

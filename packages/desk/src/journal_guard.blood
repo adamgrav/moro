@@ -44,7 +44,7 @@ fn Session.drain(mut s: Session, bus: Bus) needs { Timer } {
                 s.checking = ""
                 bus.clear(0)
             }
-            .Recycled { .. } => s.recycling.clear()
+            .Recycled { moved } => { s.note_trashed(moved); s.recycling.clear() }
             .Expanded { id, .. } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
             _ => ()
         }
@@ -56,6 +56,12 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
     let restored = db.load(s.q.prefs.destination)?
     restored.prefs.mega_after = std.num.max(s.q.prefs.mega_after, restored.prefs.mega_after)
     db.settings(restored.prefs)?
+    for j in mut restored.jobs {
+        let .Some(h) = j.holding else { continue }
+        let i = s.q.find(j.id) ?? continue
+        let previous = s.q.jobs[i]
+        if previous.trashed && previous.holding is .Some(prior) && prior.dir == h.dir { j.trashed = true }
+    }
     restored.recover(db)?
     for j in mut restored.jobs {
         let paused = j.phase == .Paused
