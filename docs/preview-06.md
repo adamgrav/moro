@@ -89,7 +89,16 @@ The transfer measurements used the 0.6 preview before the Finder guard, outline 
 
 ### Endurance
 
-A separate native run completed 55 back-to-back batches with five forced restarts. On exit it verified 165 finished rows and corresponding history receipts, the SQLite integrity check, all downloaded bytes and each extracted file. The [endurance fixture](../tests/endurance.py) simulates a dropped HTTP connection, a MEGA quota response and an archive per batch. Short runs check repeated failures. Long runs also exercise idle periods.
+The final preview code at `6bc3695` passed two runs with an invisible AppKit window. Each batch interrupts HTTP, checks the two-second simulated MEGA wait and extracts a ZIP. After shutdown the [fixture](../tests/endurance.py) checks SQLite integrity, every history receipt against the completed queue and the hashes of all saved and extracted files.
+
+| Batches | Jobs | Forced relaunches | Elapsed |
+| ---: | ---: | ---: | ---: |
+| 55 | 165 | 5 | 3 min 9 s |
+| 360 | 1,080 | 0 | 20 min 39 s |
+
+The uninterrupted run took 37 samples of the window process after completed batches. It held 9–12 numeric file descriptors. Resident memory was 111.2 MiB at the first sample, 115.9 MiB at the last and at most 124.5 MiB in those samples. This excludes separate decoder processes and peaks between batches. It does not bound memory use for larger queues.
+
+Both runs started each batch as soon as the previous batch finished. The separate paced runs exercise idle periods.
 
 ## Repeat the checks
 
@@ -105,6 +114,8 @@ just test-sanitizers
 just test-timeouts
 just test-restarts 100
 just endurance-window 55 0
+python3 -Bu tests/endurance.py .work/endurance-window "$MORO_7Z" \
+    --window --cycles 360 --interval 0 --crash-every 0 --observe-every 10
 just bench-stash
 just bench-window
 just bench-idle
