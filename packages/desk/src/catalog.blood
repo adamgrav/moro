@@ -14,8 +14,10 @@ struct Card {
 
 fn Card.keep(c: Card) -> bool { c.pinned || !c.title.is_empty() || !c.category.is_empty() }
 
+fn Saved.shared(e: Saved) -> bool { !e.listing.is_empty() && (e.shared_root || !e.group.is_empty()) }
+
 fn Saved.token(e: Saved) -> str {
-    if !e.group.is_empty() && !e.listing.is_empty() { return e.listing.clone() }
+    if e.shared() { return e.listing.clone() }
     // A group of directly pasted volumes shares one label and destination.
     if e.group.is_empty() && !e.collection.is_empty() {
         let volume = volume_key(e.collection, "", e.name)

@@ -276,7 +276,8 @@ fn List.saved(mut list: List, q: Queue) {
     for i in 0..q.stash.len() {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
-        let _ = roots.insert(if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
+        let _ = roots.insert(if entry.shared() { entry.listing.clone() }
+            else if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
             else {
                 let end = std.text.find(entry.group, "/") ?? entry.group.len()
                 "${entry.scope()}/${entry.group[..end]}"

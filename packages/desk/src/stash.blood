@@ -22,6 +22,9 @@ struct Saved {
     batch: u64 = 0
     replaces: u64 = 0
     listing: str = ""
+    // A folder listing can omit the root node. A direct MEGA file
+    // also has a listing hash, but must keep its own identity.
+    shared_root: bool = false
 }
 
 // Cap total retained string storage too. Very long signed URLs and deeply
@@ -432,7 +435,8 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if !source.folder.is_empty() { source.url = item.refresh.clone() }
         fresh.push(Saved { id: target, state: .Ready, sealed: vault.seal(target, source)?, fingerprint: tag,
             name: moro.save_name(item.name, 0), group: item.path.clone(), ancestor: item.ancestor.clone(), host: item.host.clone(),
-            size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original, listing })
+            size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original,
+            shared_root: item.path.is_empty() && !item.refresh.is_empty(), listing })
         item.saved_id = target
     }
     // Only a successful enumeration of the same scope can make a child

@@ -419,7 +419,9 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
         if list.stash && branch.depth == 0 {
             let card = s.q.card(s.q.stash[i])
-            if !card.title.is_empty() { name = card.title.clone() }
+            if !card.title.is_empty() {
+                name = if s.q.stash[i].shared_root { "${card.title}   ·   $name" } else { card.title.clone() }
+            }
             if !card.category.is_empty() { name.push("   ·   ${card.category}") }
         }
         let status = if branch.section { "" } else if branch.folder() {

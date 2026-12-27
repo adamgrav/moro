@@ -316,6 +316,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert s.q.new_files([0, 1]).len() == 1
     let third = second.clone()
     third.name = "Frame 3.png"
+    third.path = ""
     third.source.id = "File0003"
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), third.clone()])?
     assert s.toast.detail == "1 added · 1 removed · 0 downloaded"
@@ -327,7 +328,12 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert s.q.review_path(review, [false, true]) == path
     let fresh = s.q.new_files([0, 1, 2])
     assert fresh.len() == 1 && fresh.contains(s.q.stash[2].id)
-    assert db.load(path)?.card(s.q.stash[2]).destination == folder
+    let current = db.load(path)?
+    assert current.stash[2].shared_root && current.card(current.stash[2]).pinned
+    assert current.card(s.q.stash[2]).destination == folder
+    let filtered = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true, collection: "Albums" }
+    filtered.refresh(current)
+    assert filtered.imports == 1 && filtered.pinned.len() == 3 && filtered.indices.len() == 3
     s.start_saved(db, mut vault, fresh, "", Location {})?
     assert s.q.jobs.len() == 2 && s.q.jobs[1].root.same(root) && s.q.jobs[1].folder == folder
     assert s.q.jobs[1].name == third.name
