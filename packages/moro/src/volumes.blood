@@ -33,6 +33,10 @@ fn make(name: str, end: u64, ext: str, number: u64, series: Series) -> Option<Vo
 
 pub fn volume(name: str) -> Option<Volume> {
     let n = name.len()
+    if n < 4 { return .None }
+    let final = name.byte(n - 1)
+    if final != 'r' && final != 'R' && final != 'p' && final != 'P' &&
+        final != 'z' && final != 'Z' && !std.text.is_ascii_digit(final) { return .None }
     let lower = std.text.ascii_lower_str(name)
     if n > 4 && lower.ends_with(".rar") {
         let base = n - 4

@@ -30,6 +30,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
         if args[2] == "web-restart" { restart_web(folder, args[0])?; return 0 }
         if args[2] == "restart" { restart_check(folder, args[0])?; return 0 }
         if args[2] == "journal" { journal_checks(folder)?; stash_checks(folder)?; return 0; }
+        if args[2] == "catalog" { measure_catalog(std.num.parse_u64(args[3]) ?? return 2)?; return 0 }
         if args[2] == "measure" { measure_queue(folder, std.num.parse_u64(args[3]) ?? return 2)?; return 0; }
         if args[2] == "archive" || args[2] == "wrong" || args[2] == "stop" {
             let parts: Vec<Part> = Vec.new()

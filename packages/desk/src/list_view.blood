@@ -259,6 +259,7 @@ fn List.saved(mut list: List, q: Queue) {
     list.unknown = false
     let query = std.text.lower(list.query.trim())
     let shown: u64 = 0
+    let pins: Vec<u64> = Vec.new()
     list.suggested = ""
     list.collections.clear()
     list.pinned.clear()
@@ -275,7 +276,10 @@ fn List.saved(mut list: List, q: Queue) {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
         let _ = roots.insert(if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
-            else { "${entry.scope()}/${std.text.split(entry.group, "/")[0]}" })
+            else {
+                let end = std.text.find(entry.group, "/") ?? entry.group.len()
+                "${entry.scope()}/${entry.group[..end]}"
+            })
         if !list.stash { continue }
         let card = q.card(entry)
         if card.pinned { let _ = list.pinned.insert(i) }
@@ -304,11 +308,19 @@ fn List.saved(mut list: List, q: Queue) {
             !std.text.lower(listing_path(entry.ancestor, entry.group)).contains(query) &&
             !std.text.lower(entry.issue).contains(query) && !std.text.lower(card.title).contains(query) &&
             !std.text.lower(card.category).contains(query) { continue }
-        list.indices.push(i)
+        if card.pinned { pins.push(i) } else { list.indices.push(i) }
         if picked { shown += 1 }
     }
     list.imports = roots.len()
     if list.stash {
+        // Sorting two contiguous lists avoids table lookups in the sort
+        // comparator. Refresh and Undo can interleave older batches.
+        list.indices.sort_by_key({ i => std.u64.MAX - q.stash[i].batch })
+        if !pins.is_empty() {
+            pins.sort_by_key({ i => std.u64.MAX - q.stash[i].batch })
+            for i in list.indices { pins.push(i) }
+            list.indices = move pins
+        }
         list.checked = move ready
         list.hidden = list.picked - shown
     }
@@ -331,16 +343,6 @@ fn List.refresh(mut list: List, q: Queue) {
     list.tree = moro.Outline {}
     let packs = Packs {}
     if list.stash {
-        let pins = list.pinned
-        list.indices.sort_by({ a, b =>
-            if pins.contains(a) != pins.contains(b) {
-                if pins.contains(a) { return .Less }
-                return .Greater
-            }
-            if q.stash[a].batch > q.stash[b].batch { return .Less }
-            if q.stash[a].batch < q.stash[b].batch { return .Greater }
-            .Equal
-        })
         for i in list.indices {
             let e = q.stash[i]
             if e.state == .Ready { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }

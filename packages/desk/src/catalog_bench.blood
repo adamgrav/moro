@@ -1,0 +1,64 @@
+namespace desk
+
+// Exercise the real outline, membership and sort paths independently of
+// the database and rendering. Change the batch order to simulate refresh
+// and Undo. Keep unrelated imports with identical titles distinct.
+fn catalog_sample(size: u64, direct: bool, pinned: u64, rounds: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let q = Queue { prefs: Prefs { destination: "/fixture" }, jobs: Vec.new() }
+    let stride: u64 = if direct { 1 } else { 100 }
+    for i in 0..size {
+        let group = i / stride
+        let key = "source-$group"
+        let pin = group % 100 < pinned
+        let n = i % stride
+        let name = if !direct && n < 8 { "Show.part${n + 1}.rar" } else { "Photo ${100000 - i}.dng" }
+        let path = if direct { "" } else { "Library/Set ${group % 3}" }
+        let batch = (group * 103) % (size / stride)
+        let entry = Saved { id: i + 1, state: .Ready, collection: key.clone(), listing: key.clone(), group: path, batch,
+            name, host: "mega.nz", fingerprint: "token-$i", size: 12558100 + i, sealed: "" }
+        if n == 0 && pin {
+            q.cards.insert(entry.token(), Card { pinned: true, title: "Roll $group", category: "Studio" })
+        }
+        q.stash.push(move entry)
+    }
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    let count = size / stride
+    let expected = size * pinned / 100
+    let kind = if direct { "direct" } else { "nested" }
+    for view in ["all", "search", "downloads"] {
+        list.stash = view != "downloads"
+        list.query = if view == "search" { "photo" } else { "" }
+        let timings: Vec<u64> = Vec.new()
+        for round in 0..=rounds {
+            let start = std.sys.Clock.now()
+            list.refresh(q)
+            let cost = std.sys.Clock.now() - start
+            if round > 0 { timings.push(cost / 1000) }
+            assert list.imports == count
+            if !list.stash { assert list.indices.is_empty(); continue }
+            let filtered = !direct && view == "search"
+            let visible = if filtered { size - count * 8 } else { size }
+            assert list.indices.len() == visible && list.pinned.len() == expected
+            if view == "all" { assert list.tree.visible.len() == count }
+            let before = std.u64.MAX
+            let last = true
+            for i in list.indices {
+                let on = list.pinned.contains(i)
+                let batch = q.stash[i].batch
+                assert !on || last
+                if last == on { assert batch <= before }
+                before = batch
+                last = on
+            }
+        }
+        timings.sort()
+        std.sys.Stdio.eprintln("stash $size $kind $pinned% $view median_us ${timings[rounds / 2]} p95_us ${timings[(rounds * 95 - 1) / 100]}")
+    }
+}
+
+fn measure_catalog(rounds: u64) needs { std.sys.Clock, std.sys.Stdio } fails { Fault } {
+    if rounds < 1 || rounds > 100 { fail fault("Choose 1–100 runs") }
+    for direct in [true, false] {
+        for pins in [0u64, 10, 100] { catalog_sample(MAX_ROWS, direct, pins, rounds) }
+    }
+}

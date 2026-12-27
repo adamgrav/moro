@@ -104,6 +104,12 @@ bench-idle peer="": native
     blood build desk.smoke.main --release -o .work/idle
     python3 -Bu {{if peer == "" { "tests/idle.py .work/idle .work/usage" } else { "tests/worker_bench.py .work/idle .work/usage --idle --jdownloader " + quote(peer) } }}
 
+# Structural Stash costs at the 20,000-item limit, independent of AppKit.
+bench-stash rounds="15": native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/catalog-test
+    .work/catalog-test http://127.0.0.1:0 .work catalog {{quote(rounds)}}
+
 # Local-only performance samples. No personal queues or Keychain entries.
 bench: native
     mkdir -p .work

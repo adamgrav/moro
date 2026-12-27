@@ -26,6 +26,7 @@ fn Packs.record(mut sets: Packs, i: u64, name: str, collection: str, group: str,
 }
 
 fn Packs.bundle(sets: Packs, i: u64) -> Option<moro.Bundle> {
+    if sets.volumes.is_empty() { return .None }
     let .Some(v) = sets.volumes.get_view(i) else { return .None }
     if sets.first.contains(i) && !sets.multipart.contains(v.identity) { return .None }
     .Some(v.to_owned())
