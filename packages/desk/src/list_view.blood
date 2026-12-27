@@ -71,6 +71,7 @@ struct List {
     issues: u64 = 0
     tree: moro.Outline = moro.Outline {}
     summaries: Map<u64, Summary> = Map.new()
+    started: StartedParts = StartedParts {}
     folded: Set<str> = Set.new()
     other_folded: Set<str> = Set.new()
     folded_stash: bool = false
@@ -341,12 +342,14 @@ fn List.refresh(mut list: List, q: Queue) {
         if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
     }
     list.tree = moro.Outline {}
+    list.started = StartedParts {}
     let packs = Packs {}
     if list.stash {
         for i in list.indices {
             let e = q.stash[i]
             if e.state == .Ready { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
         }
+        if !packs.volumes.is_empty() { list.started.collect(q) }
         for i in list.indices {
             let e = q.stash[i]
             list.tree.add_item(i, e.scope(), e.group, false, packs.bundle(i))

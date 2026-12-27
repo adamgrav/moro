@@ -54,5 +54,41 @@ fn Coverage.title(seen: Coverage, filtered: bool) -> str {
     if filtered { return "${parts_text(n)} shown" }
     let gap = seen.gap()
     if gap.is_empty() { return parts_text(n) }
-    "Missing $gap"
+    missing_text(gap)
+}
+
+fn missing_text(gap: str) -> str {
+    if gap.contains(",") || gap.contains("–") { "Missing parts $gap" }
+    else { "Missing part $gap" }
+}
+
+// Stash is an inventory of sources. Moving a selected subset to Downloads
+// must not make an otherwise complete import appear to have holes. Group by
+// origin, path and series here. Extraction separately enforces a single root.
+struct StartedParts {
+    keys: Map<str, u64> = Map.new()
+    sets: Vec<Coverage> = Vec.new()
+}
+
+fn StartedParts.collect(mut started: StartedParts, q: Queue) {
+    for j in q.jobs {
+        if j.collection.is_empty() || j.trashed || j.original_missing || j.removing { continue }
+        let key = volume_key(j.collection, j.group, j.name)
+        if key.is_empty() { continue }
+        let index = started.keys.get(key) ?? started.sets.len()
+        if index == started.sets.len() {
+            started.keys.insert(key, index)
+            started.sets.push(Coverage {})
+        }
+        started.sets[index].add(j.name, j.known_parts)
+    }
+}
+
+fn StartedParts.include(started: StartedParts, e: Saved, mut seen: Coverage) {
+    if started.sets.is_empty() { return }
+    let key = volume_key(e.collection, e.group, e.name)
+    let index = started.keys.get(key) ?? return
+    let group = started.sets[index]
+    for part in group.numbers { seen.numbers.push(part) }
+    seen.expected = std.num.max(seen.expected, group.expected)
 }

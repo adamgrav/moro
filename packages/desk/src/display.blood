@@ -98,6 +98,7 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
         }
     }
     if row.archive && !list.filtered() {
+        if list.stash { list.started.include(q.stash[row.index], mut seen) }
         stat.missing = seen.gap()
         if !stat.missing.is_empty() { stat.needs_parts = true }
     }
@@ -129,7 +130,7 @@ fn List.row_summary(mut list: List, q: Queue, index: u64) -> Summary {
 
 fn Summary.status(st: Summary, closed: bool) -> str {
     if st.recycling && st.active == 0 { return "Moving to Trash…" }
-    if !st.missing.is_empty() && st.active == 0 && st.paused + st.waiting == 0 { return "Missing ${st.missing}" }
+    if !st.missing.is_empty() && st.active == 0 && st.paused + st.waiting == 0 { return missing_text(st.missing) }
     if closed && st.issues > 0 { return if st.issues == 1 { "1 issue" } else { "${st.issues} issues" } }
     if st.active > 0 { return "${st.active} active" }
     if st.waiting + st.archive_waiting > 0 { return "${st.waiting + st.archive_waiting} waiting" }
@@ -300,6 +301,8 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
     outline_title(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, folder, 13.0, t.ink, t.dim)
     let amount = size_label(st.size, st.unknown)
+    let find_parts = !stash && row.archive && st.needs_parts && st.done == st.files && st.expansion_id == 0 &&
+        !st.recycling && st.archive_waiting == 0 && !s.blocked()
     if stash {
         let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0, if blocked { ink } else { t.dim })
         if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, if s.inspection_blocked && s.q.stash[i].state == .Checking { "Retry" } else { s.q.stash[i].action() }) }
@@ -311,7 +314,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         let offset = if mark.is_empty() { 0.0 } else { 21.0 }
         if !mark.is_empty() { symbol(parent, frame(edge, 0.0, 16.0, HEIGHT), mark, 13.0, 0.1, shade) }
         let line = label(parent, frame(edge + offset, 11.0, 127.0 - offset, 19.0), status, 12.0, 0.1, shade)
-        g = progress_cell(parent, t, w - 335.0, st, line)
+        if !find_parts { g = progress_cell(parent, t, w - 335.0, st, line) }
         align(parent, frame(w - 195.0, 11.0, 96.0, 19.0), amount, 12.0, 0.0, t.dim, 1)
         if folder && !s.blocked() {
             let hold = st.active + st.waiting > 0
@@ -328,6 +331,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, name)
     set(g.target, c"setTransparent:", 1)
     g.update(s, row, stash, w, st, status, name)
+    if find_parts { let _ = native_button(parent, frame(w - 339.0, 4.0, 126.0, 30.0), tag + 6, "Find Parts…") }
     tool(parent, frame(w - 51.0, 3.0, 31.0, 32.0), tag + 2, "ellipsis", "Actions for $name", t.dim)
     g
 }
@@ -421,7 +425,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let status = if branch.section { "" } else if branch.folder() {
             if !list.stash && s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
             else if !list.stash { st.status(list.closed(branch.key)) }
-            else if !st.missing.is_empty() { "Missing ${st.missing}" }
+            else if !st.missing.is_empty() { missing_text(st.missing) }
             else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
             else if st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }
             else if branch.archive { if list.filtered() { "${parts_text(st.files)} shown" } else { parts_text(st.files) } }

@@ -149,7 +149,28 @@ fn Queue.deferred_members(q: Queue, selection: [u64]) -> Set<u64> {
             for id in run.members { let _ = affected.insert(id) }
         }
     }
+    if selection.is_empty() {
+        // Waiting for a part can precede the first expansion. A single
+        // manual Extract is enough to protect every completed sibling.
+        let waiting: Set<str> = Set.new()
+        for j in q.jobs {
+            if j.phase != .Done || !j.pending || j.expansion.is_some() { continue }
+            let key = j.wait_group()
+            if !key.is_empty() { let _ = waiting.insert(key) }
+        }
+        if !waiting.is_empty() {
+            for j in q.jobs {
+                if j.phase == .Done && waiting.contains(j.wait_group()) { let _ = affected.insert(j.id) }
+            }
+        }
+    }
     affected
+}
+
+fn Job.wait_group(j: Job) -> str {
+    let key = volume_key(j.collection, j.group, j.name)
+    if key.is_empty() { return "" }
+    "${j.folder.len()}:${j.folder}/$key"
 }
 
 fn Job.end_recovery(mut j: Job) {

@@ -440,6 +440,16 @@ fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
     assert s.q.jobs.len() == 2 && s.q.stash.len() == 1
     let left = s.q.available_parts(0)
     assert left.len() == 1 && left.contains(s.q.stash[0].id)
+    list.refresh(s.q)
+    assert list.tree.rows[0].archive && list.summary(s.q, list.tree.rows[0]).missing.is_empty()
+    let origin = s.q.jobs[0].collection.clone()
+    s.q.jobs[0].collection = "unrelated"
+    list.refresh(s.q)
+    assert list.summary(s.q, list.tree.rows[0]).missing == "1"
+    s.q.jobs[0].collection = origin
+    assert missing_text("2") == "Missing part 2"
+    assert missing_text("2–4") == "Missing parts 2–4"
+    assert missing_text("2, 4") == "Missing parts 2, 4"
     list.stash = false
     list.refresh(s.q)
     let row = list.tree.rows[1]
@@ -464,6 +474,10 @@ fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
     let resumed = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
     assert resumed.q.jobs[0].issue == WAIT_PARTS && resumed.q.jobs[0].pending && resumed.pending.len() == 1
     assert !resumed.q.prefs.automatic && !resumed.clearable(resumed.q.jobs[0], Set.new())
+    // Clear Completed must leave the *other* finished volume eligible
+    // for the pending manual extraction after the missing part arrives.
+    resumed.control(bus, db, [0, 1], .Clear)?
+    assert resumed.q.jobs.len() == 2 && db.load(path)?.jobs.len() == 2
     resumed.q.prefs.destination = "/other"
     resumed.fetch_parts(db, mut vault, 0, left)?
     assert resumed.q.jobs.len() == 3 && resumed.q.stash.is_empty() && resumed.q.jobs[2].folder == path

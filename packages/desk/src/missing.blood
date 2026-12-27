@@ -40,7 +40,10 @@ fn Session.fetch_parts(mut s: Session, db: Store, mut vault: Vault, i: u64, ids:
 
 fn Session.offer_parts(mut s: Session, db: Store, mut vault: Vault, i: u64) needs { Interface } fails { Fault } {
     let ids = s.q.available_parts(i)
-    if ids.is_empty() { s.notice = "No matching parts are available in Stash."; return }
+    if ids.is_empty() {
+        let _ = alert("No matching parts in Stash", "Check the original import for missing or duplicate parts. Refresh the folder in Stash or paste the complete set of links together. Keep all parts in one download folder.", "")
+        return
+    }
     let bytes: u64 = 0
     let unknown = false
     let previous: u64 = 0
