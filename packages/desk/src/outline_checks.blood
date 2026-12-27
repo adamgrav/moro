@@ -52,7 +52,7 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     ui.click(mut s, bus, db, mut vault, DISMISS)?
 }
 
-// Three independent processes use one temporary store and key. Drive the
+// Independent launches use one temporary store and key. Drive the
 // actual paste, disclosure, folder selection, delete, undo and start buttons.
 fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
     let dir = s.q.prefs.destination.clone()
@@ -102,6 +102,17 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         s.tick(bus, db, mut vault)?
         ui.show(mut s)
         assert s.toast.title.is_empty() && get(ui.toast_view, c"isHidden") != 0
+    }
+    if mode == "outline-upgrade" {
+        assert s.q.stash.len() == 4 && s.q.jobs.is_empty() && s.q.cards.is_empty()
+        assert s.q.prefs.parallel == 4 && s.q.prefs.per_host == 1 && !s.q.prefs.automatic
+        assert !s.q.prefs.trash_archives && !s.q.prefs.remember_passwords && !s.q.prefs.menu_bar
+        assert !s.q.prefs.scheduled && s.q.prefs.bandwidth == 0
+        ui.click(mut s, bus, db, mut vault, STASH)?
+        assert ui.list.tree.visible.len() == 3 && ui.list.issues == 1
+        assert vault.open(s.q.stash[3].id, s.q.stash[3].sealed)?.url == "https://mega.nz/folder/missing-key"
+    }
+    if mode == "outline-save" || mode == "outline-upgrade" {
         // Organize at the import level without changing the saved path.
         ui.list.focus(s.q, ui.list.tree.visible[0])
         ui.handle(mut s, bus, db, mut vault, ORGANIZE)?
