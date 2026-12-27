@@ -36,7 +36,12 @@ const REDRAW: u64 = 77
 const SPEED_GRAPH: u64 = 78
 const HIDE_TOAST: u64 = 79
 const RETRY_STORE: u64 = 80
+const ORGANIZE: u64 = 81
+const PIN: u64 = 82
+const GET_NEW: u64 = 83
+const FORGET_HISTORY: u64 = 84
 const FILTER: u64 = 100
+const COLLECTION: u64 = 20000
 const ROW: u64 = 1000
 
 struct Cell {
@@ -70,6 +75,11 @@ struct List {
     stash_roots: Set<str> = Set.new()
     search_folded: Set<str> = Set.new()
     save_to: str = ""
+    suggested: str = ""
+    collection: str = ""
+    collections: Vec<str> = Vec.new()
+    listed: Set<str> = Set.new()
+    pinned: Set<u64> = Set.new()
     root: Location = Location {}
     titles: Vec<Title> = Vec.new()
     alphabetic: Vec<u64> = Vec.new()
@@ -202,7 +212,7 @@ fn Job.title(job: Job) -> str {
     job.name.clone()
 }
 
-fn List.filtered(list: List) -> bool { list.page != 0 || !list.query.is_empty() }
+fn List.filtered(list: List) -> bool { list.page != 0 || !list.collection.is_empty() || !list.query.is_empty() }
 
 fn List.collapse(mut list: List, index: u64) {
     if list.filtered() {
@@ -234,27 +244,51 @@ fn List.saved(mut list: List, q: Queue) {
     list.unknown = false
     let query = std.text.lower(list.query.trim())
     let shown: u64 = 0
+    list.suggested = ""
+    list.collections.clear()
+    list.pinned.clear()
+    if list.stash {
+        list.listed = q.in_downloads()
+        let names: Set<str> = Set.new()
+        for card in q.cards.values_view() {
+            if !card.category.is_empty() && names.insert_str_view(card.category) { list.collections.push(card.category.clone()) }
+        }
+        list.collections.sort()
+        if !names.contains(list.collection) { list.collection = "" }
+    } else { list.listed.clear() }
     for i in 0..q.stash.len() {
         let entry = q.stash[i]
         if entry.state == .Blocked { list.issues += 1 }
         let _ = roots.insert(if entry.group.is_empty() { "file/${entry.id}" }
             else { "${stash_scope(entry.collection, entry.ancestor)}/${std.text.split(entry.group, "/")[0]}" })
         if !list.stash { continue }
-        let picked = entry.state == .Ready && list.checked.contains(entry.id)
+        let card = q.card(entry)
+        if card.pinned { let _ = list.pinned.insert(i) }
+        let busy = list.listed.contains(entry.fingerprint)
+        let previous = q.history.contains(entry.fingerprint)
+        let picked = entry.state == .Ready && !busy && list.checked.contains(entry.id)
         if picked {
+            let path = if card.destination.is_empty() { q.prefs.destination.clone() } else { card.destination.clone() }
+            if list.picked == 0 { list.suggested = move path }
+            else if path != list.suggested { list.suggested = "Per import" }
             let _ = ready.insert(entry.id)
             list.picked += 1
             if entry.size == 0 { list.unknown = true }
             list.picked_bytes += std.num.min(entry.size, std.u64.MAX - list.picked_bytes)
         }
+        if !list.collection.is_empty() && list.collection != card.category { continue }
+        if list.page == 3 && !card.pinned { continue }
+        if list.page == 4 && (previous || busy || entry.state != .Ready) { continue }
+        if list.page == 8 && !previous { continue }
         if list.page == 5 && entry.state != .Blocked { continue }
-        if list.page == 1 && entry.state != .Ready { continue }
+        if list.page == 1 && (entry.state != .Ready || busy) { continue }
         if list.page == 2 && entry.state != .Checking { continue }
         if list.page == 6 && entry.host != "mega.nz" { continue }
         if list.page == 7 && entry.host == "mega.nz" { continue }
         if !query.is_empty() && !std.text.lower(entry.name).contains(query) && !entry.host.contains(query) &&
             !std.text.lower(listing_path(entry.ancestor, entry.group)).contains(query) &&
-            !std.text.lower(entry.issue).contains(query) { continue }
+            !std.text.lower(entry.issue).contains(query) && !std.text.lower(card.title).contains(query) &&
+            !std.text.lower(card.category).contains(query) { continue }
         list.indices.push(i)
         if picked { shown += 1 }
     }
@@ -276,7 +310,16 @@ fn List.refresh(mut list: List, q: Queue) {
     list.downloads(q)
     list.tree = moro.Outline {}
     if list.stash {
-        list.indices.sort_by_key({ i => std.u64.MAX - q.stash[i].batch })
+        let pins = list.pinned
+        list.indices.sort_by({ a, b =>
+            if pins.contains(a) != pins.contains(b) {
+                if pins.contains(a) { return .Less }
+                return .Greater
+            }
+            if q.stash[a].batch > q.stash[b].batch { return .Less }
+            if q.stash[a].batch < q.stash[b].batch { return .Greater }
+            .Equal
+        })
         for i in list.indices {
             let e = q.stash[i]
             list.tree.add(i, stash_scope(e.collection, e.ancestor), e.group, false)
@@ -405,11 +448,11 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
 fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
     let all = for i in indices {
         let e = q.stash[i]
-        if e.state == .Ready && !list.checked.contains(e.id) { break false }
+        if e.state == .Ready && !list.listed.contains(e.fingerprint) && !list.checked.contains(e.id) { break false }
     } else { true }
     for i in indices {
         let e = q.stash[i]
-        if e.state != .Ready { continue }
+        if e.state != .Ready || list.listed.contains(e.fingerprint) { continue }
         if clear || all { let _ = list.checked.remove(e.id) }
         else { let _ = list.checked.insert(e.id) }
     }

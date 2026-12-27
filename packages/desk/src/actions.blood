@@ -37,6 +37,7 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
 fn Window.filter(mut ui: Window, page: u64) needs { Mac } {
     ui.last_click = 0
     ui.list.page = page
+    ui.list.collection = ""
     ui.list.selected_folder = ""
     ui.list.search_folded.clear()
     ui.list.selected = 0
@@ -63,7 +64,15 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         }
         return
     }
-    if mode == .Paste && ok {
+    if mode == .Organize && ok {
+        let title = label_value(ui.sheet.input)
+        let name = label_value(ui.sheet.category)
+        if moro.library_label(title).is_none() || moro.library_label(name).is_none() {
+            let _ = alert("Check the labels", "Use up to 96 characters per label without slashes or control characters.", "")
+            return
+        }
+        s.q.organize(db, ui.sheet.token, title, name, get(ui.sheet.pinned, c"state") == 1)?
+    } else if mode == .Paste && ok {
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
         s.inspect(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry)?
@@ -210,7 +219,8 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         ui.list.undo_checked.clear()
     } else if action == PICK_MATCHES && ui.list.stash {
         for i in ui.list.indices {
-            if s.q.stash[i].state == .Ready { let _ = ui.list.checked.insert(s.q.stash[i].id) }
+            let e = s.q.stash[i]
+            if e.state == .Ready && !ui.list.listed.contains(e.fingerprint) { let _ = ui.list.checked.insert(e.id) }
         }
     } else if action == RESET_PICK {
         ui.list.checked.clear()
@@ -267,19 +277,25 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         for i in 0..s.q.jobs.len() { if s.clearable(s.q.jobs[i], held) { all.push(i) } }
         if all.is_empty() {
             let _ = alert("No finished entries to clear", "Pending archives and files that need attention will stay in the list.", "")
-        } else if alert("Clear ${files_text(all.len())} from history?", "This includes hidden rows. Saved files and extracted folders stay on disk. Unfinished archives stay in the list.", "Clear History") {
+        } else if alert("Clear ${files_text(all.len())} from Downloads?", "This includes hidden completed rows. Files, unfinished archives and the record of previous downloads are kept.", "Clear Completed") {
             s.control(bus, db, all, .Clear)?
         }
     } else if action == HELP {
         let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching Stash files\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
-    } else if action >= FILTER && action < FILTER + 8 {
+    } else if action >= COLLECTION && ui.list.stash {
+        let index = action - COLLECTION
+        if index < ui.list.collections.len() {
+            ui.filter(0)
+            ui.list.collection = ui.list.collections[index].clone()
+        }
+    } else if action >= FILTER && action < FILTER + 9 {
         ui.filter(action - FILTER)
     } else if action >= ROW && action < CHOOSE {
         ui.row_action(mut s, bus, db, mut vault, action)?
     } else if action >= SORT && action < SORT + 4 {
         ui.list.sort = action - SORT
         ui.list.scroll_to(0.0)
-    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW {
+    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW {
         if ui.list.selection(s.q) is .Some(index) { ui.outline_action(mut s, bus, db, mut vault, index, action)? }
     }
 }

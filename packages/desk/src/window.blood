@@ -102,6 +102,9 @@ fn tab(parent: u64, t: Theme, x: f64, width: f64, title: str, icon: str, tag: u6
 fn status_filter(stash: bool, page: u64) -> str {
     if stash && page == 1 { return "Ready" }
     if stash && page == 2 { return "Checking" }
+    if stash && page == 3 { return "Pinned" }
+    if stash && page == 4 { return "New files" }
+    if stash && page == 8 { return "Downloaded" }
     filter_name(page)
 }
 
@@ -141,7 +144,8 @@ fn Window.header(ui: Window, t: Theme, suspended: bool) needs { Mac, Graphics } 
         hit(pane, frame(next + 83.0, 74.0, 136.0, 30.0), FILTER + (if list.page == 5 { 0 } else { 5 }), "Show or hide items needing attention")
     }
     set(ui.search, c"setPlaceholderString:", ns(if saved { "Find files or folders" } else { "Search downloads" }))
-    pill(pane, frame(w - 297.0, 74.0, 139.0, 29.0), FILTER_MENU, "${status_filter(saved, list.page)}  ⌄", t, false)
+    let filter = if saved && !list.collection.is_empty() { list.collection.clone() } else { status_filter(saved, list.page) }
+    pill(pane, frame(w - 297.0, 74.0, 139.0, 29.0), FILTER_MENU, "$filter  ⌄", t, false)
     if saved {
         pill(pane, frame(w - 150.0, 74.0, 85.0, 29.0), PICK_MATCHES, "Select All", t, false)
     } else {
@@ -191,7 +195,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         else { "Ready" }
     let meter = !s.offline() && !hint && !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
         (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
-    let key = "$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
+    let key = "$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)
@@ -209,7 +213,8 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         caption(pane, frame(23.0, 19.0, w - 530.0, 20.0), "${list.picked} selected   ·   $amount$hidden", 13.0, 0.25, t.ink)
         pill(pane, frame(w - 500.0, 12.0, 63.0, 31.0), RESET_PICK, "Clear", t, false)
         tool(pane, frame(w - 424.0, 11.0, 34.0, 32.0), DROP_SAVED, "trash", "Remove selection from Stash", t.red)
-        let path = if list.save_to.is_empty() { s.q.prefs.destination.clone() } else { list.save_to.clone() }
+        let path = if !list.save_to.is_empty() { list.save_to.clone() }
+            else if !list.suggested.is_empty() { list.suggested.clone() } else { s.q.prefs.destination.clone() }
         let name = (std.path.file_name(path) ?? path).clone()
         symbol(pane, frame(w - 373.0, 11.0, 19.0, 32.0), "folder", 14.0, 0.1, t.dim)
         let label = label(pane, frame(w - 346.0, 19.0, 154.0, 19.0), name, 12.5, 0.1, t.dim)

@@ -31,6 +31,7 @@ fn size_label(n: u64, unknown: bool) -> str {
 struct Summary {
     live: Vec<u64> = Vec.new()
     selectable: u64 = 0
+    fresh: u64 = 0
     packing: bool = false
     archive_waiting: u64 = 0
     needs_parts: bool = false
@@ -56,8 +57,9 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
             let e = q.stash[i]
             stat.size += std.num.min(e.size, std.u64.MAX - stat.size)
             if e.size == 0 { stat.unknown = true }
-            if e.state == .Ready {
+            if e.state == .Ready && !list.listed.contains(e.fingerprint) {
                 stat.selectable += 1
+                if !q.history.contains(e.fingerprint) { stat.fresh += 1 }
                 if list.checked.contains(e.id) { stat.selected += 1 }
             }
             if e.state == .Blocked { stat.issues += 1 }
@@ -254,7 +256,8 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         tickbox(parent, x, HEIGHT, tag + 4, name, st.selectable, st.selected)
         x += 28.0
     }
-    let (icon, tint) = if folder { ("folder.fill", t.ocean) }
+    let (icon, tint) = if stash && row.depth == 0 && list.pinned.contains(i) { ("pin.fill", t.accent) }
+        else if folder { ("folder.fill", t.ocean) }
         else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
         else { file_shape(name, t) }
     symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
@@ -373,15 +376,24 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             else if branch.folder() && list.stash { folder_title(branch, s.q.stash[i].ancestor, s.q.stash[i].group) }
             else if branch.folder() { folder_title(branch, "", s.q.jobs[i].group) }
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
+        if list.stash && branch.depth == 0 {
+            let card = s.q.card(s.q.stash[i])
+            if !card.title.is_empty() { name = card.title.clone() }
+            if !card.category.is_empty() { name.push("   ·   ${card.category}") }
+        }
         let status = if branch.section { "" } else if branch.folder() {
             if !list.stash && s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
             else if !list.stash { st.status(list.closed(branch.key)) }
             else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
+            else if st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }
+            else if st.fresh < st.files || list.pinned.contains(i) { "${st.files} files · ${st.fresh} new" }
             else { files_text(st.files) }
         } else if list.stash {
             let e = s.q.stash[i]
             match e.state {
-                .Ready => host_name(e.host)
+                .Ready => if list.listed.contains(e.fingerprint) { "In Downloads" }
+                    else if s.q.history.contains(e.fingerprint) { "Downloaded before" }
+                    else { host_name(e.host) }
                 .Checking => if s.inspection_blocked { "Inspection interrupted" } else if s.scanning == e.batch { "Checking…" } else { "Waiting to check" }
                 .Blocked => e.issue.clone()
             }
@@ -398,7 +410,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let live = !list.stash && st.active > 0 && !s.blocked() && !extracting &&
             (branch.folder() || (s.q.jobs[i].phase == .Busy && !s.q.jobs[i].removing))
         let fixed = if live { "" } else { "$status/${st.bytes}" }
-        let token = "${s.blocked()}/${list.stash}/$job/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
+        let token = "${s.blocked()}/${list.stash}/$job/${list.pinned.contains(i)}/${branch.key}/${branch.depth}/${list.closed(branch.key)}/$selected/$name/$extracting/$live/$fixed/${st.size}/${st.files}/${st.selectable}/${st.selected}/${st.active}/${st.paused}/${st.waiting}/${st.archive_waiting}/${st.done}/${st.packing}/${st.needs_parts}/${st.issues}/${st.unknown}"
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
         list.cells[slot].job = job
@@ -432,14 +444,14 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
         s.changed = true
     }
     if s.changed || resize {
-        ui.list.refresh(s.q)
+        if s.changed || ui.list.counts.is_empty() { ui.list.refresh(s.q) }
         if s.locate_now && s.locate_stash == ui.list.stash && query.is_empty() {
             if ui.list.stash && !s.toast.title.is_empty() { ui.list.reveal_import(s.q, s.locate) }
             else { ui.list.locate_id(s.q, s.locate) }
         }
         s.locate_now = false
         let list = ui.list
-        let signature = "${s.blocked()}:${list.stash}:${list.page}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
+        let signature = "${s.blocked()}:${list.stash}:${list.page}:${list.collection}:${list.sort}:${list.indices.len()}:${list.counts[1]}:${list.counts[5]}:${list.imports}:${list.issues}:${query.is_empty()}:${list.picked}:${list.folded.len()}:${list.search_folded.len()}"
         if ui.header_key != signature {
             ui.header_key = move signature
             ui.header(t, s.blocked())

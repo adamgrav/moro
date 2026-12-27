@@ -12,7 +12,9 @@ fn bookmark_ids(q: Queue, row: moro.Branch) -> Set<u64> {
 }
 
 fn List.destination(list: List, q: Queue) -> str {
-    if list.save_to.is_empty() { q.prefs.destination.clone() } else { list.save_to.clone() }
+    if !list.save_to.is_empty() { return list.save_to.clone() }
+    if list.suggested.starts_with("/") { return list.suggested.clone() }
+    q.prefs.destination.clone()
 }
 
 fn Window.page(mut ui: Window, saved: bool) needs { Mac } {
@@ -43,8 +45,7 @@ fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: 
         if decision == 1000 { for id in rest { let _ = chosen.insert(id) } }
         else if decision != 1001 { return }
     }
-    let path = ui.list.destination(s.q)
-    s.start_saved(db, mut vault, chosen, path, ui.list.root)?
+    s.start_saved(db, mut vault, chosen, ui.list.save_to, ui.list.root)?
     for id in chosen.items_view() { let _ = ui.list.checked.remove(id) }
     ui.list.save_to = ""
     ui.list.root = Location {}
@@ -163,13 +164,13 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
     }
     let completed = indices.len() - unfinished
     let panel = make(c"NSAlert")
-    let title = if unfinished == 0 { "Clear ${files_text(completed)} from history?" }
+    let title = if unfinished == 0 { "Remove ${files_text(completed)} from Downloads?" }
         else if unfinished == 1 { "Stop and remove one transfer?" } else { "Stop and remove $unfinished transfers?" }
     let message = if partial > 0 { "About ${moro.size_text(partial)} of partial data will be discarded. " }
         else if unfinished > 0 { "Unfinished downloads will be discarded. " } else { "" }
     if completed > 0 && unfinished > 0 {
-        message.push(if completed == 1 { "One completed history entry will also be cleared. " }
-            else { "$completed completed history entries will also be cleared. " })
+        message.push(if completed == 1 { "One completed entry will also be cleared. " }
+            else { "$completed completed entries will also be cleared. " })
     }
     if !abandoned.is_empty() {
         message.push("Moro will stop recovery of the affected archive sets, including their other parts. Temporary extraction folders will stay on disk. ")
@@ -179,7 +180,7 @@ fn Session.confirm_remove(mut s: Session, bus: Bus, db: Store, indices: [u64], s
     set(panel, c"setInformativeText:", ns(message))
     let cancel = one(panel, c"addButtonWithTitle:", ns("Cancel"))
     set(cancel, c"setKeyEquivalent:", ns("\u{1b}"))
-    let remove = one(panel, c"addButtonWithTitle:", ns(if unfinished == 0 { "Clear History" } else { "Stop and Remove" }))
+    let remove = one(panel, c"addButtonWithTitle:", ns(if unfinished == 0 { "Remove" } else { "Stop and Remove" }))
     if unfinished > 0 { set(remove, c"setHasDestructiveAction:", 1) }
     if running { set(panel, c"addButtonWithTitle:", ns("Pause Instead")) }
     let answer = get(panel, c"runModal")
@@ -193,13 +194,23 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     if row.section { return }
     let i = row.index
     if ui.list.stash {
-        if action == FORGET {
+        if action == ORGANIZE {
+            ui.present(organize_sheet(theme(ui.dark), s.q, s.q.stash[i], ui.list.collections))
+        } else if action == PIN {
+            let key = s.q.stash[i].token()
+            let card = s.q.card(s.q.stash[i])
+            s.q.organize(db, key, card.title, card.category, !card.pinned)?
+        } else if action == GET_NEW {
+            let ids = s.q.new_files(row_indices(row))
+            if ids.is_empty() { s.feedback("Already downloaded or in the queue", 0, true); return }
+            ui.start_selection(mut s, db, mut vault, ids)?
+        } else if action == FORGET {
             let ids = bookmark_ids(s.q, row)
             ui.remove_saved(mut s, bus, db, ids)?
         } else if action == START_ROW {
             let ids: Set<u64> = Set.new()
             for n in row_indices(row) {
-                if s.q.stash[n].state == .Ready { let _ = ids.insert(s.q.stash[n].id) }
+                if s.q.stash[n].state == .Ready && !ui.list.listed.contains(s.q.stash[n].fingerprint) { let _ = ids.insert(s.q.stash[n].id) }
             }
             ui.start_selection(mut s, db, mut vault, ids)?
         } else if action == REPLACE_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].needs_link()) {

@@ -203,17 +203,21 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
 }
 
 fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } fails { Fault } {
-    job.bytes = job.size
-    job.phase = .Done
+    // Until the receipt and .Done row commit together, keep the same
+    // publishing intent in memory as on disk.
+    let finished = job.clone()
+    finished.bytes = finished.size
+    finished.phase = .Done
     // History and local extraction no longer need a retrievable share key.
-    job.sealed = ""
-    job.finished = wall_seconds()
-    job.issue = ""
-    job.failures = 0
-    job.wait_reason = .Other
-    job.after = 0
-    db.complete(job)?
-    job.stage.discard()
+    finished.sealed = ""
+    finished.finished = wall_seconds()
+    finished.issue = ""
+    finished.failures = 0
+    finished.wait_reason = .Other
+    finished.after = 0
+    db.complete(finished)?
+    finished.stage.discard()
+    job = move finished
 }
 
 fn Job.publish(mut job: Job, db: Store, receipt: Receipt) needs { Library } fails { Fault } {

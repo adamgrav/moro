@@ -186,7 +186,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         symbol(v, frame(left + 50.0, 0.0, 19.0, ROW_H), icon, 14.0, 0.1, tint)
         outline_title(v, frame(left + 75.0, 8.0, 335.0 - left, 19.0), name, folder, 12.5,
             if count == 0 { t.dim } else { t.ink }, t.dim)
-        let contents = if folder { files_text(indices.len()) } else { host_name(item.host) }
+        let contents = if folder { files_text(indices.len()) } else if item.downloaded { "Downloaded" } else { host_name(item.host) }
         caption(v, frame(417.0, 9.0, 78.0, 18.0), contents, 11.5, 0.02, t.dim)
         let amount = if count == 0 { "Already listed" } else { size_label(bytes, unknown) }
         align(v, frame(496.0, 9.0, 92.0, 18.0), amount, 12.0, 0.11, t.dim, 1)

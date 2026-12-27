@@ -94,12 +94,24 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         s.tick(bus, db, mut vault)?
         ui.show(mut s)
         assert s.toast.title.is_empty() && get(ui.toast_view, c"isHidden") != 0
+        // Organize at the import level without changing the saved path.
+        ui.list.focus(s.q, ui.list.tree.visible[0])
+        ui.handle(mut s, bus, db, mut vault, ORGANIZE)?
+        assert ui.sheet.mode == .Organize
+        set(ui.sheet.input, c"setStringValue:", ns("Reference set"))
+        set(ui.sheet.category, c"setStringValue:", ns("Studio"))
+        set(ui.sheet.pinned, c"setState:", 1)
+        ui.click(mut s, bus, db, mut vault, ACCEPT)?
+        assert db.load(dir)?.cards.len() == 1 && s.q.jobs.is_empty()
+        ui.handle(mut s, bus, db, mut vault, COLLECTION)?
+        ui.show(mut s)
+        assert ui.list.collection == "Studio" && ui.list.indices.len() == 2 && ui.list.pinned.len() == 2
         return
     }
     if mode == "outline-done" {
         assert s.q.stash.len() == 3 && s.q.jobs.len() == 1
         assert s.q.jobs[0].phase == .Done && s.q.jobs[0].title() == "Frames-1.bin"
-        assert s.q.jobs[0].sealed.is_empty()
+        assert s.q.jobs[0].sealed.is_empty() && s.q.history.contains(s.q.jobs[0].fingerprint)
         ui.click(mut s, bus, db, mut vault, STASH)?
         assert ui.list.issues == 1 && ui.list.indices.len() == 3
         ui.click(mut s, bus, db, mut vault, FILTER + 5)?
@@ -113,7 +125,23 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
     s.tick(bus, db, mut vault)?
     assert !s.result.is_some() && s.checking.is_empty() && s.q.jobs.is_empty()
     ui.click(mut s, bus, db, mut vault, STASH)?
+    let card = s.q.card(s.q.stash[0])
+    assert card.pinned && card.title == "Reference set" && card.category == "Studio"
+    ui.handle(mut s, bus, db, mut vault, FILTER + 3)?
+    ui.show(mut s)
+    assert ui.list.indices.len() == 2 && ui.list.selected == 0
+    ui.handle(mut s, bus, db, mut vault, SHOW_MATCHES)?
+    ui.show(mut s)
     assert ui.list.tree.visible.len() == 3
+    ui.list.focus(s.q, ui.list.tree.visible[0])
+    ui.handle(mut s, bus, db, mut vault, PIN)?
+    assert !s.q.card(s.q.stash[1]).pinned
+    ui.handle(mut s, bus, db, mut vault, ORGANIZE)?
+    assert label_value(ui.sheet.category) == "Studio" && label_value(ui.sheet.input) == "Reference set"
+    set(ui.sheet.input, c"setStringValue:", ns(""))
+    set(ui.sheet.category, c"setStringValue:", ns(""))
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    assert !s.q.card(s.q.stash[0]).keep() && s.q.jobs.is_empty()
     ui.click(mut s, bus, db, mut vault, ROW + 3)?
     let tree = ui.list.tree.visible.clone()
     assert tree.len() == 6 && ui.list.tree.rows[tree[0]].name == "Vault"

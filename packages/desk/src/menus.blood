@@ -104,11 +104,22 @@ fn paste_menu(ui: Window) needs { Mac } {
 
 fn filter_menu(ui: Window) needs { Mac } {
     let list = menu("Filter")
-    for i in 0..8 {
-        if ui.list.stash && (i == 3 || i == 4) { continue }
+    for i in 0..9 {
+        if !ui.list.stash && i == 8 { continue }
         if i == 6 { separator(list) }
         let row = choice(list, status_filter(ui.list.stash, i), FILTER + i, "")
-        if ui.list.page == i { set(row, c"setState:", 1) }
+        if ui.list.page == i && ui.list.collection.is_empty() { set(row, c"setState:", 1) }
+    }
+    if ui.list.stash && !ui.list.collections.is_empty() {
+        separator(list)
+        let submenu = menu("Collections")
+        let header = choice(list, "Collections", 0, "")
+        set(header, c"setSubmenu:", submenu)
+        for i in 0..ui.list.collections.len() {
+            let category = ui.list.collections[i]
+            let row = choice(submenu, category, COLLECTION + i, "")
+            if ui.list.collection == category { set(row, c"setState:", 1) }
+        }
     }
     popup(list, ui.top, ui.width - 296.0, 104.0)
 }
@@ -126,10 +137,16 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
         if row.folder() || e.state == .Ready {
             if stat.selectable > 0 {
                 let ready = if row.folder() { " (${stat.selectable})" } else { "" }
-                item(list, "Download$ready", START_ROW)
+                if row.folder() && stat.fresh > 0 {
+                    item(list, "Download New Files (${stat.fresh})", GET_NEW)
+                }
+                item(list, if stat.fresh < stat.selectable { "Download Including Previous$ready" } else { "Download$ready" }, START_ROW)
                 item(list, if stat.selected == stat.selectable { "Deselect" } else { "Select" }, PRIMARY)
             }
-            if row.folder() { item(list, "Refresh Share", RETRY_LINK) }
+            if !e.listing.is_empty() { item(list, "Refresh Share", RETRY_LINK) }
+            separator(list)
+            item(list, if table.pinned.contains(i) { "Unpin Import" } else { "Pin Import" }, PIN)
+            item(list, "Organize Import…", ORGANIZE)
         } else if e.state == .Checking {
             item(list, if s.inspection_blocked { "Retry Inspection" } else { "Cancel Inspection" }, RETRY_LINK)
         } else {

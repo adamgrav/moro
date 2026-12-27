@@ -1,0 +1,36 @@
+namespace desk
+
+fn line_field(pane: u64, r: Rect, name: str, hint: str, content: str) -> u64 needs { Mac } {
+    let field = make(c"NSTextField")
+    set(field, c"setBezelStyle:", 1)
+    set(field, c"setUsesSingleLineMode:", 1)
+    set(field, c"setAccessibilityLabel:", ns(name))
+    set(field, c"setPlaceholderString:", ns(hint))
+    set(field, c"setStringValue:", ns(content))
+    at(field, r)
+    add(pane, field)
+    field
+}
+
+fn organize_sheet(t: Theme, q: Queue, saved: Saved, collections: [str]) -> Sheet needs { Mac } {
+    let card = q.card(saved)
+    let p = sheet(t, .Organize, Point { x: 520.0, y: 337.0 }, "Organize Import",
+        "Applies to the whole import. File and folder names stay unchanged.", "Save")
+    p.token = saved.token()
+    let fallback = if saved.group.is_empty() { saved.name.clone() } else { listing_path(saved.ancestor, saved.group) }
+    caption(p.pane, frame(26.0, 102.0, 103.0, 22.0), "Display name", 13.0, 0.16, t.ink)
+    p.input = line_field(p.pane, frame(131.0, 96.0, 362.0, 29.0), "Display name", fallback, card.title)
+    caption(p.pane, frame(26.0, 144.0, 103.0, 22.0), "Collection", 13.0, 0.16, t.ink)
+    p.category = make(c"NSComboBox")
+    for value in collections { set(p.category, c"addItemWithObjectValue:", ns(value)) }
+    set(p.category, c"setCompletes:", 1)
+    set(p.category, c"setAccessibilityLabel:", ns("Collection"))
+    set(p.category, c"setPlaceholderString:", ns("Choose or type a collection"))
+    set(p.category, c"setStringValue:", ns(card.category))
+    place(p.category, 130.0, 136.0, 367.0, 32.0)
+    add(p.pane, p.category)
+    p.pinned = setting(p.pane, 181.0, "Pin at the top of Stash", card.pinned)
+    caption(p.pane, frame(26.0, 217.0, 470.0, 20.0), "Named, collected and pinned imports stay in Stash after downloading.", 12.5, 0.0, t.dim)
+    caption(p.pane, frame(26.0, 237.0, 470.0, 20.0), "Clear all three to move files out of Stash when they start.", 12.5, 0.0, t.dim)
+    p
+}

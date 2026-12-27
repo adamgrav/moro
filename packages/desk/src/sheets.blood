@@ -10,13 +10,16 @@ const SKIP_LINK: u64 = 26
 const CHOOSE: u64 = 10000
 
 @derive(Copy, Eq)
-enum Panel { Closed, Paste, Settings, Review, Unlock, Password, Details }
+enum Panel { Closed, Paste, Settings, Review, Unlock, Password, Details, Organize }
 
 struct Sheet {
     mode: Panel = .Closed
     window: u64 = 0
     pane: u64 = 0
     input: u64 = 0
+    category: u64 = 0
+    pinned: u64 = 0
+    token: str = ""
     secret: u64 = 0
     parts: u64 = 0
     matching: u64 = 0
