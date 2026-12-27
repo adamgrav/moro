@@ -1,5 +1,7 @@
 # Validation
 
+For the current 0.6 preview, see [upgrade testing, screenshots, benchmarks and remaining checks](preview-06.md). The sections below document the 0.4 and 0.5 baselines and the shared test harnesses.
+
 This record covers the local Apple Silicon previews on 26–27 December 2026. The original measurements from `8bfb312` are retained below for context. The Outline runs used isolated synthetic inputs. Prior live protocol checks are identified separately.
 
 ## Reproduce

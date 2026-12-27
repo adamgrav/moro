@@ -9,17 +9,27 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.5 is a local preview for Apple Silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
+Moro 0.6.0 is a local preview for Apple silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
+
+Upgrading from 0.5 keeps the queue, Stash, paused files and preferences. Close the older build before opening this one. The first launch records the files still marked complete in Downloads. Earlier cleared rows cannot be recovered. The [0.6 test record](docs/preview-06.md) covers the upgrade, performance and remaining manual checks.
 
 ### Save now or review immediately
 
-- **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. Moro opens Stash as soon as the save succeeds. New imports appear first with their folders collapsed. A four-second summary reports the result, number of links, new files and known sizes. You can switch back to Downloads while the check finishes. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
+- **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. Moro opens Stash as soon as the save succeeds. New imports appear below pinned shares with their folders collapsed. A four-second summary reports the result, number of links, new files and known sizes. You can switch back to Downloads while the check finishes. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
 - **⇧⌘V** saves the links and opens [Review Pasted Links](docs/review.png) after inspection. Check the files you want, then choose **Download**. **Save for Later** or Escape leaves the whole import parked. Review has its own checkboxes.
 - **⌘N** opens the editor for a batch you want to change first. If you paste a whole post, Moro stores just the recognized links. It can contact MEGA and Snahp for metadata or challenges. Saving a link never starts a file transfer.
 
 If checks overlap, a small message counts the links already being checked. Pasting the exact same group with **⇧⌘V** reuses its check. A partial overlap reviews just the new links. You can still select any resolved files in Stash.
 
 Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. A replacement has to resolve before the original goes away. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
+
+### Keep a bookmark and download only what’s new
+
+1. Open a share’s **…** menu in Stash. Choose **Pin Import** or **[Organize Import](docs/organize-dark.png)**. A display name, collection or pin keeps that import in Stash after files start. The name changes only in Moro. The status menu also filters by collection.
+2. Select a destination and start the files you want. Moro remembers your choice for that import. When you select files from different imports, each uses its saved folder unless you choose a single destination for the batch.
+3. Later, choose **Refresh Share**. Use **Download New Files** on that folder or filter Stash to **[New files](docs/new-light.png)** and select a subset. Refresh itself never starts a transfer.
+
+A source fingerprint marks files you have fetched before. It cannot tell whether you have since moved, edited or deleted them. To download one again, remove its completed row from Downloads first. Select it in Stash or use **Download Including Previous**. **Settings → General → Forget History** forgets all receipts and keeps both lists.
 
 ### Pick a folder or just a few files
 
@@ -38,22 +48,37 @@ For multipart archives, include the remaining parts or start with your selection
 
 The footer shows the combined download rate across active files and a rolling average over the last 60 seconds. Click the graph to [expand the history](docs/speed-dark.png). A file row shows only that file’s rate. Actions for selections, link checks and recovery take priority in the footer.
 
-**Downloads** shows the destination, enclosing folders and actual saved filenames, including collision suffixes. Use the status menu or click the review count to see problems. Click a destination heading to open it. A completed file’s folder button reveals its extracted output when available. **⌘R** reveals the original.
+**Downloads** shows the destination, enclosing folders and actual saved filenames, including collision suffixes. Use the status menu or click the review count to see problems. Click a destination heading to open it. A completed file’s folder button reveals its extracted output when available. **⌘R** reveals the original. For an extracted archive, Moro checks the file still matches before revealing it.
 
-Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-second Undo. Starting a download moves its bookmark out of Stash. Removing a transfer asks before discarding its owned partial. **Pause Instead** retains progress. **Clear Completed** clears finished history across filters and leaves saved files, originals and extracted folders on disk. A waiting archive stays in the list.
+Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-second Undo. Starting a download moves an unorganized bookmark out of Stash. Removing a transfer asks before discarding its owned partial. **Pause Instead** retains progress. **Clear Completed** removes finished rows across filters. It keeps history, files and extracted folders. A waiting archive stays in the list.
 
-![Selecting part of a multipart archive in Review](docs/parts.png)
+### Reorder a queue or set a limit
+
+- **⌘-click** adds or removes a row. **Shift-click** selects a range. Use the [selection bar](docs/bulk-dark.png) to pause, resume, move or remove multiple files.
+- In **Queue order**, drag a waiting file or group into place. **Move to Front** gives it priority when a slot is free. Active files continue and paused files stay paused. The order persists. **Reset Queue Order** clears manual priorities.
+- **[Settings → Transfers](docs/transfers-dark.png)** sets the total bandwidth budget and file limits. The footer’s **Speed** menu overrides the budget for 30 minutes. **Use Settings** ends the override. The budget applies to file payloads, so short bursts and protocol overhead can show up in a network monitor.
+- An optional daily window limits **new starts** by local time. For example, 22:00 to 07:00 spans midnight. A running transfer can finish. **Schedule → Allow Early Starts** temporarily lifts the time restriction. Pauses and provider retry timers still apply.
+
+### Finish a split archive
+
+Moro groups related parts under one row. [Review](docs/parts.png) offers to include the rest before you start. If a volume is missing later, use **[Find Parts](docs/missing-dark.png)** in Downloads. Moro looks for unique matches in Stash and asks before starting them in the same folder. Refresh the share or paste the complete set if matching fails. If the list never included the final volume, sometimes only the decoder can tell that another part is needed.
+
+**[Settings → Archives](docs/extraction-dark.png)** controls automatic extraction and the output folder. Follow the [extraction progress](docs/unpacking-light.png) in Downloads. Two optional settings start off.
+
+- **Remember successful passwords** stores the encrypted answer for that specific archive after successful use. Disabling it stops recall and new saves. **Forget Passwords** removes stored entries. A site challenge is never remembered this way.
+- **Move original archives to Trash** applies to eligible new downloads after successful extraction and verification. Existing or changed volumes stay in place. Moro keeps the originals if it detects an incomplete set, a decoder warning or a problem during verification. A move can stop partway through if conditions change. Check Downloads and Trash before removing anything else.
 
 ### Leave a queue running
 
-Keep Moro open. You can hide it with **⌘H** or minimize the window. Closing the window quits the app. **Settings** (**⌘,**) has two options that are off by default.
+By default, closing the window quits Moro. You can hide it with **⌘H** or minimize it. **Settings → General** (**⌘,**) offers three options that start off.
 
+- **Keep Moro in the menu bar** lets you close the window and continue the queue. Open Moro, pause all, resume all or quit from the menu bar. **⌘Q** quits the app.
 - **Keep Mac awake while downloading or extracting** requests an idle sleep assertion during active work. The display can sleep. Pauses, quota waits and an empty queue release the assertion. This does not override closing the lid or choosing Sleep.
 - **Notify me when downloads finish or need attention** asks macOS for permission when enabled. Summaries contain counts only. If macOS declines access or can’t accept a delivery, the Downloads footer can still show the counts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/settings-dark.png">
-  <img src="docs/settings-light.png" alt="Moro settings with both the sleep and notification options switched off" width="514">
+  <img src="docs/settings-light.png" alt="General settings with menu bar mode enabled and the sleep and notification options switched off" width="544">
 </picture>
 
 | What happened | What to do |
@@ -63,7 +88,7 @@ Keep Moro open. You can hide it with **⌘H** or minimize the window. Closing th
 | A drive went away | Reconnect the original drive at its original path. Moro checks its identity before writing. A different drive with the same name won’t take its place. |
 | A disk filled up | Free space on the affected disk. The queue checks again automatically. Use **Retry Now** for queue storage or **Check Again** for a waiting archive. |
 | A partial file went missing or changed | Restore the original and choose **Retry**, or choose **Start Over** to create a fresh download. The suspect file is left alone. |
-| An archive needs a password | Answer the prompt or retry that archive later. Unrelated transfers and extractions can continue. After a relaunch you’ll need to supply the password again. |
+| An archive needs a password | Answer the prompt or retry that archive later. Unrelated transfers and extractions can continue. After a relaunch, enter the password again unless it was remembered. |
 
 See the suspended queue in [light](docs/queue-wait-light.png) and [dark](docs/queue-wait-dark.png) mode. The [recovery guide](docs/design.md#state-and-recovery) explains what happens if Moro stops during a file write or extraction.
 
@@ -72,8 +97,8 @@ See the suspended queue in [light](docs/queue-wait-light.png) and [dark](docs/qu
 - **Public MEGA shares** with a key in the link. Browse files, folders and selected children. File integrity is checked before publication. A transfer quota response pauses new MEGA transfers until the shared retry time. Moro remembers this across restarts. One file retries first while other hosts can continue. There is no account login or quota bypass.
 - **Snahp** links on `lnk.snahp.eu` and `links.snahp.it`. The user answers each challenge. The parser can read links in text, common forum markup and base64 blocks. A page requiring browser JavaScript may need manual handling.
 - **HTTP and HTTPS** downloads. Safe resumption requires a matching strong ETag, final address and valid range. Otherwise a retry can restart at byte zero. Direct links are shown without a preliminary request, so a server can supply a different filename or size at download time.
-- **RAR, ZIP and 7z** extraction, including `.part01.rar`, `.rar` with `.r00`, and numbered `.7z.001` or `.zip.001` sets. Existing names get a suffix. Original volumes are kept. Send independent direct-link parts together. Parts from a shared MEGA folder can arrive in separate imports into the same destination.
-- Up to four simultaneous file transfers, with a separate per-host file limit. Moro adapts MEGA downloads to the file size, the number of eligible files and the server’s response times. A large file downloading alone can use up to eight connections. When repeated requests are slow to start, Moro can stream the remainder in one request. Downloads holds up to 20,000 files including history. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Closing the main window quits Moro. Reopen to continue eligible work.
+- **RAR, ZIP and 7z** extraction, including `.part01.rar`, `.rar` with `.r00`, and numbered `.7z.001` or `.zip.001` sets. Existing names get a suffix. Original volumes are kept by default. Send independent direct-link parts together. Parts from a shared MEGA folder can arrive in separate imports into the same destination.
+- Up to four simultaneous file transfers, with a separate per-host file limit. Moro adapts MEGA downloads to the file size, the number of eligible files and the server’s response times. A large file downloading alone can use up to eight connections. When repeated requests are slow to start, Moro can stream the remainder in one request. Downloads holds up to 20,000 files, including completed rows. Receipts kept after **Clear Completed** don’t count toward this limit. Stash has a separate 20,000-entry limit and a 128 MiB limit on stored strings. Each paste accepts up to 4 MiB of text and individual links up to 32 KiB. Pausing an active transfer keeps its partial file. Removing an unfinished transfer discards its owned partial. Reopening Moro after a quit continues eligible work.
 
 There is no browser extension, clipboard watcher, debrid service or background daemon. There is no migration from another download manager.
 
@@ -84,7 +109,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 | ⌘V / ⇧⌘V | Save to Stash / save and review |
 | ⌘N | Open the link editor |
 | ⌘1 / ⌘2 | Downloads / Stash |
-| ⌘Return | Check the text in the link editor |
+| ⌘Return | Check text in the link editor or submit the selection in Review |
 | ⌘F / Escape | Search / clear search or dismiss a sheet |
 | ↑ / ↓ | Move between rows |
 | ← / → | Collapse / expand the selected folder |
@@ -98,7 +123,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 ## Build
 
-Use an Apple Silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a RAR-capable 7-Zip. No package manager is required to run the built app.
+Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a RAR-capable 7-Zip. No package manager is required to run the built app.
 
 ```sh
 nix develop
@@ -122,6 +147,7 @@ open target/Moro.app
 | `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
+| `just bench-stash` | Measure filtering and ordering of 20,000 saved files, with and without pins |
 | `just bench-ranges` | Compare MEGA stream counts, delayed responses on reused connections and independent or shared rate limits on loopback |
 | `just bench-batch` | Verify a 3,000-file web queue, resumed ranges, route changes and four-file MEGA batches at each per-host limit |
 | `just bench-workers` | Measure one worker process against a paced loopback source. [Optional paired comparison](docs/validation.md#same-mac-comparison) |
@@ -133,6 +159,6 @@ open target/Moro.app
 
 ## Under the hood
 
-Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
+Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. The desktop app uses macOS SQLite for persistence and libxml2 for reading protected posts. Public MEGA downloads run without the MEGA SDK. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer, local time, Finder Trash and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
 
-Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive passwords are held for the current attempt in memory and must be re-entered after a restart. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.
+Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive answers stay in memory unless you opt in to encrypted storage for a specific archive. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.
