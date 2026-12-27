@@ -49,6 +49,37 @@ fn Window.filter(mut ui: Window, page: u64) needs { Mac } {
 fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, action: u64) needs { Interface } fails { Fault } {
     let mode = ui.sheet.mode
     let ok = action == ACCEPT
+    if mode == .Settings && action == SETTINGS_PAGE {
+        ui.sheet.tab(get(ui.sheet.tabs, c"selectedSegment"))
+        return
+    }
+    if mode == .Settings && (action == RESET_OUTPUT || action == PICK_OUTPUT) {
+        if action == RESET_OUTPUT {
+            ui.sheet.output = ""
+            ui.sheet.output_root = Location {}
+            set(ui.sheet.output_label, c"setStringValue:", ns("Next to each archive"))
+        } else {
+            let from = if ui.sheet.output.is_empty() { ui.sheet.destination.clone() } else { ui.sheet.output.clone() }
+            if choose_folder(from) is .Some(path) {
+                let folder = io(try std.sys.Fs.resolve(path))?
+                ui.sheet.output_root = Location.read(folder)?
+                set(ui.sheet.output_label, c"setStringValue:", ns(folder))
+                ui.sheet.output = move folder
+            }
+        }
+        return
+    }
+    if mode == .Settings && (action == FORGET_HISTORY || action == FORGET_PASSWORDS) {
+        if action == FORGET_HISTORY {
+            if alert("Forget download history?", "This clears ${s.q.history.len()} saved file fingerprints immediately. Files, Stash and rows in Downloads are kept.", "Forget History") {
+                s.q.forget_history(db)?
+                s.changed = true
+            }
+        } else if alert("Forget saved archive passwords?", "This immediately clears all remembered archive passwords. Stash links are kept.", "Forget Passwords") {
+            db.run(c"DELETE FROM passwords")?
+        }
+        return
+    }
     if action == PICK_DIR {
         if choose_folder(ui.sheet.destination) is .Some(path) {
             let folder = io(try std.sys.Fs.resolve(path))?
@@ -83,6 +114,23 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         prefs.destination = ui.sheet.destination.clone()
         if ui.sheet.root.inode != 0 { prefs.root = ui.sheet.root.clone() }
         else if prefs.root.inode == 0 { prefs.root = Location.read(prefs.destination)? }
+        prefs.menu_bar = get(ui.sheet.menu_bar, c"state") == 1
+        prefs.scheduled = get(ui.sheet.scheduled, c"state") == 1
+        let start = moro.parse_clock(label_value(ui.sheet.start_time))
+        let end = moro.parse_clock(label_value(ui.sheet.end_time))
+        if prefs.scheduled && (start.is_none() || end.is_none() || start == end) {
+            ui.sheet.tab(1)
+            let _ = alert("Check the daily window", "Choose different start and end times using the 24-hour clock, for example 22:00 and 07:00.", "")
+            return
+        }
+        prefs.start = start ?? prefs.start
+        prefs.end = end ?? prefs.end
+        let limits = rates()
+        prefs.bandwidth = limits.get_cloned(get(ui.sheet.bandwidth, c"indexOfSelectedItem")) ?? prefs.bandwidth
+        prefs.extract_to = ui.sheet.output.clone()
+        prefs.extract_root = ui.sheet.output_root.clone()
+        prefs.remember_passwords = get(ui.sheet.remember, c"state") == 1
+        prefs.trash_archives = get(ui.sheet.cleanup, c"state") == 1
         prefs.automatic = get(ui.sheet.automatic, c"state") == 1
         prefs.notifications = get(ui.sheet.notifications, c"state") == 1
         prefs.stay_awake = get(ui.sheet.stay_awake, c"state") == 1
@@ -92,6 +140,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         db.settings(prefs)?
         s.request_alerts = prefs.notifications && !s.q.prefs.notifications
         if !prefs.notifications { s.alerts = moro.Alerts {} }
+        if prefs.bandwidth != s.q.prefs.bandwidth { s.preset_ends = 0 }
+        if prefs.start != s.q.prefs.start || prefs.end != s.q.prefs.end || !prefs.scheduled { s.allow_early = false }
         s.q.prefs = move prefs
         s.schedule = true
         appearance(ui.id, s.q.prefs.appearance)
@@ -206,6 +256,19 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         ui.list.scroll_to(0.0)
     } else if action == SHOW_MATCHES {
         ui.filter(0)
+    } else if action == RATE_MENU {
+        rate_menu(ui, s)
+    } else if action == BYPASS_WINDOW {
+        s.allow_early = true
+        s.schedule = true
+    } else if action == RESET_PRESET {
+        s.preset_ends = 0
+    } else if action >= PRESET && action < PRESET + 32 {
+        let options = rates()
+        if options.get_cloned(action - PRESET) is .Some(rate) {
+            s.preset = rate
+            s.preset_ends = seconds() + 1800
+        }
     } else if action == SPEED_GRAPH {
         ui.graph_open = !ui.graph_open
     } else if action == HIDE_TOAST {

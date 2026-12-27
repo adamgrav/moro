@@ -141,5 +141,5 @@ fn speed_strip(pane: u64, t: Theme, history: moro.SpeedHistory, x: f64, speed: u
     caption(pane, frame(right, 19.0, 111.0, 19.0), "$mean avg", 12.5, 0.18, t.dim)
     symbol(pane, frame(right + 108.0, 11.0, 16.0, 32.0), if open { "chevron.down" } else { "chevron.up" }, 11.0, 0.2, t.dim)
     hit(pane, frame(x, 8.0, right - x + 128.0, 38.0), SPEED_GRAPH, "Speed history, $value now, $mean average")
-    if busy > 0 { caption(pane, frame(right + 147.0, 19.0, 75.0, 19.0), "$busy active", 12.0, 0.12, t.dim) }
+    if busy > 0 && right + 222.0 < rect(pane, c"bounds").w - 312.0 { caption(pane, frame(right + 147.0, 19.0, 75.0, 19.0), "$busy active", 12.0, 0.12, t.dim) }
 }

@@ -7,6 +7,10 @@ const SELECT_ALL: u64 = 23
 const SELECT_NONE: u64 = 24
 const SELECT_PARTS: u64 = 25
 const SKIP_LINK: u64 = 26
+const SETTINGS_PAGE: u64 = 85
+const RESET_OUTPUT: u64 = 86
+const PICK_OUTPUT: u64 = 87
+const FORGET_PASSWORDS: u64 = 88
 const CHOOSE: u64 = 10000
 
 @derive(Copy, Eq)
@@ -30,6 +34,18 @@ struct Sheet {
     dir: u64 = 0
     destination: str = ""
     root: Location = Location {}
+    tabs: u64 = 0
+    pages: Vec<u64> = Vec.new()
+    menu_bar: u64 = 0
+    bandwidth: u64 = 0
+    scheduled: u64 = 0
+    start_time: u64 = 0
+    end_time: u64 = 0
+    cleanup: u64 = 0
+    remember: u64 = 0
+    output_label: u64 = 0
+    output: str = ""
+    output_root: Location = Location {}
     parallel: u64 = 0
     per_host: u64 = 0
     automatic: u64 = 0
@@ -222,20 +238,83 @@ fn setting(pane: u64, y: f64, title: str, enabled: bool) -> u64 needs { Mac } {
 }
 
 fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
-    let p = sheet(t, .Settings, Point { x: 514.0, y: 495.0 }, "Settings", "Save new downloads to", "Save")
-    p.folder(t, prefs.destination, 514.0, 81.0)
-    let _ = box(p.pane, frame(26.0, 131.0, 462.0, 1.0), t.rule, 0.0)
+    let p = sheet(t, .Settings, Point { x: 544.0, y: 493.0 }, "Settings", "", "Save")
+    p.tabs = make(c"NSSegmentedControl")
+    let labels: Vec<str> = ["General", "Transfers", "Archives"]
+    set(p.tabs, c"setSegmentCount:", labels.len())
+    for i in 0..labels.len() {
+        let _ = Mac.two(p.tabs, Mac.sel(c"setLabel:forSegment:"), ns(labels[i]), i)
+        let content = view(p.pane)
+        place(content, 0.0, 111.0, 544.0, 310.0)
+        if i > 0 { set(content, c"setHidden:", 1) }
+        p.pages.push(content)
+    }
+    set(p.tabs, c"setSelectedSegment:", 0)
+    place(p.tabs, 22.0, 60.0, 500.0, 34.0)
+    connect(p.tabs, SETTINGS_PAGE)
+    add(p.pane, p.tabs)
+    let main = p.pane
+    p.pane = p.pages[0]
+    caption(p.pane, frame(26.0, 1.0, 442.0, 22.0), "Default download folder", 13.0, 0.2, t.ink)
+    p.folder(t, prefs.destination, 544.0, 23.0)
+    let _ = box(p.pane, frame(26.0, 70.0, 492.0, 1.0), t.rule, 0.0)
+    caption(p.pane, frame(26.0, 92.0, 222.0, 22.0), "Appearance", 13.0, 0.18, t.ink)
+    p.appearance = choices(p.pane, frame(322.0, 84.0, 199.0, 33.0), ["Use System Setting", "Light", "Dark"], prefs.appearance)
+    p.menu_bar = setting(p.pane, 130.0, "Keep Moro in the menu bar when the window closes", prefs.menu_bar)
+    p.stay_awake = setting(p.pane, 163.0, "Keep Mac awake while downloading or extracting", prefs.stay_awake)
+    p.notifications = setting(p.pane, 196.0, "Notify me when downloads finish or need attention", prefs.notifications)
+    let _ = box(p.pane, frame(26.0, 237.0, 492.0, 1.0), t.rule, 0.0)
+    caption(p.pane, frame(26.0, 252.0, 304.0, 20.0), "Recognize previously downloaded files", 13.0, 0.18, t.ink)
+    caption(p.pane, frame(26.0, 274.0, 330.0, 20.0), "Moro keeps fingerprints after Clear Completed.", 12.0, 0.0, t.dim)
+    let _ = native_button(p.pane, frame(345.0, 252.0, 176.0, 34.0), FORGET_HISTORY, "Forget History…")
+    p.pane = p.pages[1]
     let nums: Vec<str> = ["1", "2", "3", "4"]
-    caption(p.pane, frame(26.0, 154.0, 296.0, 22.0), "Simultaneous downloads", 13.0, 0.18, t.ink)
-    p.parallel = choices(p.pane, frame(310.0, 146.0, 180.0, 33.0), nums, prefs.parallel - 1)
-    caption(p.pane, frame(26.0, 198.0, 296.0, 22.0), "Downloads per host", 13.0, 0.18, t.ink)
-    p.per_host = choices(p.pane, frame(310.0, 190.0, 180.0, 33.0), nums, prefs.per_host - 1)
-    caption(p.pane, frame(26.0, 242.0, 296.0, 22.0), "Appearance", 13.0, 0.18, t.ink)
-    p.appearance = choices(p.pane, frame(310.0, 234.0, 180.0, 33.0), ["Use System Setting", "Light", "Dark"], prefs.appearance)
-    let _ = box(p.pane, frame(26.0, 277.0, 462.0, 1.0), t.rule, 0.0)
-    p.automatic = setting(p.pane, 290.0, "Extract archives when all parts finish", prefs.automatic)
-    caption(p.pane, frame(45.0, 317.0, 445.0, 21.0), "RAR, 7z and ZIP are supported. Original files are kept.", 12.0, 0.0, t.dim)
-    p.stay_awake = setting(p.pane, 343.0, "Keep Mac awake while downloading or extracting", prefs.stay_awake)
-    p.notifications = setting(p.pane, 378.0, "Notify me when downloads finish or need attention", prefs.notifications)
+    caption(p.pane, frame(26.0, 9.0, 270.0, 22.0), "Simultaneous downloads", 13.0, 0.18, t.ink)
+    p.parallel = choices(p.pane, frame(322.0, 1.0, 199.0, 33.0), nums, prefs.parallel - 1)
+    caption(p.pane, frame(26.0, 51.0, 270.0, 22.0), "Downloads per host", 13.0, 0.18, t.ink)
+    p.per_host = choices(p.pane, frame(322.0, 43.0, 199.0, 33.0), nums, prefs.per_host - 1)
+    caption(p.pane, frame(26.0, 93.0, 270.0, 22.0), "Total bandwidth limit", 13.0, 0.18, t.ink)
+    let speeds: Vec<str> = Vec.new()
+    let selected: u64 = 0
+    for rate in rates() {
+        if rate == prefs.bandwidth { selected = speeds.len() }
+        speeds.push(rate_label(rate))
+    }
+    p.bandwidth = choices(p.pane, frame(322.0, 85.0, 199.0, 33.0), speeds, selected)
+    caption(p.pane, frame(26.0, 132.0, 492.0, 21.0), "Use the speed menu in Downloads for a temporary limit.", 12.0, 0.0, t.dim)
+    let _ = box(p.pane, frame(26.0, 169.0, 492.0, 1.0), t.rule, 0.0)
+    p.scheduled = setting(p.pane, 187.0, "Restrict new starts to a daily window", prefs.scheduled)
+    caption(p.pane, frame(46.0, 230.0, 55.0, 22.0), "From", 13.0, 0.12, t.ink)
+    p.start_time = line_field(p.pane, frame(95.0, 223.0, 87.0, 28.0), "Start time", "22:00", moro.clock_text(prefs.start))
+    caption(p.pane, frame(196.0, 230.0, 42.0, 22.0), "to", 13.0, 0.12, t.ink)
+    p.end_time = line_field(p.pane, frame(228.0, 223.0, 87.0, 28.0), "End time", "07:00", moro.clock_text(prefs.end))
+    caption(p.pane, frame(331.0, 230.0, 182.0, 22.0), "Local time · 24-hour", 12.5, 0.0, t.dim)
+    caption(p.pane, frame(46.0, 268.0, 476.0, 21.0), "Windows can cross midnight. Active downloads finish normally.", 12.0, 0.0, t.dim)
+    p.pane = p.pages[2]
+    p.automatic = setting(p.pane, 0.0, "Extract completed RAR, 7z and ZIP archives", prefs.automatic)
+    caption(p.pane, frame(26.0, 45.0, 320.0, 22.0), "Extraction folder", 13.0, 0.18, t.ink)
+    p.output = prefs.extract_to.clone()
+    p.output_root = prefs.extract_root.clone()
+    symbol(p.pane, frame(25.0, 70.0, 23.0, 33.0), "folder", 15.0, 0.12, t.dim)
+    p.output_label = label(p.pane, frame(54.0, 77.0, 243.0, 22.0),
+        if p.output.is_empty() { "Next to each archive" } else { p.output.clone() }, 13.0, 0.0, t.ink)
+    set(p.output_label, c"setLineBreakMode:", 5)
+    let _ = native_button(p.pane, frame(303.0, 68.0, 98.0, 34.0), RESET_OUTPUT, "Reset")
+    let _ = native_button(p.pane, frame(402.0, 68.0, 119.0, 34.0), PICK_OUTPUT, "Change…")
+    let _ = box(p.pane, frame(26.0, 118.0, 492.0, 1.0), t.rule, 0.0)
+    p.remember = setting(p.pane, 135.0, "Remember successful passwords for the same archive", prefs.remember_passwords)
+    caption(p.pane, frame(45.0, 165.0, 302.0, 20.0), "Encrypted with your Moro key in Keychain.", 12.0, 0.0, t.dim)
+    let _ = native_button(p.pane, frame(349.0, 157.0, 172.0, 34.0), FORGET_PASSWORDS, "Forget Passwords…")
+    let _ = box(p.pane, frame(26.0, 203.0, 492.0, 1.0), t.rule, 0.0)
+    p.cleanup = setting(p.pane, 220.0, "Move original archives to Trash after verified extraction", prefs.trash_archives)
+    caption(p.pane, frame(45.0, 250.0, 473.0, 21.0), "Only for new downloads. Changed or unverified volumes are kept.", 12.0, 0.0, t.dim)
+    p.pane = main
     p
+}
+
+fn Sheet.tab(p: Sheet, picked: u64) needs { Mac } {
+    if picked >= p.pages.len() { return }
+    set(p.window, c"makeFirstResponder:", 0)
+    set(p.tabs, c"setSelectedSegment:", picked)
+    for i in 0..p.pages.len() { set(p.pages[i], c"setHidden:", if i == picked { 0 } else { 1 }) }
 }

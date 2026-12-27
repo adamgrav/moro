@@ -189,13 +189,14 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         else if list.stash { "Paste to save. Choose files whenever you’re ready." }
         else if list.mega_waiting && s.q.prefs.mega_after > now { "MEGA quota   ·   Retry in ${moro.interval(s.q.prefs.mega_after - now)}" }
         else if busy > 0 { "${moro.size_text(speed)}/s   ·   $busy active" }
+        else if s.hold_starts && list.counts[2] > 0 { "Scheduled for ${moro.clock_text(s.q.prefs.start)} · local time" }
         else if s.unpacking > 0 { "Extracting archive…" }
         else if list.counts[2] > 0 { "Waiting to download" }
         else if list.counts[3] > 0 { "Downloads paused" }
         else { "Ready" }
     let meter = !s.offline() && !hint && !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
         (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
-    let key = "$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
+    let key = "${s.limit()}/${s.preset_ends}/${s.hold_starts}/$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)
@@ -237,6 +238,14 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
     }
     if meter { speed_strip(pane, t, s.speeds, left, speed, busy, ui.graph_open) }
     else { caption(pane, frame(left, 19.0, w - left - 362.0, 20.0), status, 12.5, 0.11, t.dim) }
+    if !list.stash && !checking && !undo && !hint && s.banner.is_empty() {
+        let caption = if s.hold_starts { "Schedule" } else if s.limit() == 0 && s.preset_ends == 0 { "Speed" } else { rate_label(s.limit()) }
+        let x = w - (if list.counts[4] > 0 { 304.0 } else { 147.0 })
+        let tint = if s.preset_ends > 0 || s.hold_starts { t.accent } else { t.dim }
+        symbol(pane, frame(x, 11.0, 18.0, 32.0), if s.hold_starts { "clock" } else { "speedometer" }, 14.0, 0.1, tint)
+        align(pane, frame(x + 21.0, 19.0, 90.0, 19.0), "$caption ⌄", 12.0, 0.14, tint, 0)
+        hit(pane, frame(x - 3.0, 11.0, 116.0, 33.0), RATE_MENU, "Temporary bandwidth limits · ${rate_label(s.limit())}")
+    }
     if checking { pill(pane, frame(w - 325.0, 11.0, 122.0, 32.0), CANCEL_LOOKUP, "Cancel Check", t, false) }
     else if undo { pill(pane, frame(w - 299.0, 11.0, 95.0, 32.0), UNDO_DROP, "Undo  ⌘Z", t, false) }
     else if hint {
