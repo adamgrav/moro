@@ -33,7 +33,7 @@ The 0.5 comparison uses the previous local release and disposable queues. No tes
 - [Archive cleanup](../tests/recycle.py). All 21 scenarios use a simulated Trash service. The real decoder processes a multipart set. Coverage includes an unrelated trailing volume, same-size input and output replacements, revocation during the first move, a rejected journal update, missing receipts, restoration under a new name and a crash between moves. Cleanup is off by default. A failure during a move can leave some members in Trash.
 - [Archive answers](../tests/passwords.py). Correct, incorrect, unneeded and canceled answers, relaunch and explicit forgetting are exercised with temporary keys. Remembered answers apply only to matching archive sets. Snahp answers are separate.
 - [Native controls](../packages/desk/src/click_checks.blood). The isolated window exercises keyboard, selection, queue moves, menu bar behavior and delivery while hidden. The [Snahp workflow](../tests/workflow.py) reaches a verified output through a challenge, selection, simulated MEGA wait and ZIP or encrypted multipart RAR5. The RAR cases also cover separate imports and an existing destination.
-- The [portable core](../packages/moro) passed 113 uncached tests in developer, release, AddressSanitizer and UndefinedBehaviorSanitizer configurations on Apple silicon and x86-64 Linux. The Mac suite also checked native work with ThreadSanitizer. The [disk tests](../tests/volumes.py) exercised full APFS volumes, replacement by an identically named volume and cross-volume extraction recovery.
+- The [portable core](../packages/moro) passed 114 uncached tests in developer, release, AddressSanitizer and UndefinedBehaviorSanitizer configurations on Apple silicon and x86-64 Linux. The Mac suite also checked native work with ThreadSanitizer. The [disk tests](../tests/volumes.py) exercised full APFS volumes, replacement by an identically named volume and cross-volume extraction recovery.
 
 ## Performance
 
@@ -52,6 +52,23 @@ The [Stash benchmark](../packages/desk/src/catalog_bench.blood) refreshes member
 
 A separate four-round comparison between two 0.6 implementations used seven samples per case. Splitting out the pinned imports before sorting and avoiding unnecessary path splits reduced the median for direct files from 4.80 to 1.40 ms and for nested imports from 4.79 to 3.31 ms at 10% pinned. All 18 cases were faster in that comparison. These figures compare implementations on the same fixtures. Timing a real host listing a folder would include network and service delays.
 
+### Redrawing a completed download
+
+**Name** order already sorts the visible files by their case-folded titles, comparing digit runs numerically. A folder containing only these files can reuse that order. A folder containing subfolders still has to interleave their names, and a multipart group orders its volumes numerically. The [outline](../packages/moro/src/outline.blood) takes the shortcut only when its caller supplies that guarantee. Queue order, Stash and Review still order their children independently.
+
+For each size and sort, two isolated release processes alternated which rendered first on each update. The test measured an offscreen AppKit completion, including the native view update, at 890 × 568 points. Six pairs of 40 frames gave 240 matched observations per case. The baseline was 0.6 before this change. The percentage is the median of the per-frame changes, so it can differ from comparing the two medians.
+
+| Downloads | Before | After | Paired time change | Paired instruction change |
+| --- | ---: | ---: | ---: | ---: |
+| 20,000, name and search | 9.16 ms | 7.65 ms | −17.2% | −22.3% |
+| 20,000, queue order | 8.16 ms | 7.83 ms | −3.3% | −2.2% |
+| 5,000, name and search | 3.74 ms | 3.51 ms | −6.7% | −10.7% |
+| 200, name and search | 2.76 ms | 2.77 ms | +0.6% | −0.7% |
+
+In a separate comparison between 0.5 and 0.6 before this change, the larger 0.6 outline used about 1.5–1.8% more instructions to redraw 20,000 jobs. Other processes were active on this Mac, so small wall-time differences are inconclusive. The [folder tests](../packages/moro/src/outline_tests.blood) check mixed parents, matching names and archive part order. A separate generated comparison matched all visible rows in 25 trees, including collapsed folders.
+
+The optimization saved 14.7% in a second 20,000-job Name comparison under lighter load. A separate direct comparison with 0.5 measured a **5.2% reduction in Name redraw time** and 21.0% fewer instructions. Queue order was effectively unchanged, with 1.3% longer wall time and 0.4% fewer instructions. Queue order never takes the shortcut. Each of these comparisons used its own alternating pairs.
+
 ### Transfers
 
 The [native window harness](../tests/window_bench.py) ran six sessions of 0.5 and six of 0.6 in three blocks, in ABBA, BAAB and BAAB order. A was 0.5. Each session checked 64 small files and five 160 MiB files from a paced loopback origin. All 828 outputs passed. The first two large files in each session were excluded from steady-state measurements.
@@ -68,7 +85,11 @@ Both versions kept up with the artificial cap. Host load ranged from largely idl
 - A [50-second limiter check](../tests/limiter.py) admitted 3,291,486 bytes across four jobs in 50.002 seconds at a shared 65,536 B/s setting. The smallest share received 815,920 bytes. An initial allowance and normal buffering explain the difference from a strict wire limit. The simultaneous transfers survived the normal inactivity timeout. An independent run with a silent server confirmed the 45-second MEGA and HTTP retry paths.
 - The [adaptive range policy](../packages/moro/src/ranges.blood) is unchanged. Seven alternatives were tried across 492 timed runs and 540 verified output files, including multi-file tests. Widening one range saved 2.8% with delayed responses on reused connections but lost 7–8% when that socket slowed later. The origin also wrote more speculative data when a quota response was pending. Those writes cannot tell us how a provider bills the transfer.
 
-The measurements used the 0.6 preview before the final Finder guard, fixture and rate-state simplifications. The initial transfer settings, underlying range policy and Stash sorting were the same. The [earlier comparison with JDownloader](validation.md#same-mac-comparison) and [live MEGA checks](validation.md#live-mega-measurements) are separate. No live service was contacted for these 0.6 measurements.
+The transfer measurements used the 0.6 preview before the Finder guard, outline optimization and final simplifications. The initial transfer settings, underlying range policy and Stash sorting were the same. The [earlier comparison with JDownloader](validation.md#same-mac-comparison) and [live MEGA checks](validation.md#live-mega-measurements) are separate. No live service was contacted for these 0.6 measurements.
+
+### Endurance
+
+A separate native run completed 55 back-to-back batches with five forced restarts. On exit it verified 165 finished rows and corresponding history receipts, the SQLite integrity check, all downloaded bytes and each extracted file. The [endurance fixture](../tests/endurance.py) simulates a dropped HTTP connection, a MEGA quota response and an archive per batch. Short runs check repeated failures. Long runs also exercise idle periods.
 
 ## Repeat the checks
 
