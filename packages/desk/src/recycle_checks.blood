@@ -10,12 +10,13 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     let s = Session.new(db.load(path)?, test_decoder(bin)?)
     let bus = Bus.new()
     defer Bus.free(move bus)
-    if mode == "recover" {
+    if mode == "recover" || mode == "unconfirmed" {
         assert s.q.jobs[0].holding.is_some()
         s.q.recover(db)?
         for j in s.q.jobs {
             assert j.holding.is_none() && !j.cleanup && !j.trashed
-            assert j.stage.done(j.target, j.size)
+            assert j.original_missing == (mode == "unconfirmed")
+            assert j.original_missing || j.stage.done(j.target, j.size)
         }
         return
     }
@@ -25,8 +26,11 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     for name in ["Set.7z.001", "Set.7z.002"] {
         items.push(Item { name: name.clone(), source: Source { url: "https://example.net/$name" }, host: "example.net" })
     }
-    assert s.q.add(db, mut vault, items)? == 2
-    for i in 0..2 {
+    if mode == "extra" {
+        items.push(Item { name: "Set.7z.003", source: Source { url: "https://example.net/set.003" }, host: "example.net" })
+    }
+    assert s.q.add(db, mut vault, items)? == items.len()
+    for i in 0..items.len() {
         let bytes = io(try std.sys.Fs.read("$path/input/${s.q.jobs[i].name}"))?
         let _ = s.q.jobs[i].prepare(db, mut vault)?
         let modified: i64 = 0
@@ -38,12 +42,18 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
         }
         s.q.jobs[i].publish(db, Receipt { size: bytes.len(), name: "", modified })?
     }
+    if mode == "revoke" {
+        let p = s.q.prefs.clone()
+        p.trash_archives = false
+        s.archive_settings(bus, db, p)?
+        for j in db.load(path)?.jobs { assert !j.cleanup }
+    }
     s.q.prefs.trash_archives = true
     assert s.unpack(bus, db, mut vault, 0, "")?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing extraction") }
     let .Expand { id, run, archive, decoder, .. } = task else { fail fault("Missing task") }
     let info = run.decode(decoder, archive, "", { => false }, { _ => () })?
-    assert (info.verified.files > 0) == (mode != "late")
+    assert (info.verified.files > 0) == (mode != "late" && mode != "extra" && mode != "revoke")
     if mode == "disabled" { s.q.prefs.trash_archives = false }
     if mode == "rejected" {
         db.run(c"CREATE TRIGGER reject_cleanup BEFORE UPDATE ON queue WHEN json_type(NEW.payload,'$.holding.dir')='text' BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
@@ -51,7 +61,7 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     let result = try s.apply(bus, db, mut vault, .Expanded { id, answered: info.answered, verified: info.verified })
     if mode == "rejected" { assert result.is_err() }
     else if result is .Err(reason) { fail reason.clone() }
-    if mode == "late" || mode == "disabled" || mode == "rejected" {
+    if mode == "extra" || mode == "revoke" || mode == "late" || mode == "disabled" || mode == "rejected" {
         assert s.recycling.is_empty() && bus.tools.try_recv().is_err()
         for j in db.load(path)?.jobs { assert j.holding.is_none() && !j.extracted.is_empty() }
         return
@@ -74,13 +84,24 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     }
     if mode == "missing" { assert move_exclusive(plan.output.target, "$path/moved")? }
     if mode == "empty" { assert move_exclusive("${plan.output.target}/file.bin", "$path/moved")? }
+    if mode == "swapped" {
+        assert move_exclusive("${plan.output.target}/file.bin", "$path/moved")?
+        assert move_exclusive("$path/same-size", "${plan.output.target}/file.bin")?
+    }
+    if mode == "staged" {
+        let p = s.q.prefs.clone()
+        p.trash_archives = false
+        s.archive_settings(bus, db, p)?
+    }
     let moved = plan.perform({ item =>
         let name = std.path.file_name(item) ?? return false
         if mode == "declined" || (mode == "partial" && name.ends_with("002")) { return false }
+        if mode == "during" { bus.retain_archives(true) }
         move_exclusive(item, "$path/Test Bin/$name") ?? false
-    }, { => mode == "canceled" })
-    let expected: u64 = if mode == "success" { 2 } else if mode == "partial" { 1 } else { 0 }
+    }, { => mode == "canceled" || cleanup_stopped(bus.cancel) })
+    let expected: u64 = if mode == "success" || mode == "lost" { 2 } else if mode == "partial" || mode == "during" { 1 } else { 0 }
     assert moved.len() == expected
+    if mode == "lost" { return }
     s.apply(bus, db, mut vault, .Recycled { moved })?
     assert s.recycling.is_empty()
     let fresh = db.load(path)?

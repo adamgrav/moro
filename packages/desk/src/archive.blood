@@ -3,7 +3,7 @@ namespace desk
 pub shareable extern service Extract {
     fn clone_file(fd: i32, at: i32, name: std.ffi.CStr, flags: i32) -> i32 = "fclonefileat";
     fn mode(fd: i32, mode: u16) -> i32 = "fchmod";
-    fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8]) -> u64 = "moro_child_open";
+    fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8], report: i32) -> u64 = "moro_child_open";
     fn poll(child: u64, mut err: [u8], mut used: u64, mut progress: [u8], mut count: u64) -> i32 = "moro_child_poll";
     fn answered(child: u64) -> i32 = "moro_child_answered";
     fn close(child: u64) = "moro_child_free";
@@ -17,9 +17,7 @@ const EXTRACTION_RESERVE: u64 = 268435456
 struct Decoder { bin: str, profile: str }
 struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
 struct Archive { dir: str, parts: Vec<Part>, root: Location = Location {}, cleanup: bool = false }
-@derive(Copy)
-struct Contents { files: u64 = 0, bytes: u64 = 0 }
-@derive(Copy)
+struct Contents { files: u64 = 0, bytes: u64 = 0, stamp: str = "" }
 struct Decoded { answered: bool, verified: Contents }
 
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
@@ -77,32 +75,40 @@ fn valid_password(password: str) -> bool {
     password.len() < 1024 && !password.contains("\r") && !password.contains("\n") && !password.contains("\0")
 }
 
-fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool, progress: u64 -> ()) -> bool needs { Extract, Disk, std.sys.Clock } fails { Fault } {
+struct DecodeResult { answered: bool, report: moro.DecoderReport, clean: bool }
+
+fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, verify: bool, stopped: () -> bool, progress: u64 -> ()) -> DecodeResult needs { Extract, Disk, std.sys.Clock } fails { Fault } {
     if !valid_password(password) {
         fail fault("Unsupported archive password")
     }
     let err = fault("Couldn't start the isolated extractor")
     provide { std.mem.Arena } {
         let dst = std.ffi.CStr.from_str(output) ?? fail err
+        let answer = std.bytes.Bytes.with_capacity(password.len() + 1)
+        answer.push_bytes(std.bytes.of_str(password))
+        answer.push_bytes(std.bytes.of_str("\n"))
         let child = Extract.open(std.ffi.CStr.from_str(tool.profile) ?? fail err,
             std.ffi.CStr.from_str(tool.bin) ?? fail err, std.ffi.CStr.from_str(parts.dir) ?? fail err,
-            dst, std.ffi.CStr.from_str("${parts.dir}/${parts.first}") ?? fail err, std.bytes.of_str("$password\n"))
+            dst, std.ffi.CStr.from_str("${parts.dir}/${parts.first}") ?? fail err, answer.view_of(), if verify { 1 } else { 0 })
+        answer.zeroize()
         if child == 0 { fail err }
         defer Extract.close(child)
         let log = std.bytes.Bytes.new()
         let buf = std.bytes.Bytes.zeroed(32768)
         let frames = std.bytes.Bytes.zeroed(32768)
         let meter = moro.ExtractProgress {}
+        let report = moro.DecoderReport {}
         loop {
             if stopped() { fail fault("Stopped") }
             let n: u64 = 0
             let count: u64 = 0
             let code = Extract.poll(child, mut buf.slice_mut(0, 32768), mut n, mut frames.slice_mut(0, 32768), mut count)
             if n > 0 && log.len() < 65536 { log.push_bytes(buf.view_range(0, std.num.min(n, 65536 - log.len()))) }
+            if verify { report.read(frames.view_range(0, count)) }
             if meter.read(frames.view_range(0, count), std.sys.Clock.now(), code != -1) is .Some(percent) {
                 progress(percent)
             }
-            if code == 0 { return !password.is_empty() && Extract.answered(child) != 0 }
+            if code == 0 { return DecodeResult { answered: !password.is_empty() && Extract.answered(child) != 0, report, clean: log.is_empty() } }
             if code != -1 {
                 let reason = std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move log))
                 if reason.contains("no space left on device") || reason.contains("not enough space") {
@@ -123,11 +129,40 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
     }
 }
 
-fn inspect_tree(root: str, protect: bool, stopped: () -> bool) -> Contents needs { Extraction } fails { Fault } {
+// Receipt for this extraction only. Both passes run on a worker and
+// compare relative names, file identities and all contents. Sort receipts
+// so directory iteration order can't affect the result. Nothing persists.
+fn output_stamp(file: std.os.Fd, info: std.sys.Stat, name: str, mut block: std.bytes.Bytes, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
+    let chunks = "${digest(name)}/${info.inode}/${info.len}/${info.modified.ns}/"
+    let hash = std.bytes.Bytes.zeroed(32)
+    let offset: u64 = 0
+    while offset < info.len {
+        if stopped() { fail canceled() }
+        let length = std.num.min(info.len - offset, CHUNK)
+        block.clear()
+        if io(try std.sys.Fs.read_at(file, offset, length, mut block))? != length { fail fault("Extracted file changed") }
+        let _ = Crypto.sha256(block.view_of(), length.to_u32(), mut hash.slice_mut(0, 32))
+        chunks.push(std.enc.base64_str(hash.view_of(), .UrlNoPad))
+        offset += length
+    }
+    let end = io(try std.sys.Fs.stat_fd(file))?
+    if info.dev != end.dev || info.inode != end.inode || end.nlink != 1 || info.modified.ns != end.modified.ns ||
+        info.len != end.len || end.kind != .File { fail fault("Extracted file changed") }
+    digest(chunks)
+}
+
+@derive(Copy, Eq)
+enum Inspection { Protect, ProtectAndVerify, Recheck }
+
+fn inspect_tree(root: str, mode: Inspection, stopped: () -> bool) -> Contents needs { Extraction } fails { Fault } {
+    let verify = mode != .Protect
+    let protect = mode != .Recheck
     let dirs: Vec<str> = Vec.new()
     dirs.push(root.clone())
     let count: u64 = 0
     let totals = Contents {}
+    let records: Vec<str> = Vec.new()
+    let block = std.bytes.Bytes.new()
     let invalid = fault("Unsafe item in archive")
     while !dirs.is_empty() {
         let path = dirs.pop() ?? break
@@ -144,15 +179,22 @@ fn inspect_tree(root: str, protect: bool, stopped: () -> bool) -> Contents needs
             totals.files += 1
             if stat.len > std.u64.MAX - totals.bytes { fail invalid }
             totals.bytes += stat.len
-            if !protect { continue }
             let fd = io(try std.sys.Fs.open(child, .ReadNonBlockNoFollow))?
             defer std.sys.Fs.close_quiet(move fd)
+            if verify { records.push(output_stamp(fd, stat, child[root.len()..], mut block, stopped)?) }
+            if !protect { continue }
             // Extract data, never grant executable permissions.
             if Extract.mode(fd.borrow().raw_fd(), 384) != 0 { fail invalid }
             quarantine(fd)?
         }
     }
     if count == 0 { fail fault("Archive is empty") }
+    if verify {
+        records.sort()
+        let combined = ""
+        for record in records { combined.push(record) }
+        totals.stamp = digest(combined)
+    }
     totals
 }
 
@@ -167,9 +209,14 @@ fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: s
         if stopped() { fail fault("Stopped") }
         snapshot(archive.parts[i], input, stopped)?
     }
-    let answered = decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped, progress)?
-    let totals = inspect_tree(output, true, stopped)?
-    let verified = if archive.cleanup { totals } else { Contents {} }
+    let result = decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, archive.cleanup, stopped, progress)?
+    let answered = result.answered
+    let totals = inspect_tree(output, if archive.cleanup { .ProtectAndVerify } else { .Protect }, stopped)?
+    let total: u64 = 0
+    for p in archive.parts { total += std.num.min(p.size, std.u64.MAX - total) }
+    let verified = if archive.cleanup && result.clean && result.report.confirm(archive.parts.len(), total, totals.bytes) {
+        move totals
+    } else { Contents {} }
     if verified.files != 0 {
         for p in archive.parts {
             if !p.unchanged(input, stopped) { verified = Contents {}; break }

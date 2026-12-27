@@ -18,7 +18,7 @@ fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault }
     let cleanup = q.prefs.trash_archives
     for job in mut q.jobs {
         if !family(entry, job) { continue }
-        if job.trashed || job.holding.is_some() { fail fault("This archive has already been extracted.") }
+        if job.trashed || job.original_missing || job.holding.is_some() { fail fault("This archive has already been extracted.") }
         if !job.cleanup || !job.extracted.is_empty() || job.stage.modified == 0 { cleanup = false }
         if job.phase != .Done || job.expansion.is_some() || (job.id != entry.id && job.archive_wait()) { fail fault(WAIT_PARTS) }
         if entry.pending && !job.extracted.is_empty() {
@@ -84,7 +84,7 @@ fn Job.begin(mut job: Job, db: Store, archive: Archive) -> Expansion needs { Lib
 
 fn Session.unpack(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64, password: str) -> bool needs { Library } fails { Fault } {
     if s.unpacking != 0 || !s.recycling.is_empty() { s.notice = "Another archive is being extracted"; return false }
-    if s.q.jobs[i].trashed || s.q.jobs[i].holding.is_some() { return false }
+    if s.q.jobs[i].trashed || s.q.jobs[i].original_missing || s.q.jobs[i].holding.is_some() { return false }
     let id = s.q.jobs[i].id
     if s.q.jobs[i].expansion.is_some() {
         s.notice = "Waiting to recover the previous extraction"

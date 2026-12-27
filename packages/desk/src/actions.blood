@@ -143,7 +143,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         prefs.appearance = get(ui.sheet.appearance, c"indexOfSelectedItem")
         prefs.parallel = get(ui.sheet.parallel, c"indexOfSelectedItem") + 1
         prefs.per_host = get(ui.sheet.per_host, c"indexOfSelectedItem") + 1
-        db.settings(prefs)?
+        s.archive_settings(bus, db, prefs)?
         s.request_alerts = prefs.notifications && !s.q.prefs.notifications
         if !prefs.notifications { s.alerts = moro.Alerts {} }
         if prefs.bandwidth != s.q.prefs.bandwidth { s.preset_ends = 0 }

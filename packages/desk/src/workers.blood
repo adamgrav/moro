@@ -280,7 +280,7 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
             .Inspect { links } => tell(updates, .Listed { batch: preview(origins, links, updates, answers, cancel) })
             .Recycle { plan, temporary } => {
                 let moved = if temporary { Set.new() } else {
-                    plan.perform({ path => system_trash(path) }, { => stopped(cancel, std.u64.MAX) })
+                    plan.perform({ path => system_trash(path) }, { => cleanup_stopped(cancel) })
                 }
                 tell(updates, .Recycled { moved })
             }

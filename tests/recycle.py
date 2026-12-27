@@ -7,7 +7,8 @@ import tempfile
 
 def check(probe, decoder):
     for case in ("late", "disabled", "rejected", "declined", "canceled", "missing", "empty",
-                 "changed", "partial", "crash", "collision", "success"):
+                 "changed", "partial", "crash", "collision", "success", "swapped", "lost",
+                 "staged", "during", "extra", "revoke"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             source = root / "input"
@@ -19,6 +20,11 @@ def check(probe, decoder):
                            cwd=source, capture_output=True, check=True, timeout=15)
             parts = sorted(source.glob("Set.7z.*"))
             assert len(parts) == 2
+            (root / "same-size").write_bytes(bytes(len(payload)))
+            if case == "extra":
+                extra = source / "Set.7z.003"
+                extra.write_bytes(b"not an archive member")
+                parts.append(extra)
             replacement = bytes(parts[1].stat().st_size)
             (root / "replacement").write_bytes(replacement)
 
@@ -28,6 +34,8 @@ def check(probe, decoder):
                 assert result.returncode == 0, (case, step, result.stderr, result.stdout)
 
             run(case)
+            if case == "lost":
+                run("unconfirmed")
             if case in {"crash", "collision"}:
                 if case == "collision":
                     (root / parts[0].name).write_text("mine")
@@ -35,7 +43,7 @@ def check(probe, decoder):
             for i, original in enumerate(parts):
                 visible = root / original.name
                 binned = root / "Test Bin" / original.name
-                if case == "success" or (case == "partial" and i == 0):
+                if case in {"success", "lost"} or (case in {"partial", "during"} and i == 0):
                     assert not visible.exists() and binned.read_bytes() == original.read_bytes()
                 else:
                     assert not binned.exists()
@@ -48,9 +56,12 @@ def check(probe, decoder):
                     else:
                         assert visible.read_bytes() == original.read_bytes()
             extracted = {"missing": "moved/file.bin", "empty": "moved"}.get(case, "Set/file.bin")
+            if case == "swapped":
+                assert (root / extracted).read_bytes() == bytes(len(payload))
+                extracted = "moved"
             assert (root / extracted).read_bytes() == payload
             assert not list(root.glob(".moro-*")), case
-    print("Opt-in post-extraction cleanup passed 12 scenarios with a simulated Trash service")
+    print("Opt-in post-extraction cleanup passed 18 scenarios with a simulated Trash service")
 
 
 if __name__ == "__main__":

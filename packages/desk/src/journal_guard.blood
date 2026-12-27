@@ -9,6 +9,7 @@ fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { Timer, std.sys
         for id in s.writers.items_view() { bus.interrupt(id) }
         if s.unpacking != 0 { bus.interrupt(s.unpacking); s.unpack_percent = .None }
         if s.scanning != 0 { s.stop_listing(bus) }
+        if !s.recycling.is_empty() { bus.retain_archives(true) }
         s.attempt = PasswordAttempt {}
         s.rates.clear()
         s.interrupted.clear()

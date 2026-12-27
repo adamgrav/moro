@@ -207,8 +207,8 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
         if !job.issue.is_empty() || s.extracting(job) {
             if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
             item(list, "Reveal in Finder", REVEAL)
-        } else if !job.extracted.is_empty() && job.holding.is_none() && !job.trashed { item(list, "Reveal Original Archive", REVEAL) }
-        if moro.volume(job.name).is_some() && !job.trashed && job.holding.is_none() && job.issue.is_empty() && s.unpacking == 0 && s.recycling.is_empty() {
+        } else if !job.extracted.is_empty() && job.holding.is_none() && !job.trashed && !job.original_missing { item(list, "Reveal Original Archive", REVEAL) }
+        if moro.volume(job.name).is_some() && !job.trashed && !job.original_missing && job.holding.is_none() && job.issue.is_empty() && s.unpacking == 0 && s.recycling.is_empty() {
             item(list, "Extract Archive…", EXTRACT)
         }
     } else {
@@ -227,7 +227,9 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
 fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.sys.Clock } {
     let p = sheet(t, .Details, Point { x: 556.0, y: 406.0 }, "Download Details", j.title(), "Done")
     let folder = if j.group.is_empty() { j.folder.clone() } else { "${j.folder}/${j.group}" }
-    let saved = if j.target.is_empty() { "$folder/${j.name}" } else { j.target.clone() }
+    let saved = if j.trashed { "Original archive moved to Trash" }
+        else if j.original_missing { "Original changed or moved. Check the folder and Trash." }
+        else if j.target.is_empty() { "$folder/${j.name}" } else { j.target.clone() }
     let status = state_text(s, j, seconds())
     let size = if j.size > 0 { moro.size_text(j.size) } else { "Unknown size" }
     let note = if !j.issue.is_empty() { j.issue.clone() } else if !j.extracted.is_empty() { j.extracted.clone() } else { "—" }

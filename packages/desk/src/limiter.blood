@@ -4,6 +4,7 @@ namespace desk
 // needs its usual cancellation check. No worker holds this lock across I/O.
 struct WorkerState {
     ids: Set<u64> = Set.new()
+    keep_originals: bool = false
     rate: u64 = 0
     pace: moro.Pace = moro.Pace {}
 }

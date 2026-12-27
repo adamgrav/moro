@@ -387,6 +387,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                     db.save_answer(attempt.token, attempt.payload)?
                 }
                 if verified.files != 0 && s.stage_recycle(db, output, verified)? is .Some(plan) {
+                    bus.retain_archives(false)
                     let _ = bus.tools.send(.Recycle { plan: plan.clone(), temporary: vault.temporary })
                 }
             }

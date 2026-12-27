@@ -1,0 +1,51 @@
+namespace moro
+
+// 7-Zip can report extraction success AND warnings, including when a
+// trailing volume wasn't needed. A complete, unambiguous English summary
+// is an extra condition for cleanup, never for opening the extracted files.
+// Consume only short lines. Don't store progress filenames or decoder logs.
+pub struct DecoderReport {
+    line: Vec<u8> = Vec.new()
+    ignore: bool = false
+    warning: bool = false
+    ok: bool = false
+    size: Option<u64> = .None
+    compressed: Option<u64> = .None
+    volumes: Option<u64> = .None
+}
+
+fn DecoderReport.finish_line(mut r: DecoderReport) {
+    if !r.ignore && !r.line.is_empty() {
+        let line = (std.text.from_utf8(r.line) ?? "").trim()
+        if line == "Everything is Ok" { r.ok = true }
+        else if line.starts_with("WARNINGS:") || line.starts_with("Warnings:") ||
+            line.starts_with("Archives with Warnings:") || line.starts_with("Tail Size =") ||
+            line.starts_with("ERROR") { r.warning = true }
+        else if line.starts_with("Volumes = ") {
+            if r.volumes.is_some() { r.warning = true }
+            r.volumes = try std.num.parse_u64(line[10..].trim())
+            if r.volumes.is_none() { r.warning = true }
+        } else if line.starts_with("Size:") {
+            if r.size.is_some() { r.warning = true }
+            r.size = try std.num.parse_u64(line[5..].trim())
+        } else if line.starts_with("Compressed:") {
+            if r.compressed.is_some() { r.warning = true }
+            r.compressed = try std.num.parse_u64(line[11..].trim())
+        }
+    }
+    r.line.clear()
+    r.ignore = false
+}
+
+pub fn DecoderReport.read(mut r: DecoderReport, bytes: [u8]) {
+    for b in bytes {
+        if b == 8 || b == 13 || b == 10 { r.finish_line() }
+        else if b < 32 || b > 126 || r.line.len() == 96 { r.ignore = true }
+        else if !r.ignore { r.line.push(b) }
+    }
+}
+
+pub fn DecoderReport.confirm(mut r: DecoderReport, parts: u64, input: u64, output: u64) -> bool {
+    r.finish_line()
+    parts != 0 && !r.warning && r.ok && (r.volumes ?? 1) == parts && r.compressed == .Some(input) && r.size == .Some(output)
+}

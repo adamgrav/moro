@@ -51,6 +51,7 @@ struct Job {
     cleanup: bool = false
     holding: Option<Holding> = .None
     trashed: bool = false
+    original_missing: bool = false
 }
 
 @derive(std.Json)

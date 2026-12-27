@@ -79,7 +79,7 @@ fn Recycle.prepare(q: Queue, output: Expansion, verified: Contents) -> Option<Re
     errdefer { std.sys.Fs.remove(dir) ?? () }
     let root = Location.read(dir)?
     let holding = Holding { dir, root }
-    .Some(Recycle { verified, holding, output: output.clone(), parts })
+    .Some(Recycle { verified: verified.clone(), holding, output: output.clone(), parts })
 }
 
 fn Recycle.ready(r: Recycle) -> bool needs { Disk, std.sys.Fs } {
@@ -89,10 +89,11 @@ fn Recycle.ready(r: Recycle) -> bool needs { Disk, std.sys.Fs } {
 fn Recycle.perform(r: Recycle, recycle: str -> bool, stopped: () -> bool) -> Set<u64> needs { Extraction } {
     let moved: Set<u64> = Set.new()
     if !r.ready() || stopped() { return moved }
-    // Recount the published files without changing anything in the visible
+    // Recheck the published files without changing anything in the visible
     // folder. An interruption, removal or replacement preserves the inputs.
-    let actual = inspect_tree(r.output.target, false, stopped) ?? return moved
-    if actual.files == 0 || actual.files != r.verified.files || actual.bytes != r.verified.bytes { return moved }
+    let actual = inspect_tree(r.output.target, .Recheck, stopped) ?? return moved
+    if actual.files == 0 || actual.files != r.verified.files || actual.bytes != r.verified.bytes ||
+        actual.stamp.is_empty() || actual.stamp != r.verified.stamp { return moved }
     for p in r.parts {
         if stopped() || !p.stage.done(p.path, p.size) { return moved }
     }
@@ -114,6 +115,27 @@ fn system_trash(path: str) -> bool needs { Disk } {
         let name = std.ffi.CStr.from_str(path) ?? return false
         Disk.trash(name) == 1
     }
+}
+
+fn Bus.retain_archives(bus: Bus, keep: bool) {
+    bus.cancel.with { mut state => state.keep_originals = keep }
+}
+
+fn cleanup_stopped(cancel: std.sync.Mutex<WorkerState>) -> bool {
+    cancel.with({ mut state => state.keep_originals || state.stopped(std.u64.MAX) })
+}
+
+// Revoking cleanup also covers queued and in-flight work. A later opt-in
+// only applies to new downloads, including after relaunch.
+fn Session.archive_settings(mut s: Session, bus: Bus, db: Store, prefs: Prefs) needs { SQL } fails { Fault } {
+    if prefs.trash_archives || !s.q.prefs.trash_archives { db.settings(prefs)?; return }
+    bus.retain_archives(true)
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    db.settings(prefs)?
+    db.run(c"UPDATE queue SET payload=json_set(payload,'$.cleanup',json('false')) WHERE id>0 AND json_extract(payload,'$.cleanup')=1")?
+    db.run(c"COMMIT")?
+    for j in mut s.q.jobs { j.cleanup = false }
 }
 
 // Save the recovery location before the first rename. Fresh launches may
@@ -179,6 +201,9 @@ fn Queue.return_original(mut q: Queue, db: Store, i: u64, moved: bool) needs { L
     }
     h.close()
     j.trashed = moved
+    // The Trash operation can succeed just before the process dies. No
+    // receipt means we cannot claim to know where this file went.
+    j.original_missing = !moved && !j.stage.done(j.target, j.size)
     j.holding = .None
     j.wait_reason = .Other
     j.after = 0

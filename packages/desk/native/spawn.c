@@ -68,7 +68,7 @@ int moro_output_busy(const char *output) {
 }
 
 Child *moro_child_open(const char *profile, const char *bin, const char *source,
-                       const char *out, const char *first, const uint8_t *input, size_t len) {
+                       const char *out, const char *first, const uint8_t *input, size_t len, int report) {
     char app[PATH_MAX+12], src[PATH_MAX+12], dst[PATH_MAX+12], output[PATH_MAX+4];
     if (len > 1024 || strlen(bin) >= PATH_MAX || strlen(source) >= PATH_MAX ||
         strlen(out) >= PATH_MAX || strlen(first) >= PATH_MAX) return NULL;
@@ -77,7 +77,7 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
     snprintf(dst, sizeof dst, "OUT=%s", out);
     snprintf(output, sizeof output, "-o%s", out);
     char *args[] = {"/usr/bin/sandbox-exec", "-D", app, "-D", src, "-D", dst, "-f",
-        (char *)profile, (char *)bin, "x", "-y", "-aou", "-bso0", "-bsp1",
+        (char *)profile, (char *)bin, "x", "-y", "-aou", report ? "-bso1" : "-bso0", "-bsp1",
         "-bse2", "-snl-", "-snh-", "-spd", "-mmt=2", output, "--", (char *)first, NULL};
     char *env[] = {"LANG=en_US.UTF-8", NULL};
     Child *c = calloc(1, sizeof(*c));

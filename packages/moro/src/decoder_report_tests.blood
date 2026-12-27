@@ -1,0 +1,22 @@
+namespace moro
+
+test "a zero exit status alone is not consent to trash archive inputs" {
+    let report = "Path = name\nVolumes = 2\n  0%\u{8}\u{8}Everything is Ok\nSize:    1024\nCompressed: 420"
+    for n in 0..report.len() {
+        let read = DecoderReport {}
+        read.read(std.bytes.of_str(report[..n]))
+        read.read(std.bytes.of_str(report[n..]))
+        assert read.confirm(2, 420, 1024)
+        assert !read.confirm(3, 420, 1024)
+        assert !read.confirm(2, 419, 1024)
+        assert !read.confirm(2, 420, 1023)
+    }
+    for detail in ["Volumes = 2", "WARNINGS:", "Tail Size = 24", "Warnings: 1", "ERROR", "Size: 1024"] {
+        let read = DecoderReport {}
+        read.read(std.bytes.of_str("$detail\n$report"))
+        assert !read.confirm(2, 420, 1024)
+    }
+    let short = DecoderReport {}
+    short.read(std.bytes.of_str("Everything is Ok\nCompressed: 420"))
+    assert !short.confirm(1, 420, 1024)
+}
