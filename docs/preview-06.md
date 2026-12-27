@@ -149,6 +149,26 @@ The Mac ran out of free space during two early reruns. One disposable queue logg
 
 The [optional volume test](../tests/volumes.py) now checks an actual full-disk error on a 512 MiB image while the download destination still has room. A trigger expands the history insert inside the completion transaction. The filesystem runs out of space after the exclusive rename. The [test host](../packages/desk/src/volume_checks.blood) checks that the original publishing intent survives, no receipt has been committed and a second attempt while full still suspends the queue. After space returns, the same process and SQLite connection complete the transaction with one receipt. The file keeps its original inode, no second download starts, and SQLite’s integrity check passes.
 
+### Matched runs after the cleanup fix
+
+Each revision completed both repeated cases on its own temporary APFS volume. All four passed the database, receipt, file and extraction checks.
+
+| Revision | Jobs | Forced relaunches | Elapsed |
+| --- | ---: | ---: | ---: |
+| `49320e5`, cleanup fix | 165 | 5 | 3 min 5 s |
+| `670e961`, control reuse | 165 | 5 | 3 min 7 s |
+| `49320e5`, cleanup fix | 1,080 | 0 | 21 min 30 s |
+| `670e961`, control reuse | 1,080 | 0 | 19 min 53 s |
+
+The two uninterrupted runs each grew one queue to 1,080 rows. Both held 9–15 numeric file descriptors at the 37 batch checkpoints. A separate [process sampler](../tests/usage.c) recorded memory about twice a second. I compared the median physical footprint from 30 to 60 seconds after startup with the last 30 seconds.
+
+| Revision | Early | Late | Largest sample |
+| --- | ---: | ---: | ---: |
+| `49320e5` | 45.08 MiB | 121.70 MiB | 123.56 MiB |
+| `670e961` | 45.33 MiB | 40.11 MiB | 50.08 MiB |
+
+These figures cover the window process. macOS accounts for resident memory and physical footprint differently, especially under pressure. The runs overlapped and other work was active on the Mac. The samples do not establish peak memory, battery use or a throughput comparison. The repeated fixed-queue measurements above isolate UI changes more closely.
+
 ### Clean build
 
 The private package uses `670e961`. After adding the optional full-volume test, I built and tested a clean Git archive at `a290344` with a separate home and compiler cache. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. The ZIP timestamps may differ. The app has an ad hoc signature and has not been notarized.
