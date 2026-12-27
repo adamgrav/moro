@@ -213,6 +213,52 @@ The [backlog test](../tests/backlog.py) saved and checked 3,000 small HTTP files
 
 The [range matrix](../tests/range_matrix.py) included 72 local transfers. On a 64 MiB object with an 18 MiB/s per-connection cap, automatic scheduling reached a median of 88.76 MiB/s and a single request reached 17.68 MiB/s. With a 930 ms reply delay on a 128 MiB object, one request reached 43.30 MiB/s and automatic scheduling reached 27.94 MiB/s. The latter case has only two trials per plan. Adapting after the first replies still costs time. These tests use simulated server behavior and cannot predict live MEGA speeds.
 
+### Protected posts with Lamina
+
+The packaged preview uses the system libxml2 reader. A disposable build of
+`4e0483c` replaced that adapter with the private Lamina 0.1.0 package at
+`00361c6`. The two test executables for the alternative had no direct
+link to libxml2. Both used the application's ordinary Snahp path against
+a loopback service. The production resolver, session and destination rules
+stayed the same.
+
+For example, in `<p id=content>one<p>two`, the result should contain
+only `one`. A form in the second paragraph should never request an answer.
+In a list, nested items stay with their parent and the next outer item
+starts a sibling. We checked 227 targeted examples against detached WebKit
+documents and then sent the same inputs to the importer.
+
+| Reader on macOS | Expected outcomes | Pages returning a link outside the target | Pages requesting an unexpected challenge |
+| --- | ---: | ---: | ---: |
+| System libxml2 2.9.13 | 131 / 227 | 43 | 47 |
+| Earlier Lamina | 11 / 227 | 102 | 105 |
+| Revised Lamina | 227 / 227 | 0 | 0 |
+
+The suite concentrates on omitted and stray closing tags, repeated ids,
+nested lists and skipped siblings. It cannot estimate real-site error rates.
+We checked challenge image requests and form submissions on the server.
+Two pages needed a real challenge in the simulation. The revised path also
+passed 1,040 ordinary posts, 1,024 literal comparisons, 32 entity cases and
+48 image cases including 16 deliberate rejections. That is 2,371 expected
+outcomes. We exercised the same reader through 96 encrypted multipart
+workflows, with the same timing matrix as the standard importer. Tests
+and documentation changed between the timing run and final replay.
+The parser and other production source files matched byte for byte.
+
+| In-memory read and filter | libxml2 | Lamina |
+| --- | ---: | ---: |
+| 20 links | 45.23 µs | 15.54 µs |
+| 200 links | 383.73 µs | 148.28 µs |
+| 1,000 links | 1.92 ms | 0.76 ms |
+
+The separate timing binary included both adapters. It checked the exact
+fields and destinations before each workload. Each of five processes ran
+24 paired batches, with each adapter first twelve times. Times are medians
+of the five process medians. Filtering includes decoding, deduplication
+and validation. Network activity, user interaction and storage are excluded.
+This change affects reading protected posts and has no bearing on the
+speed of file transfers.
+
 ### Clean build
 
 The private package uses `4e0483c`. With a fresh home and compiler cache, a clean Git archive of that revision passed the tests and packaging again. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. This is a result for one pair of app builds. ZIP timestamps and ad hoc signatures can vary. The app has an ad hoc signature and has not been notarized.
