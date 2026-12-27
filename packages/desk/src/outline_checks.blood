@@ -103,7 +103,7 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus)
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     s.q.organize(db, s.q.stash[0].token(), "Plates", "", true)?
     ui.show(mut s)
-    for exact in [true, false] {
+    for same in [link.clone(), "$link/folder/Child001"] {
         let old = s.q.stash[0].id
         let _ = ui.list.checked.insert(old)
         s.changed = true
@@ -114,7 +114,6 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus)
         ui.remove_saved(mut s, bus, db, move ids)?
         ui.show(mut s)
         assert s.q.stash.is_empty() && ui.list.picked == 0
-        let same = if exact { link.clone() } else { "$link/folder/Child001" }
         fixture_listing(mut s, bus, db, mut vault, same, [first.clone(), second.clone()])?
         ui.show(mut s)
         let current = s.q.stash[0].id
@@ -123,7 +122,7 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus)
         ui.show(mut s)
         assert s.q.stash.len() == 2 && s.undo.is_empty()
         assert !ui.list.checked.contains(old) && !ui.list.checked.contains(s.q.stash[1].id)
-        if exact {
+        if same == link {
             assert s.q.card(s.q.stash[0]).pinned
             assert ui.list.picked == 1 && ui.list.checked.contains(current)
         } else {
