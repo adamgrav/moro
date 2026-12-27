@@ -242,6 +242,101 @@ fn fixture_listing(mut s: Session, bus: Bus, db: Store, mut vault: Vault, url: s
     assert s.notice.is_empty() && s.scanning == 0 && !s.inspection_blocked
 }
 
+// The same failure may be pasted more than once. Canceling a check
+// should retain one retryable source. No inspection here contacts MEGA.
+fn check_repeat_cancel(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/repeat.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let child = Item { name: "Study.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    s.inspect(bus, db, mut vault, link, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected inspection") }
+    let failure = Batch { items: Vec.new(), errors: Vec.new() }
+    failure.miss(link, "Try again later")
+    s.scan_done(bus, db, mut vault, move failure)
+    assert s.q.stash.len() == 1 && s.q.stash[0].state == .Blocked
+    // A repaste after failure removes the failed source and keeps its card.
+    s.q.organize(db, s.q.stash[0].token(), "Etchings", "", true)?
+    fixture_listing(mut s, bus, db, mut vault, link, [child.clone()])?
+    assert s.q.stash.len() == 1 && s.q.stash[0].state == .Ready
+    let original = s.q.stash[0].id
+    assert s.q.card(s.q.stash[0]).title == "Etchings"
+    // A canceled refresh must not turn a ready import into two entries.
+    s.inspect(bus, db, mut vault, link, true, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected inspection") }
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, Batch { items: Vec.new(), errors: Vec.new() })
+    s.tick(bus, db, mut vault)?
+    let after = db.load(path)?
+    assert after.stash.len() == 1 && after.stash[0].id == original
+    assert after.card(after.stash[0]).pinned && after.stash[0].state == .Ready
+    assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    // Cancel using the individual Checking row. Two requests for the
+    // same unresolved source should keep its first ID and original issue.
+    let other = "$link/folder/Folder02"
+    s.inspect(bus, db, mut vault, other, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected inspection") }
+    let missing = Batch { items: Vec.new(), errors: Vec.new() }
+    missing.miss(other, "Waiting on the server")
+    s.scan_done(bus, db, mut vault, move missing)
+    let blocked = s.q.stash[1].id
+    s.inspect(bus, db, mut vault, other, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected inspection") }
+    s.retry_saved(bus, db, mut vault, 2)?
+    s.scan_done(bus, db, mut vault, Batch { items: Vec.new(), errors: Vec.new() })
+    s.tick(bus, db, mut vault)?
+    let once = db.load(path)?
+    assert once.stash.len() == 2 && once.stash[1].id == blocked
+    assert once.stash[1].issue == "Waiting on the server" && once.stash[0].id == original
+    // Cancel a mixed batch. Save the new source, leave the existing
+    // source and its unrelated subtree alone. No canceled review returns.
+    let another = "$link/folder/Folder03"
+    s.inspect(bus, db, mut vault, "$link\n$other\n$another", true, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected inspection") }
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, Batch { items: Vec.new(), errors: Vec.new() })
+    s.tick(bus, db, mut vault)?
+    let mixed = db.load(path)?
+    assert mixed.stash.len() == 3 && mixed.stash[1].id == blocked
+    assert mixed.stash[0].id == original && mixed.card(mixed.stash[0]).pinned
+    assert mixed.stash[2].issue == "Inspection canceled"
+    assert vault.open(mixed.stash[2].id, mixed.stash[2].sealed)?.url == another
+    assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    let returned = child.clone()
+    returned.source.id = "File0002"
+    returned.name = "Study 2.png"
+    fixture_listing(mut s, bus, db, mut vault, other, [returned])?
+    let kept = db.load(path)?
+    assert kept.stash.len() == 3 && kept.stash[2].state == .Ready
+    assert kept.stash[1].issue == "Inspection canceled" && kept.stash[0].id == original
+    assert kept.jobs.is_empty() && bus.jobs.len() == 0
+    // Remove an unresolved source, paste the working link, then undo.
+    // The pinned title belongs with the resolved files. Do not resurrect
+    // the stale issue when restoring the original organizer edit.
+    let pending = kept.stash[1].id
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(pending)
+    s.q.organize(db, kept.stash[1].token(), "Workshop", "", true)?
+    s.unstash(bus, db, ids)?
+    let item = child.clone()
+    item.source.id = "File0003"
+    item.name = "Study 3.png"
+    fixture_listing(mut s, bus, db, mut vault, another, [item])?
+    let ready_id = s.q.stash[2].id
+    s.restore(db)?
+    let recovered = db.load(path)?
+    assert recovered.stash.len() == 3 && recovered.stash[2].id == ready_id
+    assert recovered.stash[2].state == .Ready && recovered.card(recovered.stash[2]).title == "Workshop"
+    assert recovered.card(recovered.stash[2]).pinned && recovered.jobs.is_empty()
+    assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     let db = Store.open("$path/listings.db")?
     defer Store.close(move db)
@@ -499,6 +594,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
+    check_repeat_cancel(path)?
     check_share_refresh(path)?
     check_import_feedback(path)?
     let file = "$path/stash.db"

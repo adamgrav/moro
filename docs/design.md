@@ -25,6 +25,8 @@ Filters first determine the eligible indices. The tree then holds just those lea
 
 **Refresh Share** rechecks the stored listing, including its subtree selector. An observed file retains its ID when its name, size or key changes. A child missing from a successful refresh of its own listing becomes unavailable. A confirmed removal disables existing bookmarks for that exact share. A timeout, a different key or a different subtree is insufficient evidence of removal. Already downloaded files keep their own records. An import with no usable files stays available for repair.
 
+Stopping an inspection keeps the existing bookmark for the exact link or share selection. New links stay in Stash for retry. If a removed link resolves before Undo, the resolved rows keep their IDs. Undo can restore the saved title or pin without adding a failed copy beside them.
+
 ### Retained shares and completion history
 
 A [library entry](../packages/desk/src/catalog.blood) associates the import with a display name, collection, pin and last explicit destination. Labels and pins leave the corresponding bookmarks available when downloads start. A destination by itself keeps no extra bookmarks. The chosen destination includes the identity of the directory, so the same text path on a replacement volume cannot silently redirect a transfer. In a mixed selection an empty override lets each import resolve its own destination. Dropping the last member retires its metadata. Undo restores the previous card unless a newer one already owns that import.

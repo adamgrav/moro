@@ -575,11 +575,14 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
 
 fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault } {
     if s.undo.is_empty() || seconds() >= s.undo_until { return }
-    let known: Set<str> = Set.new()
+    // A repaste can resolve a removed folder before Undo. Its children
+    // carry the original source as their listing, not their fingerprint.
+    let known = s.q.saved_sources()
     let downloads = s.q.in_downloads()
     let provisional: Set<str> = Set.new()
     for entry in s.q.stash {
-        if entry.state == .Checking && entry.replaces != 0 {
+        if entry.state != .Checking { continue }
+        if entry.replaces != 0 {
             let _ = provisional.insert_str_view(entry.fingerprint)
         } else { let _ = known.insert_str_view(entry.fingerprint) }
     }
@@ -619,14 +622,29 @@ fn Session.prune_reviews(mut s: Session) {
     s.reviews = move active
 }
 
+// A refresh creates a temporary Checking row even if the source already
+// has a bookmark. On cancellation retain that original, including its
+// pins, selection, issue and ID. Match an exact scope, never just a host,
+// folder handle or child. Build one index for the entire pasted batch.
+fn Queue.saved_sources(q: Queue) -> Set<str> {
+    let saved: Set<str> = Set.new()
+    for entry in q.stash {
+        if entry.state == .Checking { continue }
+        let _ = saved.insert_str_view(entry.fingerprint)
+        if !entry.listing.is_empty() { let _ = saved.insert_str_view(entry.listing) }
+    }
+    move saved
+}
+
 fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer } fails { Fault } {
     if s.scanning == 0 { return }
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()
+    let saved = s.q.saved_sources()
     for entry in s.q.stash {
         if entry.state != .Checking || entry.batch != s.scanning { continue }
         let _ = drop.insert(entry.id)
-        if entry.replaces != 0 { continue }
+        if entry.replaces != 0 || !saved.insert_str_view(entry.fingerprint) { continue }
         let deferred = entry.clone()
         deferred.state = .Blocked
         deferred.issue = "Inspection canceled"
@@ -634,7 +652,7 @@ fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer 
     }
     s.q.edit_stash(db, drop, move fresh)?
     s.stop_listing(bus)
-    s.feedback("Inspection stopped · Retry in Stash", 0, true)
+    s.feedback("Inspection stopped · Kept in Stash", 0, true)
 }
 
 // The tools lane still owns this request until Listed arrives. Answer
@@ -667,11 +685,12 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         entry.state = .Blocked
         entry.issue = "Inspection canceled"
         let active = entry.batch == s.scanning
-        if entry.replaces != 0 { s.q.edit_stash(db, drop, Vec.new())? }
-        else { s.q.edit_stash(db, drop, [entry])? }
+        if entry.replaces != 0 || s.q.saved_sources().contains(entry.fingerprint) {
+            s.q.edit_stash(db, drop, Vec.new())?
+        } else { s.q.edit_stash(db, drop, [entry])? }
         if active { s.stop_listing(bus) } else { s.prune_reviews() }
         s.changed = true
-        s.feedback("Inspection stopped · Retry in Stash", 0, true)
+        s.feedback("Inspection stopped · Kept in Stash", 0, true)
         return
     }
     let source = vault.open(entry.id, entry.sealed)?
