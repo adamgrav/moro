@@ -7,11 +7,19 @@ fn minute_delay(delay: f64, wall_ns: u64) -> f64 {
     std.f64.min(delay, std.f64.max(0.01, ns.to_f64() / 1000000000.0))
 }
 
-fn Session.check_window(mut s: Session, minute: u64) {
+// A temporary exception is valid for one specific opening, including
+// the date. Never depend on seeing an event during that window.
+fn Session.next_start(s: Session, civil: u64) -> u64 {
+    if !s.q.prefs.scheduled { return 0 }
     let window = moro.Schedule { start: s.q.prefs.start, end: s.q.prefs.end }
-    let open = !s.q.prefs.scheduled || window.allows(minute)
-    if open { s.allow_early = false }
-    let hold = !open && !s.allow_early
+    let minutes = window.wait_minutes(civil % 1440)
+    if minutes == 0 { 0 } else { civil + minutes }
+}
+
+fn Session.check_window(mut s: Session, civil: u64) {
+    let next = s.next_start(civil)
+    if next != s.early_until { s.early_until = 0 }
+    let hold = next != 0 && s.early_until == 0
     if hold != s.hold_starts {
         s.hold_starts = hold
         s.changed = true

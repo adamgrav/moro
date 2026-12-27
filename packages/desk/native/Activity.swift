@@ -25,10 +25,12 @@ private let bootTag: UInt64 = {
 
 // Schedules follow the local wall clock, including timezone and daylight
 // changes. They never alter provider deadlines on the continuous clock.
-@_cdecl("moro_local_minute")
-public func moroLocalMinute() -> UInt64 {
-    let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: Date())
-    return UInt64((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+@_cdecl("moro_civil_minute")
+public func moroCivilMinute() -> UInt64 {
+    // Include the local date so a sleeping Mac can skip a whole window.
+    let now = Date()
+    let offset = TimeZone.autoupdatingCurrent.secondsFromGMT(for: now)
+    return UInt64(max(0, Int64(now.timeIntervalSince1970) + Int64(offset)) / 60)
 }
 
 @_cdecl("moro_timer_boot")

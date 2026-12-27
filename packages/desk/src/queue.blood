@@ -6,7 +6,7 @@ bundle Library = { SQL, Keys, Crypto, Disk, Timer, std.sys.Fs, std.sys.Clock, st
 // only elapsed time advances deadlines, including time spent asleep.
 pub shareable extern service Timer {
     fn boot() -> u64 = "moro_timer_boot";
-    fn minute() -> u64 = "moro_local_minute";
+    fn civil_minute() -> u64 = "moro_civil_minute";
     fn sample(mut epoch: u64, mut start: u64) -> u64 = "moro_timer";
 }
 

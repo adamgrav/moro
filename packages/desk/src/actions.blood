@@ -147,7 +147,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         s.request_alerts = prefs.notifications && !s.q.prefs.notifications
         if !prefs.notifications { s.alerts = moro.Alerts {} }
         if prefs.bandwidth != s.q.prefs.bandwidth { s.preset_ends = 0 }
-        if prefs.start != s.q.prefs.start || prefs.end != s.q.prefs.end || !prefs.scheduled { s.allow_early = false }
+        if prefs.start != s.q.prefs.start || prefs.end != s.q.prefs.end || !prefs.scheduled { s.early_until = 0 }
         if !prefs.remember_passwords && s.q.prefs.remember_passwords { s.revoke_passwords() }
         s.q.prefs = move prefs
         s.schedule = true
@@ -268,7 +268,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == RATE_MENU {
         rate_menu(ui, s)
     } else if action == BYPASS_WINDOW {
-        s.allow_early = true
+        s.early_until = if s.early_until == 0 { s.next_start(Timer.civil_minute()) } else { 0 }
         s.schedule = true
     } else if action == RESET_PRESET {
         s.preset_ends = 0

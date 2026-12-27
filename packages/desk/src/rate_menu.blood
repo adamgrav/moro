@@ -10,6 +10,9 @@ fn rate_menu(ui: Window, s: Session) needs { Mac, Timer } {
     if s.hold_starts {
         item(list, "Allow Early Starts Until ${moro.clock_text(s.q.prefs.start)}", BYPASS_WINDOW)
         separator(list)
+    } else if s.early_until != 0 {
+        item(list, "Resume Scheduled Starts", BYPASS_WINDOW)
+        separator(list)
     }
     let base = choice(list, "Use Settings · ${rate_label(s.q.prefs.bandwidth)}", RESET_PRESET, "")
     if s.preset_ends == 0 { set(base, c"setState:", 1) }

@@ -81,19 +81,31 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     assert minute_delay(10.0, 60000000000) == 10.0
     assert minute_delay(0.065, 119000000000) == 0.065
     assert minute_delay(10.0, 119999999999) == 0.01
-    let minute = Timer.minute()
-    assert minute < 1440
+    let civil = Timer.civil_minute()
+    let minute = civil % 1440
+    assert civil > 1440
     s.q.prefs.scheduled = true
     s.q.prefs.start = (minute + 30) % 1440
     s.q.prefs.end = (minute + 60) % 1440
     s.dispatch(bus, db, mut vault)?
     assert bus.jobs.len() == 0 && s.hold_starts && !s.schedule
     assert state_text(s, s.q.jobs[0], seconds()).starts_with("Starts ")
-    s.allow_early = true
-    s.check_window(minute)
-    assert !s.hold_starts && s.schedule && s.allow_early
-    s.check_window(s.q.prefs.start)
-    assert !s.allow_early && !s.hold_starts
+    s.early_until = s.next_start(civil)
+    s.check_window(civil + 29)
+    assert !s.hold_starts && s.schedule && s.early_until == civil + 30
+    s.check_window(civil + 30)
+    assert s.early_until == 0 && !s.hold_starts
+    // Early start at 21:00, asleep through the entire 22:00–07:00 window.
+    s.q.prefs.start = 1320
+    s.q.prefs.end = 420
+    s.early_until = s.next_start(1260)
+    s.check_window(1260)
+    assert !s.hold_starts && s.early_until == 1320
+    s.check_window(1440 + 421)
+    assert s.early_until == 0 && s.hold_starts
+    s.early_until = s.next_start(1440 + 1260)
+    s.check_window(1440 + 1440 + 1260)
+    assert s.early_until == 0 && s.hold_starts
     s.q.prefs.scheduled = false
     s.preset = 0
     s.preset_ends = 10
