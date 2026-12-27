@@ -69,6 +69,41 @@ In a separate comparison between 0.5 and 0.6 before this change, the larger 0.6 
 
 The optimization saved 14.7% in a second 20,000-job Name comparison under lighter load. A separate direct comparison of 0.5 with `6bc3695` measured a **5.2% reduction in Name redraw time** and 21.0% fewer instructions. Queue order was effectively unchanged, with 1.3% longer wall time and 0.4% fewer instructions. Queue order never takes the shortcut. Each of these comparisons used its own alternating pairs.
 
+### Reusing native controls
+
+The first 0.6 builds kept visible rows alive but replaced their child controls during a redraw. With the number of jobs held constant, switching between Downloads and Stash produced steadily increasing counts of AppKit observation objects. Reusing the labels and buttons helped. Recreating their parent containers still caused growth.
+
+In `670e961`, each row or pane [keeps its own reusable controls](../packages/desk/src/control_pool.blood). The number of controls of a given kind is bounded by the most that parent has displayed at once. Each layout box owns its own children. No editable field enters the pool. The [native check](../packages/desk/src/click_checks.blood) clears and reuses a nested set across an autorelease boundary, then checks the label, image, tooltip, accessibility name, checkbox state and delivered command. All 30 reference screenshots in the two appearances matched byte for byte.
+
+I ran each case three times per revision in fresh AppKit processes, reversing the build order for the middle run. The window fixture updates 1,000 times and drains an autorelease pool after each update. This table gives the median change in the window process’s physical footprint from update 100 to update 1,000. Only the last row grows the queue.
+
+| Changes between frames | Before reuse (`49320e5`) | With reuse (`670e961`) |
+| --- | ---: | ---: |
+| Switch between Downloads and Stash | +39.11 MiB | +0.70 MiB |
+| Switch one job between active and complete | +22.39 MiB | +0.50 MiB |
+| Replace every visible filename | +26.08 MiB | −0.12 MiB |
+| Refresh the speed display | +4.61 MiB | +0.20 MiB |
+| Update the busy message | +2.09 MiB | +0.08 MiB |
+| Repeat an unchanged view | +0.02 MiB | +0.02 MiB |
+| Append one completed job each time | +10.97 MiB | +1.33 MiB |
+
+The tab case gained a median of 891,889 live allocator blocks before reuse and 19 after. The physical footprint also includes framework caches. Small changes in either direction can reflect allocation timing.
+
+I also repeated the previous native redraw comparison with `670e961`. Each row below covers six pairs of processes and 40 updates per pair for the specified list size and order. The order alternated between versions on each update and between process pairs. Each percentage is the median of matched frame changes. Negative values mean less work or elapsed time.
+
+| Compared with | Jobs and order | Wall time | Main thread CPU time | Process instructions |
+| --- | --- | ---: | ---: | ---: |
+| 0.5.0 | 20,000 by name | −24.9% | −25.1% | −31.5% |
+| 0.5.0 | 20,000 in queue order | −14.2% | −14.1% | −12.2% |
+| 0.5.0 | 200 by name | −36.6% | −37.5% | −31.6% |
+| 0.5.0 | 200 in queue order | −35.1% | −36.3% | −30.7% |
+| `49320e5` | 20,000 by name | −17.4% | −17.3% | −13.3% |
+| `49320e5` | 20,000 in queue order | −14.8% | −15.0% | −12.0% |
+| `49320e5` | 200 by name | −35.3% | −36.5% | −31.2% |
+| `49320e5` | 200 in queue order | −38.1% | −38.3% | −30.7% |
+
+The Mac had other work in progress. For example, the median time per frame in the 20,000-job Name comparison with 0.5 ranged from roughly 6 to 15 ms for the new version across the six processes. Every tested size and order, including 5,000 and 10,000 jobs, used fewer instructions and less time in the paired medians. These figures cover the native redraw path, excluding downloads, storage and physical display latency.
+
 ### Transfers
 
 The [native window harness](../tests/window_bench.py) ran six sessions of 0.5 and six of 0.6 in three blocks, in ABBA, BAAB and BAAB order. A was 0.5. Each session checked 64 small files and five 160 MiB files from a paced loopback origin. All 828 outputs passed. The first two large files in each session were excluded from steady-state measurements.
@@ -87,6 +122,8 @@ Both versions kept up with the artificial cap. Host load ranged from largely idl
 
 The transfer measurements used the 0.6 preview before the Finder guard, outline optimization and final simplifications. The initial transfer settings, underlying range policy and Stash sorting were the same. The [earlier comparison with JDownloader](validation.md#same-mac-comparison) and [live MEGA checks](validation.md#live-mega-measurements) are separate. No live service was contacted for these 0.6 measurements.
 
+I repeated the [idle](../tests/idle.py) and [paced transfer](../tests/window_bench.py) tests separately using the `670e961` window host. It used 0.025% of one core, 13 interrupt wakeups and a 27.8 MiB footprint in a 29.95-second idle sample. The transfer check verified 64 small files and five 160 MiB files. The last three transfers reached 63.66, 63.52 and 63.80 MiB/s under the 64 MiB/s cap. These are single-session checks on this Mac.
+
 ### Endurance
 
 The initial preview at `6bc3695` passed two runs with an invisible AppKit window. Each batch interrupts HTTP, checks the two-second simulated MEGA wait and extracts a ZIP. After shutdown the [fixture](../tests/endurance.py) checks SQLite integrity, every history receipt against the completed queue and the hashes of all saved and extracted files.
@@ -104,7 +141,17 @@ Both runs started each batch as soon as the previous batch finished. The separat
 
 A forced exit just after SQLite committed could previously leave a private directory behind. The first long 0.6 run stopped at batch 88 after checking the payloads but finding a temporary entry. It had completed 87 batches and never reached its final database check. A controlled replay with a delay immediately after the commit reproduced an empty directory for a ZIP and a directory containing the HTTP validator for a direct download. The first run did not record which kind of directory it saw.
 
-[File publication](../packages/desk/src/queue.blood) and [archive publication](../packages/desk/src/package_files.blood) now retire the owned staging area **before** the completion transaction. At that point the rename has succeeded and the earlier intent identifies the result. A failed final write still leaves a recoverable intent. The [file](../packages/desk/src/journal_checks.blood) and [archive](../packages/desk/src/archive_checks.blood) tests reject those writes. Both caught the previous ordering and passed after the change. The two controlled post-commit kills also passed on `49320e5`. Moro never scans a user's folders to remove items by name.
+[File publication](../packages/desk/src/queue.blood) and [archive publication](../packages/desk/src/package_files.blood) now retire the owned staging area **before** the completion transaction. At that point the rename has succeeded and the earlier intent identifies the result. A failed final write still leaves a recoverable intent. The [file](../packages/desk/src/journal_checks.blood) and [archive](../packages/desk/src/archive_checks.blood) tests reject those writes. Both caught the previous ordering and passed after the change. The two controlled post-commit kills also passed on `49320e5` and on `670e961`. Moro never scans a user's folders to remove items by name.
+
+### Running out of space while writing history
+
+The Mac ran out of free space during two early reruns. One disposable queue logged a failed SQLite write. The other test timed out at the same time. Neither is counted as a pass. The repeats used separate temporary APFS volumes.
+
+The [optional volume test](../tests/volumes.py) now checks an actual full-disk error on a 512 MiB image while the download destination still has room. A trigger expands the history insert inside the completion transaction. The filesystem runs out of space after the exclusive rename. The [test host](../packages/desk/src/volume_checks.blood) checks that the original publishing intent survives, no receipt has been committed and a second attempt while full still suspends the queue. After space returns, the same process and SQLite connection complete the transaction with one receipt. The file keeps its original inode, no second download starts, and SQLite’s integrity check passes.
+
+### Clean build
+
+The private package uses `670e961`. After adding the optional full-volume test, I built and tested a clean Git archive at `a290344` with a separate home and compiler cache. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. The ZIP timestamps may differ. The app has an ad hoc signature and has not been notarized.
 
 ## Repeat the checks
 
