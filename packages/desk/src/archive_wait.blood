@@ -76,8 +76,12 @@ fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) nee
         s.q.jobs[i].issue = WAIT_PARTS
         return
     }
-    let error = if (try s.q.jobs[i].mount()).is_err() { missing_volume() } else { issue.clone() }
-    if error.retry && (error.reason == .Volume || error.reason == .Storage) && s.q.jobs[i].pending {
+    let error = match move (try s.q.jobs[i].mount()) {
+        .Ok(_) => issue.clone()
+        .Err(reason) => if reason.reason == .Volume { reason.clone() } else { missing_volume() }
+    }
+    let preserve = s.q.jobs[i].pending || (error.reason == .Volume && s.q.jobs[i].expansion.is_some())
+    if error.retry && (error.reason == .Volume || error.reason == .Storage) && preserve {
         s.q.defer_archive(db, i, error)?
         let after = s.q.jobs[i].after
         if s.archive_wake == 0 || after < s.archive_wake { s.archive_wake = after }

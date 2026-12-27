@@ -15,7 +15,7 @@ const EXTRACTION_RESERVE: u64 = 268435456
 
 struct Decoder { bin: str, profile: str }
 struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
-struct Archive { dir: str, parts: Vec<Part> }
+struct Archive { dir: str, parts: Vec<Part>, root: Location = Location {} }
 
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
     let seq: Vec<u64> = Vec.new()

@@ -9,6 +9,7 @@ struct Expansion {
     input: u64
     members: Vec<u64> = Vec.new()
     target: str = ""
+    root: Location = Location {}
 }
 
 fn Expansion.begin(dir: str) -> Expansion needs { Disk, std.sys.Random, std.sys.Fs } fails { Fault } {
@@ -17,10 +18,12 @@ fn Expansion.begin(dir: str) -> Expansion needs { Disk, std.sys.Random, std.sys.
         let path = std.ffi.CStr.from_str(dir) ?? fail fault("Invalid extraction folder")
         if Disk.space(path) < EXTRACTION_RESERVE { fail low_space("Not enough disk space for extraction") }
     }
+    let root = Location.read(dir)?
     let work = "$dir/.moro-${unique()?}"
     io(try std.sys.Fs.create_dir_mode(work, 448))?
     errdefer { std.sys.Fs.remove(work) ?? () }
     let s = io(try std.sys.Fs.lstat(work))?
+    if s.dev != root.device { fail missing_output() }
     let output = "$work/output"
     io(try std.sys.Fs.create_dir_mode(output, 448))?
     errdefer { std.sys.Fs.remove(output) ?? () }
@@ -29,7 +32,7 @@ fn Expansion.begin(dir: str) -> Expansion needs { Disk, std.sys.Random, std.sys.
     io(try std.sys.Fs.create_dir_mode(src, 448))?
     errdefer { std.sys.Fs.remove(src) ?? () }
     let input = io(try std.sys.Fs.lstat(src))?
-    Expansion { input: input.inode, stage: Stage { dir: work, folder: s.inode, dev: s.dev, file: out.inode } }
+    Expansion { input: input.inode, root, stage: Stage { dir: work, folder: s.inode, dev: s.dev, file: out.inode } }
 }
 
 fn Expansion.matches(run: Expansion, path: str) -> bool needs { std.sys.Fs } {
@@ -46,7 +49,15 @@ fn Expansion.inputs(run: Expansion) -> bool needs { std.sys.Fs } {
     stat.kind == .Dir && stat.dev == run.stage.dev && stat.inode == run.input
 }
 
-fn Expansion.discard(run: Expansion) needs { std.sys.Fs } {
+fn Expansion.at_home(run: Expansion) -> bool needs { Disk } {
+    if run.root.inode == 0 { return true }
+    let path = std.path.parent(run.stage.dir) ?? return false
+    let current = run.root.extraction_dir(path) ?? return false
+    current.device == run.stage.dev
+}
+
+fn Expansion.discard(run: Expansion) needs { std.sys.Fs, Disk } {
+    if !run.at_home() { return }
     let work = run.stage.dir
     if !run.stage.owned() || (std.sys.Fs.resolve(work) ?? "") != work { return }
     let out = "$work/output"
@@ -66,6 +77,8 @@ fn Expansion.publish(run: Expansion, name: str, checkpoint: str -> Result<(), Fa
         let path = "$dest/${moro.save_name(part.stem, i)}"
         if present(path).is_some() { continue }
         checkpoint(path)?
+        if !run.at_home() { fail missing_output() }
+        if !run.stage.owned() || !run.matches(output) { fail fault("The extraction folder changed") }
         if move_exclusive(output, path)? { return path }
     }
     fail fault("Couldn't find a free folder name")

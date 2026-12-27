@@ -27,7 +27,12 @@ fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault }
     }
     if parts.len() < needed { fail fault(WAIT_PARTS) }
     let dir = std.path.parent(entry.target) ?? fail fault("Missing archive location")
-    let archive = Archive { dir, parts }
+    let root = Location {}
+    if !q.prefs.extract_to.is_empty() {
+        dir = q.prefs.extract_to.clone()
+        root = q.prefs.extract_root.extraction_dir(dir)?
+    }
+    let archive = Archive { dir, root, parts }
     let _ = part_order(archive)?
     archive
 }
@@ -51,8 +56,9 @@ fn Session.extracting(s: Session, job: Job) -> bool {
 
 fn Job.begin(mut job: Job, db: Store, archive: Archive) -> Expansion needs { Library } fails { Fault } {
     let run = Expansion.begin(archive.dir)?
-    for part in archive.parts { run.members.push(part.id) }
     errdefer run.discard()
+    if archive.root.inode != 0 && !archive.root.same(run.root) { fail missing_output() }
+    for part in archive.parts { run.members.push(part.id) }
     let record = job.clone()
     record.expansion = .Some(run.clone())
     record.issue = ""
@@ -114,7 +120,7 @@ fn Queue.publish_archive(mut q: Queue, db: Store, id: u64) needs { Library } fai
 
 // The output and all parts have one outcome. Don't mutate the live records
 // or remove staging data until the transaction has committed.
-fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs } fails { Fault } {
+fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
     let .Some(index) = q.find(id) else { return }
     let entry = q.jobs[index].clone()
     // A folder refresh can add another part while the helper is running.
@@ -149,8 +155,8 @@ fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: st
 }
 
 fn Queue.recover_archive(mut q: Queue, db: Store, i: u64) needs { Library } fails { Fault } {
-    if move (try q.jobs[i].mount()) is .Err(_) {
-        q.defer_archive(db, i, missing_volume())?
+    if move (try q.jobs[i].mount()) is .Err(issue) {
+        q.defer_archive(db, i, if issue.reason == .Volume { issue.clone() } else { missing_volume() })?
         return
     }
     let .Some(run) = q.jobs[i].expansion.clone() else { return }

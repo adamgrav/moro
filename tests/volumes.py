@@ -36,19 +36,28 @@ def mounted(image, target):
 
 def archive_case(binary, decoder, private, mount, note, state):
     root = private / f"{note}-journal"
-    folder = mount / note
+    # Keep the original ZIP on the host for custom-output cases.
+    custom = note.startswith("custom-")
+    output = mount / note
+    folder = root / "incoming" if custom else output
     if not root.exists():
         root.mkdir()
         folder.mkdir()
         select_root(root, folder)
+        if custom:
+            output.mkdir()
+            (root / "output").write_text(str(output))
+            assert folder.stat().st_dev != output.stat().st_dev
         with zipfile.ZipFile(root / "input.zip", "w") as archive:
             archive.writestr("file.txt", b"fixture")
     run = subprocess.run([binary, "http://127.0.0.1:1", root, f"disk-{state}-archive", decoder],
                          capture_output=True, timeout=16)
     assert run.returncode == 0, (note, state, run.stderr[-1200:])
     if state == "restore":
-        assert (folder / "Set/file.txt").read_bytes() == b"fixture"
-        assert not list(folder.glob(".moro-*")) and not (folder / "Set-1").exists()
+        assert (output / "Set/file.txt").read_bytes() == b"fixture"
+        assert not list(output.glob(".moro-*")) and not (output / "Set-1").exists()
+        if custom:
+            assert not (folder / "Set").exists() and not list(folder.glob(".moro-*"))
         assert (folder / "Set.zip").read_bytes() == (root / "input.zip").read_bytes()
 
 
@@ -109,7 +118,7 @@ def verify(binary, decoder):
         second = private / "second.sparseimage"
         mount = private / "mounted"
         folder = mount / "destination"
-        cases = ("seed", "before", "after")
+        cases = ("seed", "before", "after", "custom-seed", "custom-before", "custom-after")
         with mounted(first, mount):
             folder.mkdir()
             select_root(private, folder)
@@ -120,8 +129,9 @@ def verify(binary, decoder):
             select_root(returning, mount / "late")
             phase(binary, returning, "space-seed")
             for case in cases:
-                archive_case(binary, decoder, private, mount, case, case)
+                archive_case(binary, decoder, private, mount, case, case.removeprefix("custom-"))
             published = (mount / "after/Set").stat().st_ino
+            independent = (mount / "custom-after/Set").stat().st_ino
             archive_case(binary, decoder, private, mount, "forget", "before")
             held = next((mount / "forget").glob(".moro-*/output/file.txt"))
             marker = held.stat().st_ino
@@ -148,7 +158,8 @@ def verify(binary, decoder):
             for case in cases:
                 archive_case(binary, decoder, private, mount, case, "restore")
             assert (mount / "after/Set").stat().st_ino == published
-            print("Archive recovery across disconnect before extraction and either side of rename passed")
+            assert (mount / "custom-after/Set").stat().st_ino == independent
+            print("Same- and cross-disk archive recovery before extraction and either side of rename passed")
             assert held.stat().st_ino == marker and held.read_bytes() == b"fixture"
             assert (mount / "forget/Set.zip").read_bytes() == (private / "forget-journal/input.zip").read_bytes()
             assert not (mount / "forget/Set").exists()

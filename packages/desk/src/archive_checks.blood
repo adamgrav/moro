@@ -10,6 +10,12 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     let external = mode.starts_with("disk-")
     let folder = if external { std.sys.Fs.read_text("$root/root") ?? fail fault("Missing fixture root") } else { root.clone() }
     let q = db.load(folder)?
+    let output = std.sys.Fs.read_text("$root/output") ?? ""
+    if !output.is_empty() && q.jobs.is_empty() {
+        q.prefs.extract_to = output.clone()
+        q.prefs.extract_root = Location.read(output)?
+        db.settings(q.prefs)?
+    }
     let vault = Vault { temporary: true }
     defer Vault.close(move vault)
     let bus = Bus.new()
@@ -104,7 +110,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     if (try s.remove_group(bus, db, [0])).is_ok() { fail fault("Removed a live extraction") }
     assert db.load(folder)?.jobs.len() == 1
     run.decode(tool, archive, password, { => false })?
-    let dest = "$folder/Set"
+    let dest = "${archive.dir}/Set"
     if mode == "database-archive" {
         // Fail the last write *after* a successful rename. A retry of the
         // transaction must adopt that exact folder and must not extract again.

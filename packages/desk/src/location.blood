@@ -13,6 +13,21 @@ fn missing_volume() -> Fault {
     Fault { message: "Reconnect the original download folder", retry: true, reason: .Volume, wait: 60 }
 }
 
+fn missing_output() -> Fault {
+    Fault { message: "Reconnect the original extraction folder", retry: true, reason: .Volume, wait: 60 }
+}
+
+fn Location.extraction_dir(root: Location, path: str) -> Location needs { Disk } fails { Fault } {
+    if root.inode == 0 { fail fault("Choose the extraction folder again in Settings") }
+    match move (try root.check(path)) {
+        .Ok(found) => found
+        .Err(reason) => {
+            if reason.reason == .Volume { fail missing_output() }
+            fail reason
+        }
+    }
+}
+
 fn low_space(message: str) -> Fault {
     Fault { message: message.clone(), retry: true, reason: .Storage, wait: 60 }
 }
@@ -63,14 +78,28 @@ fn Job.mount(mut j: Job) needs { Disk } fails { Fault } {
     let current = j.root.check(j.folder)?
     if !j.stage.dir.is_empty() && current.device != j.stage.dev {
         if j.root.uuid.is_empty() || j.stage.dev != j.root.device { fail missing_volume() }
-        j.stage.dev = current.device
     }
-    if j.expansion is .Some(run) && run.stage.dev != current.device {
-        if j.root.uuid.is_empty() || run.stage.dev != j.root.device { fail missing_volume() }
-        let restored = run.clone()
-        restored.stage.dev = current.device
-        j.expansion = .Some(move restored)
+    if j.expansion is .Some(run) {
+        // Old in-flight outputs live on the download volume. New ones
+        // pin their own parent, which can be a completely separate disk.
+        if run.root.inode != 0 {
+            let path = std.path.parent(run.stage.dir) ?? fail missing_output()
+            let output = run.root.extraction_dir(path)?
+            if run.stage.dev != run.root.device { fail missing_output() }
+            if run.stage.dev != output.device {
+                let restored = run.clone()
+                restored.stage.dev = output.device
+                restored.root = move output
+                j.expansion = .Some(move restored)
+            }
+        } else if run.stage.dev != current.device {
+            if j.root.uuid.is_empty() || run.stage.dev != j.root.device { fail missing_volume() }
+            let restored = run.clone()
+            restored.stage.dev = current.device
+            j.expansion = .Some(move restored)
+        }
     }
+    if !j.stage.dir.is_empty() { j.stage.dev = current.device }
     j.root = move current
 }
 
