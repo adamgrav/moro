@@ -242,7 +242,8 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
     if s.q.quota_probe == id { s.q.quota_probe = 0 }
     s.schedule = true
     let .Some(i) = s.q.find(id) else { bus.clear(id); return .None }
-    if !bus.stopped(id) { return .Some(i) }
+    // A late success may clear a network stop. A recorded removal still wins.
+    if !bus.stopped(id) && !s.q.jobs[i].removing { return .Some(i) }
     bus.clear(id)
     s.q.jobs[i].phase = if resume { .Queued } else { .Paused }
     let path = "${s.q.jobs[i].stage.dir}/partial"

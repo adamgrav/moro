@@ -52,6 +52,7 @@ test-timeouts: native
     mkdir -p .work
     blood build desk.rig.main --release -o .work/timer-test
     python3 -Bu tests/network_timer.py .work/timer-test
+    python3 -Bu tests/limiter.py .work/timer-test --watch
 
 # Stop the app twice per generated queue while transfers and extraction overlap.
 test-restarts trials="100": native

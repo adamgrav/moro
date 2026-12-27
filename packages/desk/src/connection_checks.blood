@@ -1,6 +1,36 @@
 namespace desk
 
+fn check_late_remove(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/late-remove.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let link = Item { name: "removed", host: "example.net", source: Source { url: "https://example.net/late" } }
+    assert s.q.add(db, mut vault, [link])? == 1
+    s.dispatch(bus, db, mut vault)?
+    let id = s.q.jobs[0].id
+    let stage = s.q.jobs[0].stage.dir.clone()
+    assert s.writers.contains(id) && !stage.is_empty()
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("done"))?
+    }
+    // A worker can have sent its receipt just before transport was suspended.
+    s.network(bus, Connection { sleeping: true })
+    s.forget(bus, db, 0)?
+    assert bus.stopped(id) && s.q.jobs[0].removing && db.load(path)?.jobs[0].removing
+    s.apply(bus, db, mut vault, .Ready { id, receipt: Receipt { name: "", size: 4 } })?
+    assert s.q.jobs.is_empty() && s.writers.is_empty() && !bus.stopped(id)
+    assert db.load(path)?.jobs.is_empty() && db.load(path)?.history.is_empty()
+    assert present("$path/removed").is_none() && present(stage).is_none()
+}
+
 fn check_connections(path: str) needs { Library } fails { Fault } {
+    check_late_remove(path)?
     let db = Store.open("$path/access.db")?
     defer Store.close(move db)
     let bus = Bus.new()

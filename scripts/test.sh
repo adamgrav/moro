@@ -15,6 +15,7 @@ python3 -B tests/mega.py .work/probe
 python3 -B tests/mega_reuse.py .work/probe --close 7
 python3 -B tests/snahp.py .work/probe
 python3 -B tests/journal.py .work/probe
+python3 -B tests/limiter.py .work/probe
 /usr/bin/clang -std=c17 -Wall -Wextra -Werror tests/slow_decoder.c -o .work/slow-decoder
 python3 -B tests/archive_restart.py .work/probe "$MORO_7Z" .work/slow-decoder
 python3 -B tests/restart_mixed.py .work/probe "$MORO_7Z" .work/slow-decoder
