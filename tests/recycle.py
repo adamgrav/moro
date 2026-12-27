@@ -20,13 +20,15 @@ def check(probe, decoder):
                            cwd=source, capture_output=True, check=True, timeout=15)
             parts = sorted(source.glob("Set.7z.*"))
             assert len(parts) == 2
-            (root / "same-size").write_bytes(bytes(len(payload)))
+            if case in {"swapped", "edited"}:
+                (root / "same-size").write_bytes(bytes(len(payload)))
             if case == "extra":
                 extra = source / "Set.7z.003"
                 extra.write_bytes(b"not an archive member")
                 parts.append(extra)
-            replacement = bytes(parts[1].stat().st_size)
-            (root / "replacement").write_bytes(replacement)
+            if case == "changed":
+                replacement = bytes(parts[1].stat().st_size)
+                (root / "replacement").write_bytes(replacement)
 
             def run(step):
                 result = subprocess.run([probe, "http://127.0.0.1:1", root, "recycle", decoder, step],

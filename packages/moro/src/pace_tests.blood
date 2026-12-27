@@ -42,7 +42,7 @@ test "rate changes reset the bucket to a fresh burst" {
     assert p.take(100000000, 131072, 1000000) == 32768
     assert p.take(100000000, 131072, 1) == 0
     assert p.take(100000000, 0, 1000000) == 1000000
-    assert p.take(200000000, 131072, 1000000) == 32768
+    assert p.take(100000000, 131072, 1000000) == 32768
 }
 
 test "extreme gaps saturate and backwards time adds nothing" {

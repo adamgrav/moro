@@ -59,8 +59,6 @@ fn Session.place_jobs(mut s: Session, db: Store, ids: Set<u64>, before: Option<u
             if !ids.contains(id) { break .Some(id) }
         } else { .None }
     }
-    let contains = for id in order { if ids.contains(id) { break true } } else { false }
-    if !contains || (target is .Some(id) && ids.contains(id)) { return }
     let next = moro.reposition(order, ids, target)
     let different = for n in 0..order.len() { if order[n] != next[n] { break true } } else { false }
     if !different { return }
