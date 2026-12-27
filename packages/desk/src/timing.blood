@@ -2,6 +2,11 @@ namespace desk
 
 // Schedules gate new transfers only. Inspection, active transfers, archive
 // extraction and recovery of completed work are independent of this gate.
+fn minute_delay(delay: f64, wall_ns: u64) -> f64 {
+    let ns = 60000000000 - wall_ns % 60000000000
+    std.f64.min(delay, std.f64.max(0.01, ns.to_f64() / 1000000000.0))
+}
+
 fn Session.check_window(mut s: Session, minute: u64) {
     let window = moro.Schedule { start: s.q.prefs.start, end: s.q.prefs.end }
     let open = !s.q.prefs.scheduled || window.allows(minute)

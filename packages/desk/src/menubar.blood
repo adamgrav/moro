@@ -31,9 +31,9 @@ pub fn closing(_obj: u64, _sel: u64, window: u64) -> u8 needs { Mac } {
 }
 
 @c_fn("moro_reopen")
-pub fn reopening(_obj: u64, _sel: u64, app: u64, visible: u8) -> u8 needs { Mac } {
-    let window = Mac.lookup(app, Mac.sel(c"moroMenuBarWindow"))
-    if window == 0 || (visible != 0 && get(window, c"isVisible") != 0 && get(window, c"isMiniaturized") == 0) { return 1 }
+pub fn reopening(_obj: u64, _sel: u64, app: u64, _visible: u8) -> u8 needs { Mac } {
+    let window = Mac.lookup(app, Mac.sel(c"moroMainWindow"))
+    if window == 0 || (get(window, c"isVisible") != 0 && get(window, c"isMiniaturized") == 0 && get(app, c"isHidden") == 0) { return 1 }
     show_window(window)
     0
 }
@@ -42,7 +42,6 @@ fn Window.remove_status(mut ui: Window) needs { Mac } {
     let entry = ui.status.item
     if entry != 0 {
         set(ui.id, c"setDelegate:", 0)
-        Mac.associate(desktop(), Mac.sel(c"moroMenuBarWindow"), 0, 1)
         set(get(entry, c"statusBar"), c"removeStatusItem:", entry)
         Mac.associate(ui.id, Mac.sel(c"moroStatusItem"), 0, 1)
     }
@@ -72,7 +71,6 @@ fn Window.install_status(mut ui: Window) -> bool needs { Mac } {
     // Keep the autoreleased item alive across event pools. NSStatusBar
     // itself does not own it. Dock reopen uses the same window and queue.
     Mac.associate(ui.id, Mac.sel(c"moroStatusItem"), entry, 1)
-    Mac.associate(desktop(), Mac.sel(c"moroMenuBarWindow"), ui.id, 1)
     set(ui.id, c"setDelegate:", get(desktop(), c"delegate"))
     ui.status = StatusMenu { item: entry, headline, pause, resume }
     true

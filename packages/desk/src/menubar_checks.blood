@@ -101,6 +101,8 @@ fn status_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: 
     ui.sync_status(mut s)
     assert ui.status.item == 0 && !ui.closed() && get(ui.id, c"delegate") == 0
     assert Mac.two(delegate, reopen, app, 0) != 0
+    set(ui.id, c"orderOut:", 0)
+    assert ui.closed() && Mac.two(delegate, reopen, app, 0) == 0 && !ui.closed()
     set(ui.id, c"performClose:", 0)
     assert !pump.next(mut ui, mut s, bus, db, mut vault)?
     set(ui.id, c"orderFront:", 0)

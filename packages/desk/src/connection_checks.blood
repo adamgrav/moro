@@ -77,6 +77,10 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     }
     assert s.q.add(db, mut vault, items)? == 5
     // A closed window never changes user pauses, jobs, or retry budgets.
+    assert minute_delay(10.0, 59000000000) == 1.0
+    assert minute_delay(10.0, 60000000000) == 10.0
+    assert minute_delay(0.065, 119000000000) == 0.065
+    assert minute_delay(10.0, 119999999999) == 0.01
     let minute = Timer.minute()
     assert minute < 1440
     s.q.prefs.scheduled = true
