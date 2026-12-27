@@ -70,7 +70,7 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
     false
 }
 
-fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac } {
+fn Window.mouse_menu(mut ui: Window, s: Session, event: u64) -> bool needs { Mac, std.sys.Fs } {
     if ui.sheet.mode != .Closed || get(event, c"window") != ui.id { return false }
     let point = Mac.point(event, Mac.sel(c"locationInWindow"))
     let y = ui.height - point.y

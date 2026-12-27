@@ -221,6 +221,10 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut v
     } else if action == PRIORITY {
         s.control(bus, db, [i], .Promote)?
     } else if action == REVEAL {
+        if !job.original_available() {
+            s.notice = if job.trashed { "The original archive was moved to Trash." } else { "The original archive has moved or changed." }
+            return
+        }
         reveal(job.target)
     } else if action == OPEN_OUTPUT {
         reveal(job.extracted)

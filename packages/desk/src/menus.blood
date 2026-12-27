@@ -126,7 +126,7 @@ fn filter_menu(ui: Window) needs { Mac } {
     popup(list, ui.top, ui.width - 296.0, 104.0)
 }
 
-fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64) needs { Mac } {
+fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64) needs { Mac, std.sys.Fs } {
     let row = table.tree.rows[index]
     if row.section { return }
     let i = row.index
@@ -195,7 +195,7 @@ fn sort_menu(ui: Window) needs { Mac } {
     popup(order, ui.top, ui.width - 146.0, 104.0)
 }
 
-fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
+fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac, std.sys.Fs } {
     let list = menu("Download")
     let (_, action) = row_button(job, s.extracting(job))
     item(list, action, PRIMARY)
@@ -204,11 +204,12 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
         if count > 0 { item(list, "Download Remaining Parts ($count)…", FETCH_PARTS) }
     }
     if job.phase == .Done {
+        let original = job.original_available()
         if !job.issue.is_empty() || s.extracting(job) {
             if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
-            item(list, "Reveal in Finder", REVEAL)
-        } else if !job.extracted.is_empty() && job.holding.is_none() && !job.trashed && !job.original_missing { item(list, "Reveal Original Archive", REVEAL) }
-        if moro.volume(job.name).is_some() && !job.trashed && !job.original_missing && job.holding.is_none() && job.issue.is_empty() && s.unpacking == 0 && s.recycling.is_empty() {
+            if original { item(list, "Reveal in Finder", REVEAL) }
+        } else if original && !job.extracted.is_empty() { item(list, "Reveal Original Archive", REVEAL) }
+        if original && moro.volume(job.name).is_some() && job.issue.is_empty() && s.unpacking == 0 && s.recycling.is_empty() {
             item(list, "Extract Archive…", EXTRACT)
         }
     } else {

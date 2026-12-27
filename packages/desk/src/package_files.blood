@@ -11,6 +11,13 @@ fn family(job: Job, other: Job) -> bool {
     a.series != .Single && a.series == b.series && a.group == b.group
 }
 
+// A name can be reused after a successful extraction, even while the
+// context menu is open. Check the original only on explicit user action.
+fn Job.original_available(j: Job) -> bool needs { std.sys.Fs } {
+    !j.trashed && !j.original_missing && j.holding.is_none() &&
+        (j.extracted.is_empty() || j.stage.done(j.target, j.size))
+}
+
 fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault } {
     let entry = q.jobs[i].clone()
     let parts: Vec<Part> = Vec.new()

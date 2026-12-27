@@ -16,6 +16,7 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
         for j in s.q.jobs {
             assert j.holding.is_none() && !j.cleanup && !j.trashed
             assert j.original_missing == (mode == "unconfirmed")
+            assert j.original_available() == !j.original_missing
             assert j.original_missing || j.stage.done(j.target, j.size)
         }
         return
@@ -71,6 +72,7 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     let .Ok(action) = bus.tools.try_recv() else { fail fault("Missing recycling") }
     let .Recycle { plan, temporary } = action else { fail fault("Expected recycling") }
     assert temporary && plan.parts.len() == 2 && s.recycling.len() == 2
+    assert !s.q.jobs[0].original_available()
     assert s.cannot_remove(s.q.jobs[0]) && !s.clearable(s.q.jobs[1], Set.new())
     s.forget(bus, db, 0)?
     assert s.q.jobs.len() == 2
@@ -125,5 +127,6 @@ fn recycle_check(path: str, bin: str, mode: str) needs { Library, Extraction } f
     for i in 0..2 {
         let j = fresh.jobs[i]
         assert !j.cleanup && j.holding.is_none() && j.trashed == (i < expected)
+        assert j.original_available() == (i >= expected && !(mode == "changed" && i == 1))
     }
 }
