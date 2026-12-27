@@ -38,12 +38,12 @@ fn Queue.archive(mut q: Queue, i: u64) -> Archive needs { Disk } fails { Fault }
 }
 
 // Remember a review-sheet password only for archive files actually accepted
-// in this import. It never enters a Job, the store, or a command line.
+// in this import. It stays in memory until a decoder needs it.
 fn Session.remember(mut s: Session, added: u64, password: str) {
     if password.is_empty() || !valid_password(password) { return }
     for i in (s.q.jobs.len() - added)..s.q.jobs.len() {
         let job = s.q.jobs[i]
-        if moro.volume(job.name).is_some() { s.passwords.insert(job.id, password.clone()) }
+        if moro.volume(job.name).is_some() { s.supply(job.id, password) }
     }
 }
 
@@ -69,7 +69,7 @@ fn Job.begin(mut job: Job, db: Store, archive: Archive) -> Expansion needs { Lib
     run
 }
 
-fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) -> bool needs { Library } fails { Fault } {
+fn Session.unpack(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64, password: str) -> bool needs { Library } fails { Fault } {
     if s.unpacking != 0 { s.notice = "Another archive is being extracted"; return false }
     let id = s.q.jobs[i].id
     if s.q.jobs[i].expansion.is_some() {
@@ -85,17 +85,8 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) ->
         .Err(issue) => { s.archive_problem(db, id, issue)?; return false }
     }
     let members: Set<u64> = Set.new()
-    let secret = ""
-    let conflict = false
-    for part in archive.parts {
-        let _ = members.insert(part.id)
-        if s.passwords.remove(part.id) is .Some(saved) {
-            if !secret.is_empty() && saved != secret { conflict = true }
-            secret = saved.clone()
-        }
-    }
-    if conflict { secret = "" }
-    if !password.is_empty() { secret = password.clone() }
+    for part in archive.parts { let _ = members.insert(part.id) }
+    let secret = s.answer_for(mut vault, db, archive, password)?
     s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id
     s.unpack_serial += 1

@@ -5,6 +5,7 @@ pub shareable extern service Extract {
     fn mode(fd: i32, mode: u16) -> i32 = "fchmod";
     fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8]) -> u64 = "moro_child_open";
     fn poll(child: u64, mut err: [u8], mut used: u64, mut progress: [u8], mut count: u64) -> i32 = "moro_child_poll";
+    fn answered(child: u64) -> i32 = "moro_child_answered";
     fn close(child: u64) = "moro_child_free";
 }
 
@@ -72,7 +73,7 @@ fn valid_password(password: str) -> bool {
     password.len() < 1024 && !password.contains("\r") && !password.contains("\n") && !password.contains("\0")
 }
 
-fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool, progress: u64 -> ()) needs { Extract, Disk, std.sys.Clock } fails { Fault } {
+fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool, progress: u64 -> ()) -> bool needs { Extract, Disk, std.sys.Clock } fails { Fault } {
     if !valid_password(password) {
         fail fault("Unsupported archive password")
     }
@@ -97,7 +98,7 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
             if meter.read(frames.view_range(0, count), std.sys.Clock.now(), code != -1) is .Some(percent) {
                 progress(percent)
             }
-            if code == 0 { return }
+            if code == 0 { return !password.is_empty() && Extract.answered(child) != 0 }
             if code != -1 {
                 let reason = std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move log))
                 if reason.contains("no space left on device") || reason.contains("not enough space") {
@@ -145,7 +146,7 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
     if count == 0 { fail fault("Archive is empty") }
 }
 
-fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool, progress: u64 -> ()) needs { Extraction } fails { Fault } {
+fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool, progress: u64 -> ()) -> bool needs { Extraction } fails { Fault } {
     let order = part_order(archive)?
     let name = archive.parts[order[0]].original.clone()
     let input = "${run.stage.dir}/input"
@@ -156,14 +157,15 @@ fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: s
         if stopped() { fail fault("Stopped") }
         snapshot(archive.parts[i], input, stopped)?
     }
-    decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped, progress)?
+    let answered = decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped, progress)?
     inspect_tree(output, stopped)?
+    answered
 }
 
 // Standalone fixture entry. The app persists each checkpoint on the queue owner.
 fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
     let run = Expansion.begin(archive.dir)?
     defer run.discard()
-    run.decode(tool, archive, password, stopped, { _ => () })?
+    let _ = run.decode(tool, archive, password, stopped, { _ => () })?
     run.publish(archive.parts[0].original, { _ => .Ok(()) })?
 }

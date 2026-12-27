@@ -49,7 +49,7 @@ enum Update {
     Checking { at: u64, of: u64 }
     Ask { prompt: Challenge }
     ExtractProgress { id: u64, serial: u64, percent: u64 }
-    Expanded { id: u64 }
+    Expanded { id: u64, answered: bool }
     Locked { id: u64, issue: Fault }
 }
 
@@ -279,7 +279,7 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
             .Expand { id, serial, run, decoder, archive, password } => {
                 match move (try run.decode(decoder, archive, password, { => stopped(cancel, id) },
                     { percent => tell(updates, .ExtractProgress { id, serial, percent }) })) {
-                    .Ok(_) => tell(updates, .Expanded { id })
+                    .Ok(answered) => tell(updates, .Expanded { id, answered })
                     .Err(issue) => {
                         run.discard()
                         tell(updates, .Locked { id, issue })

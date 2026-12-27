@@ -112,16 +112,16 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     if !capture(prefs.pane, "$out/settings.png") { return 1 }
     let ask = paste_sheet(t)
     if !capture(ask.pane, "$out/paste.png") { return 1 }
-    let challenge = answer_sheet(t, Challenge { password: true, retry: false }, "Work / Originals.rar")
+    let challenge = answer_sheet(t, Challenge { password: true, retry: false }, "Work / Originals.rar", false)
     if !capture(challenge.pane, "$out/password.png") { return 1 }
-    let pair = answer_sheet(t, Challenge { password: true, retry: false, host: "lnk.snahp.eu", position: 2, count: 6 }, "")
+    let pair = answer_sheet(t, Challenge { password: true, retry: false, host: "lnk.snahp.eu", position: 2, count: 6 }, "", false)
     if !capture(pair.pane, "$out/protected.png") { return 1 }
     let batch = Batch { items: Vec.new(), errors: Vec.new() }
     for i in 0..15 {
         batch.items.push(Item { source: Source {}, host: "mega.nz", path: if i < 10 { "Field notes/RAW" } else { "Field notes/Grades" },
             name: "2026-03-26 • IMG_${8060 + i}.dng", size: 125558380 + i * 117023 })
     }
-    let review = review_sheet(t, batch, s.q.prefs.destination)
+    let review = review_sheet(t, batch, s.q.prefs.destination, false)
     review.choose(batch, SELECT_NONE, t)
     assert review.tree.rows[review.tree.visible[1]].name == "Grades"
     assert review.tree.rows[review.tree.visible[7]].name == "RAW"
@@ -144,7 +144,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
         volumes.items.push(Item { source: Source {}, host: "mega.nz", path: "Studio/Masters",
             name: "Studio masters.part$n.rar", size: if n < 4 { 2100000000 } else { 440000000 } })
     }
-    let package = review_sheet(t, volumes, s.q.prefs.destination)
+    let package = review_sheet(t, volumes, s.q.prefs.destination, false)
     assert package.secret != 0 && review.secret == 0
     package.choose(volumes, SELECT_ALL, t)
     if !capture(package.pane, "$out/archives.png") { return 1 }
@@ -158,13 +158,13 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     package.choose(volumes, SELECT_PARTS, t)
     assert package.extra.is_empty() && package.chosen(volumes).len() == 4
     volumes.items[0].listed = true
-    let later = review_sheet(t, volumes, s.q.prefs.destination)
+    let later = review_sheet(t, volumes, s.q.prefs.destination, false)
     later.choose(volumes, CHOOSE, t)
     later.choose(volumes, SELECT_ALL, t)
     assert !later.keep[0] && later.chosen(volumes).len() == 3 && later.extra.is_empty()
     if !capture(later.pane, "$out/remaining.png") { return 1 }
     for item in mut volumes.items { item.listed = true }
-    let again = review_sheet(t, volumes, s.q.prefs.destination)
+    let again = review_sheet(t, volumes, s.q.prefs.destination, false)
     assert again.chosen(volumes).is_empty() && get(again.submit, c"isEnabled") == 0
     for item in mut volumes.items { item.listed = false }
     let adjacent = volumes.items[1].clone()
@@ -176,7 +176,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     let plain = volumes.items[0].clone()
     plain.name = "Studio masters.rar"
     volumes.items.push(move plain)
-    let separate = review_sheet(t, volumes, s.q.prefs.destination)
+    let separate = review_sheet(t, volumes, s.q.prefs.destination, false)
     separate.choose(volumes, SELECT_NONE, t)
     separate.choose(volumes, CHOOSE + 2, t)
     assert separate.extra.len() == 3

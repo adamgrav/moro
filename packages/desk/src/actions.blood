@@ -19,13 +19,13 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
     if ui.sheet.mode != .Closed || get(ui.id, c"attachedSheet") != 0 { return }
     let t = theme(ui.dark)
     if s.prompt is .Some(question) {
-        ui.present(answer_sheet(t, question, ""))
+        ui.present(answer_sheet(t, question, "", false))
     } else if s.result is .Some(batch) {
-        ui.present(review_sheet(t, batch, s.q.review_path(batch, [])))
+        ui.present(review_sheet(t, batch, s.q.review_path(batch, []), s.q.prefs.remember_passwords))
     } else if s.locked != 0 {
         let .Some(index) = s.q.find(s.locked) else { s.locked = 0; return }
         let prompt = Challenge { password: true, retry: false }
-        let panel = answer_sheet(t, prompt, s.q.jobs[index].name)
+        let panel = answer_sheet(t, prompt, s.q.jobs[index].name, s.q.prefs.remember_passwords)
         panel.retry = s.locked
         ui.present(move panel)
     } else if !s.notice.is_empty() {
@@ -76,7 +76,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
                 s.changed = true
             }
         } else if alert("Forget saved archive passwords?", "This immediately clears all remembered archive passwords. Stash links are kept.", "Forget Passwords") {
-            db.run(c"DELETE FROM passwords")?
+            s.forget_passwords(db)?
         }
         return
     }
@@ -147,6 +147,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         if !prefs.notifications { s.alerts = moro.Alerts {} }
         if prefs.bandwidth != s.q.prefs.bandwidth { s.preset_ends = 0 }
         if prefs.start != s.q.prefs.start || prefs.end != s.q.prefs.end || !prefs.scheduled { s.allow_early = false }
+        if !prefs.remember_passwords && s.q.prefs.remember_passwords { s.revoke_passwords() }
         s.q.prefs = move prefs
         s.schedule = true
         appearance(ui.id, s.q.prefs.appearance)
@@ -183,7 +184,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
             let answer = label_value(ui.sheet.input)
             if answer.is_empty() { return }
             if !valid_password(answer) { let _ = alert("Archive Password", "Use a single line of up to 1,023 bytes.", ""); return }
-            s.answer_password(bus, db, i, answer)?
+            s.answer_password(bus, db, mut vault, i, answer)?
         }
         s.locked = 0
     }
@@ -191,7 +192,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     s.changed = true
 }
 
-fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u64, action: u64) needs { Interface } fails { Fault } {
+fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64, action: u64) needs { Interface } fails { Fault } {
     let job = s.q.jobs[i].clone()
     if action == PRIMARY {
         if s.extracting(job) { bus.interrupt(s.unpacking); return }
@@ -211,7 +212,7 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
             .Done => {
                 if job.archive_wait() { s.check_archive(i); return }
                 if !job.issue.is_empty() {
-                    if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
+                    if !s.unpack(bus, db, mut vault, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
                 } else { reveal(job.reveal_path()) }
             }
             _ => s.control(bus, db, [i], job.primary_control())?
@@ -226,7 +227,7 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, i: u6
         ui.present(details_sheet(theme(ui.dark), s, job))
     } else if action == EXTRACT {
         if job.phase == .Done && moro.volume(job.name).is_some() {
-            if !s.unpack(bus, db, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
+            if !s.unpack(bus, db, mut vault, i, "")? && s.notice.is_empty() { s.notice = s.q.jobs[i].issue.clone() }
         }
     } else if action == FORGET {
         s.confirm_remove(bus, db, [i], "")?

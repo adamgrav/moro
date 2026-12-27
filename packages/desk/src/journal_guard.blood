@@ -9,6 +9,7 @@ fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { Timer, std.sys
         for id in s.writers.items_view() { bus.interrupt(id) }
         if s.unpacking != 0 { bus.interrupt(s.unpacking); s.unpack_percent = .None }
         if s.scanning != 0 { s.stop_listing(bus) }
+        s.attempt = PasswordAttempt {}
         s.rates.clear()
         s.interrupted.clear()
         s.q.quota_probe = 0
@@ -42,7 +43,7 @@ fn Session.drain(mut s: Session, bus: Bus) needs { Timer } {
                 s.checking = ""
                 bus.clear(0)
             }
-            .Expanded { id } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
+            .Expanded { id, .. } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
             _ => ()
         }
     }

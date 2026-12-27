@@ -23,7 +23,7 @@ fn Sheet.group_parts(mut p: Sheet, batch: Batch) -> bool {
     found
 }
 
-fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
+fn review_sheet(t: Theme, batch: Batch, path: str, remember: bool) -> Sheet needs { Mac } {
     let available: u64 = 0
     for item in batch.items { if !item.listed { available += 1 } }
     let message = if available == 0 {
@@ -71,7 +71,7 @@ fn review_sheet(t: Theme, batch: Batch, path: str) -> Sheet needs { Mac } {
         connect(field, ACCEPT)
         add(p.pane, field)
         p.secret = field
-        caption(p.pane, frame(328.0, 433.0, 299.0, 22.0), "For these archives only. Never saved.", 12.0, 0.0, t.dim)
+        caption(p.pane, frame(328.0, 433.0, 299.0, 22.0), if remember { "Remember after successful extraction." } else { "For these archives only. Never saved." }, 12.0, 0.0, t.dim)
     }
     p.summary = label(p.pane, frame(26.0, 503.0, 326.0, 24.0), "", 13.0, 0.22, t.ink)
     p.label = "\n"

@@ -111,14 +111,14 @@ fn Session.next_password(mut s: Session) {
     }
 }
 
-fn Session.answer_password(mut s: Session, bus: Bus, db: Store, i: u64, password: str) needs { Library } fails { Fault } {
+fn Session.answer_password(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64, password: str) needs { Library } fails { Fault } {
     if s.unpacking == 0 {
-        let _ = s.unpack(bus, db, i, password)?
+        let _ = s.unpack(bus, db, mut vault, i, password)?
     } else {
         // Keep the answer only in this session. The download remains visible
         // in Needs attention until the existing extraction ends.
         let id = s.q.jobs[i].id
-        s.passwords.insert(id, password.clone())
+        s.supply(id, password)
         s.pending.push(id)
     }
 }

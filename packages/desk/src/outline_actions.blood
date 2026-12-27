@@ -239,7 +239,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
         } else if action == INFO {
             let _ = alert(folder_title(row, "", s.q.jobs[i].group), "${files_text(group.len())} in this view\n${s.q.jobs[i].folder}", "")
         } else if action == PRIORITY { s.control(bus, db, group, .Promote)? }
-    } else { ui.file_action(mut s, bus, db, i, action)? }
+    } else { ui.file_action(mut s, bus, db, mut vault, i, action)? }
 }
 
 fn browse_folder(path: str) needs { Disk, Mac, std.sys.Fs } fails { Fault } {
@@ -276,7 +276,7 @@ fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut va
             ui.last_click = 0
             let i = ui.list.tree.rows[index].index
             if s.q.jobs[i].phase == .Done { reveal(s.q.jobs[i].reveal_path()) }
-            else { ui.file_action(mut s, bus, db, i, INFO)? }
+            else { ui.file_action(mut s, bus, db, mut vault, i, INFO)? }
         } else {
             ui.last_click = id
             ui.last_time = time

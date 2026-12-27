@@ -9,13 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/param.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 typedef struct {
     pid_t pid;
-    int err, progress;
+    int err, progress, input;
     int waited, result, drains;
 } Child;
 
@@ -30,6 +31,7 @@ void moro_child_free(Child *c) {
     reap(c);
     close(c->err);
     close(c->progress);
+    close(c->input);
     free(c);
 }
 
@@ -100,17 +102,27 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
 end:
     if (actions) posix_spawn_file_actions_destroy(&actions);
     if (attr) posix_spawnattr_destroy(&attr);
-    close(in[0]); close(in[1]); close(err[1]); close(progress[1]);
+    close(in[1]); close(err[1]); close(progress[1]);
     if (guard >= 0) close(guard);
     if (!ok) {
+        close(in[0]);
         close(err[0]);
         close(progress[0]);
         free(c);
         return NULL;
     }
+    c->input = in[0];
     c->err = err[0];
     c->progress = progress[0];
     return c;
+}
+
+// The -y decoder reads stdin for a password only. Check the unread
+// count after exit so an unused answer on a plain archive is never saved.
+int moro_child_answered(Child *c) {
+    int pending = -1;
+    return c->waited && c->result == 0 &&
+           ioctl(c->input, FIONREAD, &pending) == 0 && pending == 0;
 }
 
 static int read_pipe(int fd, uint8_t *buf, size_t len, size_t *written) {

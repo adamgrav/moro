@@ -16,7 +16,9 @@ struct Session {
     rates: Map<u64, Meter>
     pending: Vec<u64> = Vec.new()
     archive_wake: u64 = 0
-    passwords: Map<u64, str> = Map.new()
+    passwords: Map<u64, ArchiveAnswer> = Map.new()
+    password_epoch: u64 = 1
+    attempt: PasswordAttempt = PasswordAttempt {}
     unpacking: u64 = 0
     unpack_serial: u64 = 0
     unpack_percent: Option<u64> = .None
@@ -362,22 +364,32 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.unpack_percent = .Some(percent)
             }
         }
-        .Expanded { id } => {
+        .Expanded { id, answered } => {
+            let attempt = std.mem.replace(mut s.attempt, PasswordAttempt {})
             s.unpacking = 0
             s.unpack_percent = .None
             let stopped = bus.stopped(id)
             bus.clear(id)
             if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
             else if move (try s.q.publish_archive(db, id)) is .Err(reason) { s.archive_problem(db, id, reason)? }
-            else if s.q.find(id).is_some() { s.outcome(.Extracted) }
+            else if s.q.find(id).is_some() {
+                s.outcome(.Extracted)
+                if answered && s.q.prefs.remember_passwords && !attempt.payload.is_empty() {
+                    db.save_answer(attempt.token, attempt.payload)?
+                }
+            }
         }
         .Locked { id, issue } => {
+            let attempt = std.mem.replace(mut s.attempt, PasswordAttempt {})
             s.unpacking = 0
             s.unpack_percent = .None
             let stopped = bus.stopped(id)
             bus.clear(id)
             if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
-            else { s.archive_problem(db, id, issue)? }
+            else {
+                if issue.password && attempt.recalled { db.save_answer(attempt.token, "")? }
+                s.archive_problem(db, id, issue)?
+            }
         }
     }
 }
@@ -420,7 +432,7 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
             let job = s.q.jobs[i]
             if job.archive_wait() || job.expansion.is_some() { continue }
             if (!job.pending || !job.extracted.is_empty()) && !s.passwords.contains(id) { continue }
-            if s.unpack(bus, db, i, "")? { break }
+            if s.unpack(bus, db, mut vault, i, "")? { break }
         }
     }
 }

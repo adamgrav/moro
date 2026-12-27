@@ -161,7 +161,7 @@ fn exercise_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: s
             assert !answered && mode != "parts-correct" && s.passwords.is_empty()
             for j in s.q.jobs { assert j.phase == .Done }
             let .Some(i) = s.q.find(s.locked) else { fail fault("Missing archive") }
-            assert s.unpack(bus, db, i, "test_password_1")?
+            assert s.unpack(bus, db, mut vault, i, "test_password_1")?
             s.locked = 0
             answered = true
         }

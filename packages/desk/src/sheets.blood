@@ -162,7 +162,7 @@ fn draft_sheet(t: Theme, review: bool, retry: u64, message: str) -> Sheet needs 
     p
 }
 
-fn answer_sheet(t: Theme, ask: Challenge, archive: str) -> Sheet needs { Mac } {
+fn answer_sheet(t: Theme, ask: Challenge, archive: str, remember: bool) -> Sheet needs { Mac } {
     let password = ask.password
     let title = if !archive.is_empty() { "Extract Archive" } else if password { "Unlock Snahp Link" } else { "Verify Snahp Link" }
     let caption = if !archive.is_empty() { archive.clone() }
@@ -186,7 +186,8 @@ fn answer_sheet(t: Theme, ask: Challenge, archive: str) -> Sheet needs { Mac } {
     place(field, 26.0, h - 146.0, 416.0, 30.0)
     add(p.pane, field)
     p.input = field
-    let hint = if !archive.is_empty() { "This password won’t be saved." }
+    let hint = if !archive.is_empty() && remember { "Saved for this archive after successful extraction." }
+        else if !archive.is_empty() { "This password won’t be saved." }
         else if ask.count > 1 { "${ask.host}   ·   Link ${ask.position} of ${ask.count}" }
         else { "${ask.host}   ·   This answer won’t be saved." }
     if archive.is_empty() && ask.count > 1 {
