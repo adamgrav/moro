@@ -46,6 +46,29 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
             source: Source { url: "https://example.net/$k" }, name: "$k.dat" })
     }
     assert s.q.add(db, mut vault, items)? == 5
+    // A closed window never changes user pauses, jobs, or retry budgets.
+    let minute = Timer.minute()
+    assert minute < 1440
+    s.q.prefs.scheduled = true
+    s.q.prefs.start = (minute + 30) % 1440
+    s.q.prefs.end = (minute + 60) % 1440
+    s.dispatch(bus, db, mut vault)?
+    assert bus.jobs.len() == 0 && s.hold_starts && !s.schedule
+    assert state_text(s, s.q.jobs[0], seconds()).starts_with("Starts ")
+    s.allow_early = true
+    s.check_window(minute)
+    assert !s.hold_starts && s.schedule && s.allow_early
+    s.check_window(s.q.prefs.start)
+    assert !s.allow_early && !s.hold_starts
+    s.q.prefs.scheduled = false
+    s.preset = 0
+    s.preset_ends = 10
+    s.q.prefs.bandwidth = 131072
+    s.update_preset(9)
+    assert s.limit() == 0
+    s.update_preset(10)
+    assert s.limit() == 131072
+    s.q.prefs.bandwidth = 0
     let id = s.q.jobs[0].id
     let other = s.q.jobs[1].id
     let _ = s.q.jobs[0].prepare(db, mut vault)?

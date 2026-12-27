@@ -480,6 +480,9 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
         if j.host == "mega.nz" && s.q.prefs.mega_after > now { return "Quota · $interval" }
         return "Retry in $interval"
     }
+    if s.hold_starts && !s.offline() && (j.phase == .Waiting || j.phase == .Queued) {
+        return "Starts ${moro.clock_text(s.q.prefs.start)}"
+    }
     match j.phase {
         .Busy => {
             if j.removing { return "Removing…" }

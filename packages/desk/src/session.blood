@@ -39,6 +39,10 @@ struct Session {
     prompt: Option<Challenge> = .None
     notice: str = ""
     schedule: bool = true
+    hold_starts: bool = false
+    allow_early: bool = false
+    preset: u64 = 0
+    preset_ends: u64 = 0
     changed: bool = true
     wake: u64 = 0
     disconnected: bool = false
@@ -250,8 +254,11 @@ fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u
 }
 
 fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
-    if s.offline() { s.schedule = false; s.wake = 0; return }
     let now = seconds()
+    s.update_preset(now)
+    bus.limit(s.limit())
+    s.check_window(if s.q.prefs.scheduled { Timer.minute() } else { 0 })
+    if s.offline() || s.hold_starts { s.schedule = false; s.wake = 0; return }
     if !s.schedule && (s.wake == 0 || s.wake > now) { return }
     s.schedule = false
     s.wake = 0

@@ -23,6 +23,14 @@ private let bootTag: UInt64 = {
     return SHA256.hash(data: input).prefix(6).reduce(0) { ($0 << 8) | UInt64($1) }
 }()
 
+// Schedules follow the local wall clock, including timezone and daylight
+// changes. They never alter provider deadlines on the continuous clock.
+@_cdecl("moro_local_minute")
+public func moroLocalMinute() -> UInt64 {
+    let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: Date())
+    return UInt64((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+}
+
 @_cdecl("moro_timer_boot")
 public func moroTimerBoot() -> UInt64 { bootTag }
 

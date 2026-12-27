@@ -63,6 +63,13 @@ struct Prefs {
     stay_awake: bool = false
     menu_bar: bool = false
     bandwidth: u64 = 0
+    scheduled: bool = false
+    start: u64 = 1320
+    end: u64 = 420
+    extract_to: str = ""
+    extract_root: Location = Location {}
+    remember_passwords: bool = false
+    trash_archives: bool = false
 }
 
 struct Queue {
@@ -100,7 +107,7 @@ fn Store.open(path: str) -> Store needs { SQL, Timer } fails { Fault } {
         let db = Store { handle, clock: WaitClock.read() }
         errdefer Store.close(move db)
         checked(rc)?
-        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS history(fingerprint TEXT PRIMARY KEY,finished INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS library(token TEXT PRIMARY KEY,payload TEXT NOT NULL) WITHOUT ROWID; BEGIN EXCLUSIVE; COMMIT;")?
+        db.run(c"PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS queue(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS stash(id INTEGER PRIMARY KEY, payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS pause_groups(id INTEGER PRIMARY KEY REFERENCES queue(id) ON DELETE CASCADE, owner TEXT NOT NULL); CREATE TABLE IF NOT EXISTS history(fingerprint TEXT PRIMARY KEY,finished INTEGER NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS passwords(token TEXT PRIMARY KEY,payload TEXT NOT NULL) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS library(token TEXT PRIMARY KEY,payload TEXT NOT NULL) WITHOUT ROWID; BEGIN EXCLUSIVE; COMMIT;")?
         db
     }
 }

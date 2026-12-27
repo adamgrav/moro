@@ -1,0 +1,37 @@
+namespace desk
+
+// Schedules gate new transfers only. Inspection, active transfers, archive
+// extraction and recovery of completed work are independent of this gate.
+fn Session.check_window(mut s: Session, minute: u64) {
+    let window = moro.Schedule { start: s.q.prefs.start, end: s.q.prefs.end }
+    let open = !s.q.prefs.scheduled || window.allows(minute)
+    if open { s.allow_early = false }
+    let hold = !open && !s.allow_early
+    if hold != s.hold_starts {
+        s.hold_starts = hold
+        s.changed = true
+        s.schedule = true
+    }
+}
+
+fn Session.limit(s: Session) -> u64 {
+    if s.preset_ends > 0 { s.preset } else { s.q.prefs.bandwidth }
+}
+
+fn Session.update_preset(mut s: Session, now: u64) {
+    if s.preset_ends == 0 || s.preset_ends > now { return }
+    s.preset_ends = 0
+    s.preset = 0
+    s.changed = true
+}
+
+fn rate_label(rate: u64) -> str {
+    if rate == 0 { return "Unlimited" }
+    if rate % 1048576 == 0 { return "${rate / 1048576} MiB/s" }
+    "${rate / 1024} KiB/s"
+}
+
+fn rates() -> Vec<u64> {
+    [0, 65536, 131072, 262144, 524288, 1048576, 2097152, 5242880, 10485760, 20971520,
+        31457280, 52428800, 78643200, 104857600, 209715200, 524288000, 1073741824]
+}
