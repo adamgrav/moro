@@ -290,9 +290,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         if s.banner.is_empty() { s.clear_hint() }
         s.banner = ""
     } else if action == UNDO_DROP {
-        s.restore(db)?
-        for id in ui.list.undo_checked.items_view() { let _ = ui.list.checked.insert(id) }
-        ui.list.undo_checked.clear()
+        ui.restore_saved(mut s, db)?
     } else if action == PICK_MATCHES && ui.list.stash {
         for i in ui.list.indices {
             let e = s.q.stash[i]

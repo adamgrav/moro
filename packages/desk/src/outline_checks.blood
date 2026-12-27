@@ -86,6 +86,53 @@ fn check_stash_path(mut ui: Window, move q: Queue) needs { Interface } {
     }
 }
 
+// Undo after a repaste should check the same source, even though its
+// new row has a different ID. Neither a name nor a folder handle is
+// sufficient to identify the originally selected bookmark.
+fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus) needs { Interface } fails { Fault } {
+    let db = Store.open("$dir/selection.db")?
+    defer Store.close(move db)
+    let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let first = Item { name: "Frame.png", host: "mega.nz", path: "Prints/North", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let second = first.clone()
+    second.source.id = "File0002"
+    second.path = "Prints/South"
+    ui.page(true)
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
+    s.q.organize(db, s.q.stash[0].token(), "Plates", "", true)?
+    ui.show(mut s)
+    for exact in [true, false] {
+        let old = s.q.stash[0].id
+        let _ = ui.list.checked.insert(old)
+        s.changed = true
+        ui.show(mut s)
+        assert ui.list.picked == 1
+        let ids: Set<u64> = Set.new()
+        for e in s.q.stash { let _ = ids.insert(e.id) }
+        ui.remove_saved(mut s, bus, db, move ids)?
+        ui.show(mut s)
+        assert s.q.stash.is_empty() && ui.list.picked == 0
+        let same = if exact { link.clone() } else { "$link/folder/Child001" }
+        fixture_listing(mut s, bus, db, mut vault, same, [first.clone(), second.clone()])?
+        ui.show(mut s)
+        let current = s.q.stash[0].id
+        assert current != old && ui.list.picked == 0
+        ui.handle(mut s, bus, db, mut vault, UNDO_DROP)?
+        ui.show(mut s)
+        assert s.q.stash.len() == 2 && s.undo.is_empty()
+        assert !ui.list.checked.contains(old) && !ui.list.checked.contains(s.q.stash[1].id)
+        if exact {
+            assert s.q.card(s.q.stash[0]).pinned
+            assert ui.list.picked == 1 && ui.list.checked.contains(current)
+        } else {
+            assert ui.list.picked == 0 && !ui.list.checked.contains(current)
+        }
+    }
+    assert s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 // Independent launches use one temporary store and key. Drive the
 // actual paste, disclosure, folder selection, delete, undo and start buttons.
 fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
@@ -159,7 +206,10 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         ui.handle(mut s, bus, db, mut vault, COLLECTION)?
         ui.show(mut s)
         assert ui.list.collection == "Studio" && ui.list.indices.len() == 2 && ui.list.pinned.len() == 2
-        if mode == "outline-save" { check_stash_path(mut ui, db.load(dir)?) }
+        if mode == "outline-save" {
+            check_stash_path(mut ui, db.load(dir)?)
+            check_repaste_selection(mut ui, dir, mut vault, bus)?
+        }
         return
     }
     if mode == "outline-done" {

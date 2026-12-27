@@ -30,6 +30,27 @@ fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move
     }
 }
 
+// A repaste can replace the selected rows with new IDs before Undo.
+// Only match the same files from the same listing. An equal filename
+// or a different share of the same MEGA item is not a selection.
+fn Window.restore_saved(mut ui: Window, mut s: Session, db: Store) needs { SQL, Timer } fails { Fault } {
+    let checked: Map<str, str> = Map.new()
+    for entry in s.undo {
+        if entry.state == .Ready && ui.list.undo_checked.contains(entry.id) {
+            checked.insert(entry.fingerprint.clone(), entry.listing.clone())
+        }
+    }
+    s.restore(db)?
+    ui.list.undo_checked.clear()
+    if !s.undo.is_empty() || checked.is_empty() { return }
+    let busy = s.q.in_downloads()
+    for entry in s.q.stash {
+        if entry.state != .Ready || busy.contains(entry.fingerprint) { continue }
+        let .Some(listing) = checked.lookup_str(entry.fingerprint) else { continue }
+        if listing == entry.listing { let _ = ui.list.checked.insert(entry.id) }
+    }
+}
+
 fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, move chosen: Set<u64>) needs { Interface } fails { Fault } {
     if chosen.is_empty() { return }
     let rest = s.q.extras(chosen)
