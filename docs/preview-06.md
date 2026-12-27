@@ -67,7 +67,7 @@ For each size and sort, two isolated release processes alternated which rendered
 
 In a separate comparison between 0.5 and 0.6 before this change, the larger 0.6 outline used about 1.5–1.8% more instructions to redraw 20,000 jobs. Other processes were active on this Mac, so small wall-time differences are inconclusive. The [folder tests](../packages/moro/src/outline_tests.blood) check mixed parents, matching names and archive part order. A separate generated comparison matched all visible rows in 25 trees, including collapsed folders.
 
-The optimization saved 14.7% in a second 20,000-job Name comparison under lighter load. A separate direct comparison with 0.5 measured a **5.2% reduction in Name redraw time** and 21.0% fewer instructions. Queue order was effectively unchanged, with 1.3% longer wall time and 0.4% fewer instructions. Queue order never takes the shortcut. Each of these comparisons used its own alternating pairs.
+The optimization saved 14.7% in a second 20,000-job Name comparison under lighter load. A separate direct comparison of 0.5 with `6bc3695` measured a **5.2% reduction in Name redraw time** and 21.0% fewer instructions. Queue order was effectively unchanged, with 1.3% longer wall time and 0.4% fewer instructions. Queue order never takes the shortcut. Each of these comparisons used its own alternating pairs.
 
 ### Transfers
 
@@ -89,7 +89,7 @@ The transfer measurements used the 0.6 preview before the Finder guard, outline 
 
 ### Endurance
 
-The final preview code at `6bc3695` passed two runs with an invisible AppKit window. Each batch interrupts HTTP, checks the two-second simulated MEGA wait and extracts a ZIP. After shutdown the [fixture](../tests/endurance.py) checks SQLite integrity, every history receipt against the completed queue and the hashes of all saved and extracted files.
+The initial preview at `6bc3695` passed two runs with an invisible AppKit window. Each batch interrupts HTTP, checks the two-second simulated MEGA wait and extracts a ZIP. After shutdown the [fixture](../tests/endurance.py) checks SQLite integrity, every history receipt against the completed queue and the hashes of all saved and extracted files.
 
 | Batches | Jobs | Forced relaunches | Elapsed |
 | ---: | ---: | ---: | ---: |
@@ -99,6 +99,12 @@ The final preview code at `6bc3695` passed two runs with an invisible AppKit win
 The uninterrupted run took 37 samples of the window process after completed batches. It held 9–12 numeric file descriptors. Resident memory was 111.2 MiB at the first sample, 115.9 MiB at the last and at most 124.5 MiB in those samples. This excludes separate decoder processes and peaks between batches. It does not bound memory use for larger queues.
 
 Both runs started each batch as soon as the previous batch finished. The separate paced runs exercise idle periods.
+
+### Interrupted cleanup
+
+A forced exit just after SQLite committed could previously leave a private directory behind. The first long 0.6 run stopped at batch 88 after checking the payloads but finding a temporary entry. It had completed 87 batches and never reached its final database check. A controlled replay with a delay immediately after the commit reproduced an empty directory for a ZIP and a directory containing the HTTP validator for a direct download. The first run did not record which kind of directory it saw.
+
+[File publication](../packages/desk/src/queue.blood) and [archive publication](../packages/desk/src/package_files.blood) now retire the owned staging area **before** the completion transaction. At that point the rename has succeeded and the earlier intent identifies the result. A failed final write still leaves a recoverable intent. The [file](../packages/desk/src/journal_checks.blood) and [archive](../packages/desk/src/archive_checks.blood) tests reject those writes. Both caught the previous ordering and passed after the change. The two controlled post-commit kills also passed on `49320e5`. Moro never scans a user's folders to remove items by name.
 
 ## Repeat the checks
 
