@@ -376,7 +376,9 @@ fn List.refresh(mut list: List, q: Queue) {
             let j = q.jobs[i]
             list.tree.add_item(i, j.folder, j.group, true, packs.bundle(i))
         }
-        if list.sort == 1 || (list.sort == 0 && !list.ranked) { list.tree.order_folders({ i => q.jobs[i].title() }) }
+        if list.sort == 1 || (list.sort == 0 && !list.ranked) {
+            list.tree.order_children(list.sort == 1, { i => q.jobs[i].title() })
+        }
     }
     if list.filtered() {
         list.tree.retain_folders(mut list.search_folded)

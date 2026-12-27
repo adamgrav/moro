@@ -22,6 +22,25 @@ test "virtual sets never alias physical directories or unrelated imports" {
     assert tree.visible.len() == 8 && !tree.rows[6].archive
 }
 
+test "name-sorted files keep stable ties while folders and volumes still sort" {
+    let names = ["Clip 2", "clip 2", "Clip 10", "Extra"]
+    let tree = Outline {}
+    for i in 0..3 { tree.add(i, "/out", "Films/Z", true) }
+    tree.add(3, "/out", "Films", true)
+    for n in [3u64, 1, 2] {
+        let part = Bundle { identity: "set", title: "Movie.rar", number: n }
+        tree.add_item(3 + n, "/out", "Films", true, .Some(part))
+    }
+    // Only the loose file in the mixed parent needs a title lookup.
+    tree.order_children(true, { i => assert i == 3; names[i].clone() })
+    tree.flatten(Set.new())
+    assert tree.visible.len() == 11 && tree.rows[tree.visible[2]].index == 3
+    assert tree.rows[tree.visible[3]].archive && tree.rows[tree.visible[7]].name == "Z"
+    for i in 0..3 {
+        assert tree.rows[tree.visible[4 + i]].index == 4 + i
+        assert tree.rows[tree.visible[8 + i]].index == i
+    }
+}
 
 test "outline keeps loose files at root and nested folders under each destination" {
     let tree = Outline {}

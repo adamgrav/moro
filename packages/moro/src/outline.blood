@@ -180,6 +180,12 @@ struct Sibling { index: u64, title: str }
 // Only reorder children in the presentation tree. Destination sections,
 // import order, queue admission and the selection's member IDs stay intact.
 pub fn Outline.order_folders(mut tree: Outline, title: u64 -> str) {
+    tree.order_children(false, title)
+}
+
+// A stable name sort has already ordered the files. Mixed folders still
+// need to interleave folder names and archives always use part numbers.
+pub fn Outline.order_children(mut tree: Outline, sorted_files: bool, title: u64 -> str) {
     let siblings: Vec<Sibling> = Vec.new()
     for i in 0..tree.rows.len() {
         if !tree.rows[i].folder() || tree.rows[i].children.len() < 2 { continue }
@@ -188,6 +194,12 @@ pub fn Outline.order_folders(mut tree: Outline, title: u64 -> str) {
             ids.sort_by_key({ at => tree.rows[at].ordinal })
             tree.rows[i].children = move ids
             continue
+        }
+        if sorted_files {
+            let mixed = for child in tree.rows[i].children {
+                if tree.rows[child].folder() { break true }
+            } else { false }
+            if !mixed { continue }
         }
         siblings.clear()
         for index in tree.rows[i].children {
