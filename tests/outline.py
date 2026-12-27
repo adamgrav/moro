@@ -11,7 +11,7 @@ import tempfile
 from mega import File, SHARE, b64, serve
 
 
-def exercise(stages, extractor):
+def exercise(stages, extractor, *, refuse_key=False):
     sample = File(450111, "Frames.bin")
     link = "https://mega.nz/folder/zzzzzzzz#" + b64(SHARE)
     with serve(sample) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
@@ -30,7 +30,8 @@ def exercise(stages, extractor):
                 with closing(sqlite3.connect(root / "store")) as db, db:
                     prefs = dict(destination=str(root), parallel=4, per_host=1, automatic=False)
                     db.execute("INSERT OR REPLACE INTO queue(id,payload) VALUES(0,?)", (json.dumps(prefs),))
-            result = subprocess.run([binary, str(root), base, extractor, f"outline-{stage}"],
+            mode = "refusal" if refuse_key and stage == "save" else stage
+            result = subprocess.run([binary, str(root), base, extractor, f"outline-{mode}"],
                                     capture_output=True, timeout=25)
             assert result.returncode == 0, (stage, result.returncode, result.stderr[-1000:])
             journal = b"".join(p.read_bytes() for p in root.glob("store*"))

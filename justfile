@@ -22,6 +22,10 @@ run: dev
 test-core:
     blood test packages/moro
 
+# A separate host with no Keychain item operations. Uses the loopback share.
+test-key-refusal: native
+    python3 -B tests/key_refusal.py "$MORO_7Z"
+
 test: test-core native
     bash scripts/test.sh
 

@@ -133,6 +133,33 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus)
     assert s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+fn check_refused_key(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, fixture: str, dir: str) needs { Interface } fails { Fault } {
+    // The isolated build links only a refusing key service. Retry with
+    // the in-memory fixture key that the regular smoke test already loads.
+    let refused = Vault { temporary: true }
+    defer Vault.close(move refused)
+    ui.handle(mut s, bus, db, mut refused, QUICK)?
+    assert refused.key.is_empty() && ui.sheet.mode == .Paste && ui.sheet.review_after
+    assert string(get(ui.sheet.input, c"string")) == fixture
+    assert s.checking.is_empty() && s.result.is_none() && s.q.stash.is_empty() && s.q.jobs.is_empty()
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0 && db.load(dir)?.stash.is_empty()
+    ui.click(mut s, bus, db, mut refused, DISMISS)?
+    for _ in 0..50 {
+        if get(ui.id, c"attachedSheet") == 0 { break }
+        let event = poll(0.01)
+        if event != 0 { set(desktop(), c"sendEvent:", event) }
+    }
+    ui.handle(mut s, bus, db, mut refused, PASTE)?
+    assert ui.sheet.mode == .Paste && !ui.sheet.review_after
+    assert string(get(ui.sheet.input, c"string")) == fixture
+    assert (try ui.click(mut s, bus, db, mut refused, ACCEPT)).is_err()
+    assert refused.key.is_empty() && ui.sheet.mode == .Paste && !ui.sheet.review_after
+    assert string(get(ui.sheet.input, c"string")) == fixture
+    assert s.checking.is_empty() && s.result.is_none() && s.q.stash.is_empty() && s.q.jobs.is_empty()
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0 && db.load(dir)?.stash.is_empty()
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+}
+
 // Independent launches use one temporary store and key. Drive the
 // actual paste, disclosure, folder selection, delete, undo and start buttons.
 fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
@@ -140,7 +167,8 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
     let begin = std.sys.Clock.now()
     ui.show(mut s)
     set(ui.id, c"makeFirstResponder:", 0)
-    if mode == "outline-save" {
+    let saving = mode == "outline-save" || mode == "outline-refusal"
+    if saving {
         ui.pasteboard = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
         defer act(ui.pasteboard, c"releaseGlobally")
         let fixture = std.sys.Fs.read_text("$dir/post") ?? fail fault("Missing paste fixture")
@@ -151,7 +179,8 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         set(ui.id, c"makeFirstResponder:", 0)
         assert ui.keyboard(s, test_key(ui.id, 9, true, true)) && pop_action() == 0
         assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
-        ui.handle(mut s, bus, db, mut vault, PASTE)?
+        if mode == "outline-refusal" { check_refused_key(mut ui, mut s, db, mut vault, bus, fixture, dir)? }
+        else { ui.handle(mut s, bus, db, mut vault, PASTE)? }
         while !s.checking.is_empty() {
             if std.sys.Clock.now() - begin > 5000000000 { fail fault("Paste timed out") }
             s.tick(bus, db, mut vault)?
@@ -193,7 +222,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         assert ui.list.tree.visible.len() == 3 && ui.list.issues == 1
         assert vault.open(s.q.stash[3].id, s.q.stash[3].sealed)?.url == "https://mega.nz/folder/missing-key"
     }
-    if mode == "outline-save" || mode == "outline-upgrade" {
+    if saving || mode == "outline-upgrade" {
         // Organize at the import level without changing the saved path.
         ui.list.focus(s.q, ui.list.tree.visible[0])
         ui.handle(mut s, bus, db, mut vault, ORGANIZE)?
@@ -206,7 +235,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         ui.handle(mut s, bus, db, mut vault, COLLECTION)?
         ui.show(mut s)
         assert ui.list.collection == "Studio" && ui.list.indices.len() == 2 && ui.list.pinned.len() == 2
-        if mode == "outline-save" {
+        if saving {
             check_stash_path(mut ui, db.load(dir)?)
             check_repaste_selection(mut ui, dir, mut vault, bus)?
         }

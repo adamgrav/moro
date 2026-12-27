@@ -1,0 +1,32 @@
+"""Check both paste shortcuts in a host that cannot use login Keychain items."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from outline import exercise
+
+
+def check(extractor):
+    root = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="no-keychain-", dir=root / ".work") as here:
+        workspace = Path(here)
+        for file in ("workspace.blood", "package.lock"):
+            shutil.copyfile(root / file, workspace / file)
+        shutil.copytree(root / "packages", workspace / "packages")
+        shutil.copyfile(root / "tests/deny_key.c", workspace / "packages/desk/native/key.c")
+        binary = workspace / "refusal"
+        subprocess.run(["blood", "build", "desk.smoke.main", "--release", "--frozen", "-o", binary],
+                       cwd=workspace, check=True, env=dict(os.environ, BLOOD_OFFLINE="1"))
+        imports = subprocess.check_output(["/usr/bin/nm", "-u", binary])
+        if b"_SecItem" in imports:
+            raise RuntimeError("The refusal host still imports Keychain item operations")
+        exercise([(binary, step) for step in ("save", "start", "done")], extractor, refuse_key=True)
+    print("Both shortcuts preserved an editable draft after key refusal. Retry and relaunch passed.")
+
+
+if __name__ == "__main__":
+    check(*sys.argv[1:])

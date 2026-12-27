@@ -144,6 +144,7 @@ open target/Moro.app
 | `just test-timeouts` | Verify recovery from silent MEGA and HTTP responses at real timeout intervals |
 | `just test-volumes` | Mount two temporary APFS disk images for real disk-full and drive replacement checks |
 | `just test-power` | Verify the idle-sleep assertion and its release without putting the Mac to sleep |
+| `just test-key-refusal` | Deny both paste shortcuts in a disposable host, then retry with a test key |
 | `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
