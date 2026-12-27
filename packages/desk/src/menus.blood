@@ -195,8 +195,8 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac } {
         if !job.issue.is_empty() || s.extracting(job) {
             if !job.extracted.is_empty() { item(list, "Reveal Extracted Folder", OPEN_OUTPUT) }
             item(list, "Reveal in Finder", REVEAL)
-        } else if !job.extracted.is_empty() { item(list, "Reveal Original Archive", REVEAL) }
-        if moro.volume(job.name).is_some() && job.issue.is_empty() && s.unpacking == 0 {
+        } else if !job.extracted.is_empty() && job.holding.is_none() && !job.trashed { item(list, "Reveal Original Archive", REVEAL) }
+        if moro.volume(job.name).is_some() && !job.trashed && job.holding.is_none() && job.issue.is_empty() && s.unpacking == 0 && s.recycling.is_empty() {
             item(list, "Extract Archive…", EXTRACT)
         }
     } else {

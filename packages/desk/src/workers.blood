@@ -38,6 +38,7 @@ struct Fetch { id: u64, source: Source, stage: Stage, plan: RangePlan }
 
 enum RequestWork {
     Inspect { links: Vec<str> }
+    Recycle { plan: Recycle, temporary: bool }
     Expand { id: u64, serial: u64, run: Expansion, decoder: Decoder, archive: Archive, password: str }
 }
 
@@ -49,7 +50,8 @@ enum Update {
     Checking { at: u64, of: u64 }
     Ask { prompt: Challenge }
     ExtractProgress { id: u64, serial: u64, percent: u64 }
-    Expanded { id: u64, answered: bool }
+    Expanded { id: u64, answered: bool, verified: Contents }
+    Recycled { moved: Set<u64> }
     Locked { id: u64, issue: Fault }
 }
 
@@ -276,10 +278,16 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
         if stopped(cancel, std.u64.MAX) { return }
         match task {
             .Inspect { links } => tell(updates, .Listed { batch: preview(origins, links, updates, answers, cancel) })
+            .Recycle { plan, temporary } => {
+                let moved = if temporary { Set.new() } else {
+                    plan.perform({ path => system_trash(path) }, { => stopped(cancel, std.u64.MAX) })
+                }
+                tell(updates, .Recycled { moved })
+            }
             .Expand { id, serial, run, decoder, archive, password } => {
                 match move (try run.decode(decoder, archive, password, { => stopped(cancel, id) },
                     { percent => tell(updates, .ExtractProgress { id, serial, percent }) })) {
-                    .Ok(answered) => tell(updates, .Expanded { id, answered })
+                    .Ok(info) => tell(updates, .Expanded { id, answered: info.answered, verified: info.verified })
                     .Err(issue) => {
                         run.discard()
                         tell(updates, .Locked { id, issue })

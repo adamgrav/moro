@@ -37,6 +37,19 @@ public func moroTimerBoot() -> UInt64 { bootTag }
 // The AppKit event loop, observer callbacks and assertion token live on the
 // main thread. They have no access to the queue or to any download details.
 import AppKit
+
+// Blood has already checked and claimed a verified archive. On failure it
+// restores the original. Never fall back to permanent deletion.
+@_cdecl("moro_trash")
+public func moroTrash(_ path: UnsafePointer<CChar>) -> Int32 {
+    autoreleasepool {
+        let file = URL(fileURLWithPath: String(cString: path), isDirectory: false)
+        do {
+            try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+            return 1
+        } catch { return 0 }
+    }
+}
 import CryptoKit
 import Network
 import UserNotifications

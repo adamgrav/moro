@@ -85,7 +85,7 @@ fn Session.group_control(mut s: Session, bus: Bus, db: Store, indices: [u64], sc
 // A deferred recovery has no worker in this session. Explicit removal
 // leaves its inaccessible or locked directory alone. Bulk cleanup excludes it.
 fn Session.cannot_remove(s: Session, j: Job) -> bool {
-    s.extracting(j) || (j.expansion.is_some() && !j.archive_wait())
+    s.extracting(j) || j.holding.is_some() || (j.expansion.is_some() && !j.archive_wait())
 }
 
 // Stop all affected writers only after their removal intent is durable.

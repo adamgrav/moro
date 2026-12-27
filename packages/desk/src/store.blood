@@ -48,6 +48,9 @@ struct Job {
     expansion: Option<Expansion> = .None
     finished: u64 = 0
     removing: bool = false
+    cleanup: bool = false
+    holding: Option<Holding> = .None
+    trashed: bool = false
 }
 
 @derive(std.Json)

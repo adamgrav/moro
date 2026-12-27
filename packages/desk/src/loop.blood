@@ -134,7 +134,7 @@ fn EventPump.next(mut pump: EventPump, mut ui: Window, mut s: Session, bus: Bus,
     act(app, c"updateWindows")
     let pending = present && ui.sheet.mode == .Closed && s.has_question()
     let inspecting = !s.checking.is_empty() && s.prompt.is_none()
-    let working = pending || (ui.drag.down && ui.drag.edge != 0.0) || busy > 0 || inspecting || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
+    let working = pending || (ui.drag.down && ui.drag.edge != 0.0) || busy > 0 || inspecting || !s.recycling.is_empty() || s.unpacking != 0 || s.schedule || bus.updates.len() > 0
     let delay = if present && std.sys.Clock.now() < pump.redraw_until { 0.016 }
         else if s.blocked() { 0.5 }
         else if working { 0.065 }

@@ -43,6 +43,7 @@ fn Session.drain(mut s: Session, bus: Bus) needs { Timer } {
                 s.checking = ""
                 bus.clear(0)
             }
+            .Recycled { .. } => s.recycling.clear()
             .Expanded { id, .. } | .Locked { id, .. } => { s.unpacking = 0; bus.clear(id) }
             _ => ()
         }
@@ -83,7 +84,7 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
 fn Session.tick(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     if s.blocked() {
         s.drain(bus)
-        if !s.writers.is_empty() || s.unpacking != 0 || !s.checking.is_empty() || seconds() < s.reopen_at { return }
+        if !s.writers.is_empty() || !s.recycling.is_empty() || s.unpacking != 0 || !s.checking.is_empty() || seconds() < s.reopen_at { return }
         if move (try s.reload(db)) is .Err(reason) { s.freeze(bus, reason) }
         return
     }

@@ -52,7 +52,9 @@ fn Session.revisit_archives(mut s: Session, db: Store) needs { Library } fails {
     for i in 0..s.q.jobs.len() {
         if !s.q.jobs[i].archive_wait() { continue }
         if now >= s.q.jobs[i].after || (s.volumes_changed && s.q.jobs[i].wait_reason == .Volume) {
-            if s.q.jobs[i].expansion.is_some() {
+            if s.q.jobs[i].holding.is_some() {
+                s.q.return_original(db, i, false)?
+            } else if s.q.jobs[i].expansion.is_some() {
                 s.q.recover_archive(db, i)?
             } else {
                 s.q.jobs[i].after = 0
@@ -112,7 +114,7 @@ fn Session.next_password(mut s: Session) {
 }
 
 fn Session.answer_password(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64, password: str) needs { Library } fails { Fault } {
-    if s.unpacking == 0 {
+    if s.unpacking == 0 && s.recycling.is_empty() {
         let _ = s.unpack(bus, db, mut vault, i, password)?
     } else {
         // Keep the answer only in this session. The download remains visible

@@ -20,6 +20,7 @@ struct Session {
     password_epoch: u64 = 1
     attempt: PasswordAttempt = PasswordAttempt {}
     unpacking: u64 = 0
+    recycling: Set<u64> = Set.new()
     unpack_serial: u64 = 0
     unpack_percent: Option<u64> = .None
     locked: u64 = 0
@@ -153,7 +154,7 @@ fn Session.control(mut s: Session, bus: Bus, db: Store, indices: [u64], action: 
 }
 
 fn Session.clearable(s: Session, j: Job, held: Set<u64>) -> bool {
-    j.phase == .Done && !j.pending && j.issue.is_empty() && j.expansion.is_none() && !held.contains(j.id) &&
+    j.phase == .Done && !j.pending && j.issue.is_empty() && j.expansion.is_none() && j.holding.is_none() && !held.contains(j.id) &&
         !s.extracting(j) && !j.removing && j.id != s.locked
 }
 
@@ -215,6 +216,7 @@ fn Session.all(mut s: Session, bus: Bus, db: Store, pause: bool) needs { SQL } f
 }
 
 fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
+    if s.q.jobs[i].holding.is_some() { return }
     let id = s.q.jobs[i].id
     if s.q.jobs[i].phase != .Done && !s.q.jobs[i].stage.dir.is_empty() {
         // Record removal before interrupting the writer. Relaunch can finish
@@ -365,18 +367,25 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.unpack_percent = .Some(percent)
             }
         }
-        .Expanded { id, answered } => {
+        .Recycled { moved } => s.recycled(db, moved)?
+        .Expanded { id, answered, verified } => {
             let attempt = std.mem.replace(mut s.attempt, PasswordAttempt {})
             s.unpacking = 0
             s.unpack_percent = .None
             let stopped = bus.stopped(id)
             bus.clear(id)
             if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
-            else if move (try s.q.publish_archive(db, id)) is .Err(reason) { s.archive_problem(db, id, reason)? }
             else if s.q.find(id).is_some() {
+                let output = match move (try s.q.publish_archive(db, id)) {
+                    .Ok(done) => done
+                    .Err(reason) => { s.archive_problem(db, id, reason)?; return }
+                }
                 s.outcome(.Extracted)
                 if answered && s.q.prefs.remember_passwords && !attempt.payload.is_empty() {
                     db.save_answer(attempt.token, attempt.payload)?
+                }
+                if verified.files != 0 && s.stage_recycle(db, output, verified)? is .Some(plan) {
+                    let _ = bus.tools.send(.Recycle { plan: plan.clone(), temporary: vault.temporary })
                 }
             }
         }
@@ -426,7 +435,7 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
     s.recheck_disks()
     s.dispatch(bus, db, mut vault)?
     s.next_password()
-    if !s.sleeping && s.unpacking == 0 {
+    if !s.sleeping && s.unpacking == 0 && s.recycling.is_empty() {
         while !s.pending.is_empty() {
             let id = s.pending.pop() ?? break
             let .Some(i) = s.q.find(id) else { continue }

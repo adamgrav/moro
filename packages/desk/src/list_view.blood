@@ -516,7 +516,8 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
         .Queued | .Waiting => if s.offline() { "Offline" } else { "Queued" }
         .Failed => "Needs attention"
         .Paused => "Paused"
-        .Done => if j.issue == WAIT_PARTS { "Waiting for parts" }
+        .Done => if j.holding.is_some() { "Moving to Trash…" }
+            else if j.issue == WAIT_PARTS { "Waiting for parts" }
             else if !j.issue.is_empty() { "Check archive" }
             else if j.extracted.is_empty() { "Completed" } else { "Extracted" }
     }

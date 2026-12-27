@@ -24,6 +24,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
         }
         if args[2].starts_with("volume-") { volume_checks(folder, args[2])?; return 0 }
         if args[2].starts_with("space-") { storage_checks(folder, args[2])?; return 0 }
+        if args[2] == "recycle" { recycle_check(folder, args[3], args[4])?; return 0 }
         if args[2] == "passwords" { password_check(folder, args[3], args[4])?; return 0 }
         if args[2].ends_with("-archive") { archive_checkpoint(folder, args[2], args[3])?; return 0 }
         if args[2] == "web-restart" { restart_web(folder, args[0])?; return 0 }

@@ -9,14 +9,18 @@ pub shareable extern service Extract {
     fn close(child: u64) = "moro_child_free";
 }
 
-bundle Extraction = { std.sys.Fs, std.sys.Random, std.sys.Clock, Extract, Disk }
+bundle Extraction = { std.sys.Fs, std.sys.Random, std.sys.Clock, Extract, Disk, Crypto }
 
 // Leave room for normal filesystem operations while the decoder runs.
 const EXTRACTION_RESERVE: u64 = 268435456
 
 struct Decoder { bin: str, profile: str }
 struct Part { path: str, original: str, size: u64, stage: Stage, id: u64 = 0 }
-struct Archive { dir: str, parts: Vec<Part>, root: Location = Location {} }
+struct Archive { dir: str, parts: Vec<Part>, root: Location = Location {}, cleanup: bool = false }
+@derive(Copy)
+struct Contents { files: u64 = 0, bytes: u64 = 0 }
+@derive(Copy)
+struct Decoded { answered: bool, verified: Contents }
 
 fn part_order(archive: Archive) -> Vec<u64> fails { Fault } {
     let seq: Vec<u64> = Vec.new()
@@ -119,10 +123,11 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
     }
 }
 
-fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fault } {
+fn inspect_tree(root: str, protect: bool, stopped: () -> bool) -> Contents needs { Extraction } fails { Fault } {
     let dirs: Vec<str> = Vec.new()
     dirs.push(root.clone())
     let count: u64 = 0
+    let totals = Contents {}
     let invalid = fault("Unsafe item in archive")
     while !dirs.is_empty() {
         let path = dirs.pop() ?? break
@@ -136,6 +141,10 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
             let stat = io(try std.sys.Fs.lstat(child))?
             if stat.kind == .Dir { dirs.push(move child); continue }
             if stat.kind != .File || stat.nlink != 1 { fail invalid }
+            totals.files += 1
+            if stat.len > std.u64.MAX - totals.bytes { fail invalid }
+            totals.bytes += stat.len
+            if !protect { continue }
             let fd = io(try std.sys.Fs.open(child, .ReadNonBlockNoFollow))?
             defer std.sys.Fs.close_quiet(move fd)
             // Extract data, never grant executable permissions.
@@ -144,9 +153,10 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
         }
     }
     if count == 0 { fail fault("Archive is empty") }
+    totals
 }
 
-fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool, progress: u64 -> ()) -> bool needs { Extraction } fails { Fault } {
+fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool, progress: u64 -> ()) -> Decoded needs { Extraction } fails { Fault } {
     let order = part_order(archive)?
     let name = archive.parts[order[0]].original.clone()
     let input = "${run.stage.dir}/input"
@@ -158,8 +168,15 @@ fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: s
         snapshot(archive.parts[i], input, stopped)?
     }
     let answered = decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped, progress)?
-    inspect_tree(output, stopped)?
-    answered
+    let totals = inspect_tree(output, true, stopped)?
+    let verified = if archive.cleanup { totals } else { Contents {} }
+    if verified.files != 0 {
+        for p in archive.parts {
+            if !p.unchanged(input, stopped) { verified = Contents {}; break }
+        }
+        if stopped() { fail canceled() }
+    }
+    Decoded { answered, verified }
 }
 
 // Standalone fixture entry. The app persists each checkpoint on the queue owner.

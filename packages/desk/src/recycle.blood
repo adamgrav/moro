@@ -1,0 +1,200 @@
+namespace desk
+
+// Cleanup is optional and happens only after a successful decode, output
+// inspection, publication and journal commit. Compare each original to
+// the private snapshot actually supplied to the decoder on the worker.
+fn Part.unchanged(part: Part, input: str, stopped: () -> bool) -> bool needs { Extraction } {
+    if part.stage.modified == 0 || part.size == 0 { return false }
+    let file = std.sys.Fs.open(part.path, .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move file)
+    let snapshot = std.sys.Fs.open("$input/${part.original}", .ReadNonBlockNoFollow) ?? return false
+    defer std.sys.Fs.close_quiet(move snapshot)
+    let stat = std.sys.Fs.stat_fd(file) ?? return false
+    let copy = std.sys.Fs.stat_fd(snapshot) ?? return false
+    if !part.stage.same(stat) || stat.len != part.size || copy.kind != .File || copy.len != part.size { return false }
+    let a = std.bytes.Bytes.with_capacity(CHUNK)
+    let b = std.bytes.Bytes.with_capacity(CHUNK)
+    let offset: u64 = 0
+    while offset < part.size {
+        if stopped() { return false }
+        let length = std.num.min(part.size - offset, CHUNK)
+        a.clear()
+        b.clear()
+        if (std.sys.Fs.read_at(file, offset, length, mut a) ?? 0) != length ||
+            (std.sys.Fs.read_at(snapshot, offset, length, mut b) ?? 0) != length { return false }
+        if Crypto.compare(a.view_of(), b.view_of()) != 0 { return false }
+        offset += length
+    }
+    part.stage.done(part.path, part.size)
+}
+
+// Claim a volume with an exclusive rename into a private sibling directory.
+// Re-check identity there before invoking Finder's Trash service. If the
+// service fails, put it back without replacing anything. Never unlink it.
+@derive(std.Json)
+struct Holding {
+    dir: str
+    root: Location
+}
+
+fn Holding.check(h: Holding) -> bool needs { Disk } {
+    let name = std.path.file_name(h.dir) ?? return false
+    name.len() == 38 && name.starts_with(".moro-") && h.root.inode != 0 && (try h.root.check(h.dir)).is_ok()
+}
+
+fn Holding.path(h: Holding, original: str) -> str {
+    let name = std.path.file_name(original) ?? return ""
+    "${h.dir}/$name"
+}
+
+fn Holding.close(h: Holding) needs { Disk, std.sys.Fs } {
+    // rmdir only. Never recurse, even for an abandoned move.
+    if h.check() { std.sys.Fs.remove(h.dir) ?? () }
+}
+
+struct Recycle {
+    verified: Contents
+    holding: Holding
+    output: Expansion
+    parts: Vec<Part>
+}
+
+fn Recycle.prepare(q: Queue, output: Expansion, verified: Contents) -> Option<Recycle> needs { Library } fails { Fault } {
+    if output.members.is_empty() || !output.at_home() || !output.published() { return .None }
+    let parts: Vec<Part> = Vec.new()
+    let parent = ""
+    for id in output.members {
+        let i = q.find(id) ?? return .None
+        let j = q.jobs[i]
+        if !j.cleanup || j.trashed || j.holding.is_some() || j.extracted != output.target || j.phase != .Done ||
+            j.stage.modified == 0 || !j.stage.done(j.target, j.size) || (try j.root.check(j.folder)).is_err() { return .None }
+        let dir = std.path.parent(j.target) ?? return .None
+        if parent.is_empty() { parent = dir.clone() }
+        if parent != dir { return .None }
+        parts.push(Part { id, path: j.target.clone(), stage: j.stage.clone(), original: j.name.clone(), size: j.size })
+    }
+    if (std.sys.Fs.resolve(parent) ?? "") != parent { return .None }
+    let dir = "$parent/.moro-${unique()?}"
+    io(try std.sys.Fs.create_dir_mode(dir, 448))?
+    errdefer { std.sys.Fs.remove(dir) ?? () }
+    let root = Location.read(dir)?
+    let holding = Holding { dir, root }
+    .Some(Recycle { verified, holding, output: output.clone(), parts })
+}
+
+fn Recycle.ready(r: Recycle) -> bool needs { Disk, std.sys.Fs } {
+    r.holding.check() && r.output.at_home() && r.output.published()
+}
+
+fn Recycle.perform(r: Recycle, recycle: str -> bool, stopped: () -> bool) -> Set<u64> needs { Extraction } {
+    let moved: Set<u64> = Set.new()
+    if !r.ready() || stopped() { return moved }
+    // Recount the published files without changing anything in the visible
+    // folder. An interruption, removal or replacement preserves the inputs.
+    let actual = inspect_tree(r.output.target, false, stopped) ?? return moved
+    if actual.files == 0 || actual.files != r.verified.files || actual.bytes != r.verified.bytes { return moved }
+    for p in r.parts {
+        if stopped() || !p.stage.done(p.path, p.size) { return moved }
+    }
+    for p in r.parts {
+        if stopped() || !r.ready() || !p.stage.done(p.path, p.size) { break }
+        let held = r.holding.path(p.path)
+        if held.is_empty() || !(move_exclusive(p.path, held) ?? false) { break }
+        if stopped() || !r.ready() || !p.stage.done(held, p.size) || !recycle(held) {
+            if r.holding.check() { let _ = move_exclusive(held, p.path) ?? false }
+            break
+        }
+        let _ = moved.insert(p.id)
+    }
+    moved
+}
+
+fn system_trash(path: str) -> bool needs { Disk } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? return false
+        Disk.trash(name) == 1
+    }
+}
+
+// Save the recovery location before the first rename. Fresh launches may
+// restore an unfinished move, but can never start a second Trash operation.
+fn Session.stage_recycle(mut s: Session, db: Store, output: Expansion, verified: Contents) -> Option<Recycle> needs { Library } fails { Fault } {
+    if !s.q.prefs.trash_archives { return .None }
+    let .Some(plan) = Recycle.prepare(s.q, output, verified) ?? .None else { return .None }
+    errdefer plan.holding.close()
+    let edits: Vec<Job> = Vec.new()
+    db.run(c"BEGIN IMMEDIATE")?
+    errdefer { db.run(c"ROLLBACK") ?? () }
+    for p in plan.parts {
+        let i = s.q.find(p.id) ?? fail fault("Archive member missing")
+        let j = s.q.jobs[i].clone()
+        j.holding = .Some(plan.holding.clone())
+        j.cleanup = false
+        db.save(j)?
+        edits.push(move j)
+    }
+    db.run(c"COMMIT")?
+    for j in edits {
+        let i = s.q.find(j.id) ?? continue
+        s.q.jobs[i] = j.clone()
+        let _ = s.recycling.insert(j.id)
+    }
+    .Some(move plan)
+}
+
+fn absent(path: str) -> bool needs { std.sys.Fs } {
+    match move (try std.sys.Fs.lstat(path)) {
+        .Err(reason) => reason.kind == .NotFound
+        .Ok(_) => false
+    }
+}
+
+fn Job.restore_original(mut j: Job, h: Holding, held: str) -> bool needs { Disk, std.sys.Fs } {
+    if !h.check() { return absent(h.dir) }
+    if absent(held) { return true }
+    let dir = std.path.parent(j.target) ?? return false
+    if !j.stage.done(held, j.size) { return false }
+    for n in 0..10000 {
+        let path = if n == 0 { j.target.clone() } else { "$dir/${moro.save_name(j.name, n)}" }
+        if move_exclusive(held, path) ?? return false {
+            j.target = move path
+            return true
+        }
+    }
+    false
+}
+
+fn Queue.return_original(mut q: Queue, db: Store, i: u64, moved: bool) needs { Library } fails { Fault } {
+    let j = q.jobs[i].clone()
+    let .Some(h) = j.holding else { return }
+    if move (try j.mount()) is .Err(_) {
+        q.defer_archive(db, i, missing_volume())?
+        return
+    }
+    let held = h.path(j.target)
+    if !moved && !j.restore_original(h, held) {
+        let wait = Fault { message: "Archive kept in $held. Restore it in Finder.", reason: .Storage, wait: 300 }
+        q.defer_archive(db, i, wait)?
+        return
+    }
+    h.close()
+    j.trashed = moved
+    j.holding = .None
+    j.wait_reason = .Other
+    j.after = 0
+    j.issue = ""
+    db.save(j)?
+    q.jobs[i] = move j
+}
+
+fn Session.recycled(mut s: Session, db: Store, moved: Set<u64>) needs { Library } fails { Fault } {
+    let ids = std.mem.replace(mut s.recycling, Set.new())
+    for id in ids.items_view() {
+        if s.q.find(id) is .Some(i) {
+            s.q.return_original(db, i, moved.contains(id))?
+            if s.q.jobs[i].archive_wait() { s.check_archive(i) }
+        }
+    }
+    if moved.len() != ids.len() { s.feedback("Extracted · Check original archives", 0, false) }
+    s.changed = true
+}

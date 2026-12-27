@@ -1,6 +1,7 @@
 namespace desk
 
 pub shareable extern service Disk {
+    fn trash(path: std.ffi.CStr) -> i32 = "moro_trash";
     fn crc32(value: u32, block: [u8]) -> u32 = "moro_crc32";
     fn busy(output: std.ffi.CStr) -> i32 = "moro_output_busy";
     fn identify(dir: std.ffi.CStr, mut dev: u64, mut inode: u64, mut token: [u8]) -> i32 = "moro_root";

@@ -81,7 +81,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
             let .Expand { id, run, archive, decoder: tool, password, .. } = task else { fail fault("Unexpected task") }
             assert password.is_empty()
             let _ = run.decode(tool, archive, password, { => false }, { _ => () })?
-            s.apply(bus, db, mut vault, .Expanded { id, answered: false })?
+            s.apply(bus, db, mut vault, .Expanded { id, answered: false, verified: Contents {} })?
         }
         let fresh = db.load(root)?
         let job = fresh.jobs[0]
@@ -116,7 +116,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
         // transaction must adopt that exact folder and must not extract again.
         db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER reject_output BEFORE UPDATE ON queue WHEN NEW.id > 0 AND json_extract(NEW.payload,'$.extracted')<>'' BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
         let id = s.q.jobs[0].id
-        tell(bus.updates, .Expanded { id, answered: false })
+        tell(bus.updates, .Expanded { id, answered: false, verified: Contents {} })
         s.tick(bus, db, mut vault)?
         assert s.blocked() && s.unpacking == 0 && bus.tools.len() == 0
         assert s.q.jobs[0].expansion.is_some() && s.q.jobs[0].extracted.is_empty()
@@ -245,7 +245,7 @@ fn late_archive_part(root: str) needs { Library } fails { Fault } {
     assert run.members.len() == 1 && run.members[0] == id
     assert s.extracting(s.q.jobs[0]) && !s.extracting(s.q.jobs[1])
     io(try std.sys.write_text("${run.stage.dir}/output/file.txt", "original"))?
-    s.apply(bus, db, mut vault, .Expanded { id, answered: false })?
+    s.apply(bus, db, mut vault, .Expanded { id, answered: false, verified: Contents {} })?
     assert s.q.jobs[1].extracted.is_empty() && s.q.jobs[1].pending
     s.tick(bus, db, mut vault)?
     assert bus.tools.len() == 0 && s.unpacking == 0

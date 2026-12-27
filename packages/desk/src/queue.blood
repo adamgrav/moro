@@ -121,7 +121,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         let collection = if !item.collection.is_empty() { item.collection.clone() }
             else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
-        fresh.push(Job { id, sealed, collection, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
+        fresh.push(Job { id, sealed, collection, cleanup: q.prefs.trash_archives, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
             size: item.size, group: item.path.clone(), folder: path, root: place })
         id += 1
     }
@@ -254,7 +254,8 @@ fn Queue.recover(mut q: Queue, db: Store) needs { Library } fails { Fault } {
             continue
         }
         if q.jobs[i].phase == .Done {
-            if q.jobs[i].expansion.is_some() { q.recover_archive(db, i)? }
+            if q.jobs[i].holding.is_some() { q.return_original(db, i, false)? }
+            else if q.jobs[i].expansion.is_some() { q.recover_archive(db, i)? }
             continue
         }
         let phase = q.jobs[i].phase
