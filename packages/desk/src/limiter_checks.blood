@@ -1,0 +1,96 @@
+namespace desk
+
+// Inspect actual written prefixes. UI progress events are coalesced, and
+// counting requests would include kernel and curl buffering.
+fn sample_limit(mut s: Session, bus: Bus, db: Store, mut vault: Vault, duration: u64) -> (u64, u64, u64) needs { Library } fails { Fault } {
+    let start = std.sys.Clock.now()
+    while std.sys.Clock.now() - start < duration {
+        s.tick(bus, db, mut vault)?
+        std.sys.Clock.sleep(std.time.Duration { ns: 3000000 })
+    }
+    let total: u64 = 0
+    let smallest = std.u64.MAX
+    for j in s.q.jobs {
+        if j.phase != .Busy || j.failures != 0 { fail fault("Expected an uninterrupted transfer") }
+        let bytes = io(try std.sys.Fs.lstat("${j.stage.dir}/partial"))?.len
+        total += bytes
+        smallest = std.num.min(smallest, bytes)
+    }
+    (std.sys.Clock.now() - start, total, smallest)
+}
+
+fn change_limit(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    let start = std.sys.Clock.now()
+    s.all(bus, db, true)?
+    while !s.writers.is_empty() {
+        s.tick(bus, db, mut vault)?
+        std.sys.Clock.sleep(std.time.Duration { ns: 2000000 })
+    }
+    let report = "${std.sys.Clock.now() - start}"
+    let saved: u64 = 0
+    for j in s.q.jobs {
+        assert j.phase == .Paused && j.bytes > 0
+        report.push(" ${j.bytes}")
+        saved += j.bytes
+    }
+    io(try std.sys.write_text("${s.q.prefs.destination}/paused", report))?
+
+    // A temporary preset expires while all four writers stay active.
+    s.preset = 2097152
+    s.preset_ends = seconds() + 60
+    s.all(bus, db, false)?
+    let (elapsed, total, _) = sample_limit(mut s, bus, db, mut vault, 700000000)?
+    assert total >= saved + 1048576 && total <= saved + 262144 + elapsed * 2097152 / 1000000000
+
+    // One existing read per worker can predate the change.
+    s.preset_ends = seconds()
+    let (age, slowed, _) = sample_limit(mut s, bus, db, mut vault, 700000000)?
+    assert s.preset_ends == 0 && s.limit() == 65536
+    let pending = s.q.jobs.len() * moro.Pace.window(2097152)
+    assert slowed > total + 32768 && slowed <= total + 16384 + age * 65536 / 1000000000 + pending
+}
+
+fn exercise_limit(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let path = std.sys.Fs.read_text("$dir/key") ?? fail bad_key()
+    let .Some(share) = moro.share(path) else { fail bad_key() }
+    let change = mode == "pace-change"
+    let watch = mode == "pace-watch"
+    let count: u64 = if change || watch { 4 } else { 2 }
+    s.q.prefs.parallel = count
+    s.q.prefs.per_host = count
+    s.q.prefs.automatic = false
+    s.q.prefs.bandwidth = if mode == "pace-free" { 0 } else { 65536 }
+    let items: Vec<Item> = Vec.new()
+    for i in 1..count {
+        let name = "web-$i.bin"
+        items.push(Item { host: "127.0.0.1", name: name.clone(), source: Source { url: "$base/$name" } })
+    }
+    let source = Source { id: share.handle.clone(), key: share.key.clone() }
+    items.push(Item { host: "mega.nz", name: "shared.bin", source })
+    assert s.q.add(db, mut vault, items)? == count
+    let start = std.sys.Clock.now()
+    if mode == "pace-quota" {
+        // A 509 on a later range must interrupt a stalled head without
+        // suspending the unrelated web file.
+        while s.q.jobs[0].phase != .Done || s.q.jobs[1].phase != .Waiting {
+            if std.sys.Clock.now() - start > 3000000000 { fail fault("Quota behind a stalled range") }
+            s.tick(bus, db, mut vault)?
+            std.sys.Clock.sleep(std.time.Duration { ns: 3000000 })
+        }
+        assert s.q.prefs.mega_after > seconds() && s.q.jobs[1].failures == 0
+    } else {
+        if s.q.prefs.bandwidth > 0 {
+            let hold: u64 = if watch { 50000000000 } else { 850000000 }
+            let (age, total, slowest) = sample_limit(mut s, bus, db, mut vault, hold)?
+            let budget = age * 65536 / 1000000000
+            assert total <= budget + 16384 && total >= budget * 4 / 5
+            assert slowest >= total / (count * 2)
+            io(try std.sys.write_text("$dir/sample", "$age $total $slowest"))?
+            if change { change_limit(mut s, bus, db, mut vault)? }
+            if watch || change { s.q.prefs.bandwidth = 0; s.schedule = true }
+        }
+        wait_for_files(mut s, bus, db, mut vault)?
+    }
+    io(try std.sys.write_text("$dir/elapsed", "${std.sys.Clock.now() - start}"))?
+}
