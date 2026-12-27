@@ -11,7 +11,9 @@ test "a zero exit status alone is not consent to trash archive inputs" {
         assert !read.confirm(2, 419, 1024)
         assert !read.confirm(2, 420, 1023)
     }
-    for detail in ["Volumes = 2", "WARNINGS:", "Tail Size = 24", "Warnings: 1", "ERROR", "Size: 1024"] {
+    for detail in ["Volumes = 2", "WARNINGS:", "Tail Size = 24", "Warnings: 1", "ERROR", "Size: 1024",
+        "Warning: partial", "WARNING: trailing data", "warning: café", "wArNiNg:\ttruncated",
+        "WARNING: filename too long and its warning line already crosses the limit for decoder summary records........"] {
         let read = DecoderReport {}
         read.read(std.bytes.of_str("$detail\n$report"))
         assert !read.confirm(2, 420, 1024)

@@ -15,12 +15,15 @@ pub struct DecoderReport {
 }
 
 fn DecoderReport.finish_line(mut r: DecoderReport) {
-    if !r.ignore && !r.line.is_empty() {
+    if !r.line.is_empty() {
+        // Keep the ASCII prefix even when a warning continues with a
+        // Unicode path or a long explanation. Only trust complete totals.
         let line = (std.text.from_utf8(r.line) ?? "").trim()
-        if line == "Everything is Ok" { r.ok = true }
-        else if line.starts_with("WARNINGS:") || line.starts_with("Warnings:") ||
-            line.starts_with("Archives with Warnings:") || line.starts_with("Tail Size =") ||
-            line.starts_with("ERROR") { r.warning = true }
+        let prefix = std.text.lower(line)
+        if prefix.starts_with("warning") || prefix.starts_with("archives with warning") ||
+            prefix.starts_with("tail size =") || prefix.starts_with("error") { r.warning = true }
+        else if r.ignore { () }
+        else if line == "Everything is Ok" { r.ok = true }
         else if line.starts_with("Volumes = ") {
             if r.volumes.is_some() { r.warning = true }
             r.volumes = try std.num.parse_u64(line[10..].trim())
