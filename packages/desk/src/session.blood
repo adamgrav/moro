@@ -18,6 +18,8 @@ struct Session {
     archive_wake: u64 = 0
     passwords: Map<u64, str> = Map.new()
     unpacking: u64 = 0
+    unpack_serial: u64 = 0
+    unpack_percent: Option<u64> = .None
     locked: u64 = 0
     prompts: Vec<u64> = Vec.new()
     scanning: u64 = 0
@@ -300,7 +302,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
     // Byte counters and the inspection label only repaint visible controls.
     // Rebuilding a sorted or filtered queue is needed on structural changes.
     match event {
-        .Speed { .. } | .Checking { .. } => ()
+        .Speed { .. } | .Checking { .. } | .ExtractProgress { .. } => ()
         _ => { s.changed = true }
     }
     match move event {
@@ -352,8 +354,17 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             if bus.stopped(0) || s.scanning == 0 { let _ = bus.answers.send(.None) }
             else { s.prompt = .Some(move prompt) }
         }
+        .ExtractProgress { id, serial, percent } => {
+            // A retry can reuse a job ID. Only the current attempt may
+            // update the display, never a canceled or suspended decoder.
+            if id != 0 && s.unpacking == id && s.unpack_serial == serial && !s.blocked() && !bus.stopped(id) &&
+                percent <= 100 && percent >= (s.unpack_percent ?? 0) {
+                s.unpack_percent = .Some(percent)
+            }
+        }
         .Expanded { id } => {
             s.unpacking = 0
+            s.unpack_percent = .None
             let stopped = bus.stopped(id)
             bus.clear(id)
             if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }
@@ -362,6 +373,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
         }
         .Locked { id, issue } => {
             s.unpacking = 0
+            s.unpack_percent = .None
             let stopped = bus.stopped(id)
             bus.clear(id)
             if stopped { s.q.record_archive(db, id, "", "Extraction stopped")? }

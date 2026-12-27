@@ -7,7 +7,7 @@ fn Session.blocked(s: Session) -> bool { !s.store_error.is_empty() }
 fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { Timer, std.sys.Clock } {
     if !s.blocked() {
         for id in s.writers.items_view() { bus.interrupt(id) }
-        if s.unpacking != 0 { bus.interrupt(s.unpacking) }
+        if s.unpacking != 0 { bus.interrupt(s.unpacking); s.unpack_percent = .None }
         if s.scanning != 0 { s.stop_listing(bus) }
         s.rates.clear()
         s.interrupted.clear()

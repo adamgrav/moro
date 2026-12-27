@@ -78,9 +78,9 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
                 s.tick(bus, db, mut vault)?
             }
             let .Ok(task) = bus.tools.try_recv() else { fail fault("No extraction was scheduled") }
-            let .Expand { id, run, archive, decoder: tool, password } = task else { fail fault("Unexpected task") }
+            let .Expand { id, run, archive, decoder: tool, password, .. } = task else { fail fault("Unexpected task") }
             assert password.is_empty()
-            run.decode(tool, archive, password, { => false })?
+            run.decode(tool, archive, password, { => false }, { _ => () })?
             s.apply(bus, db, mut vault, .Expanded { id })?
         }
         let fresh = db.load(root)?
@@ -109,7 +109,7 @@ fn archive_checkpoint(root: str, mode: str, bin: str) needs { Library, Extractio
     assert s.q.jobs.len() == 1
     if (try s.remove_group(bus, db, [0])).is_ok() { fail fault("Removed a live extraction") }
     assert db.load(folder)?.jobs.len() == 1
-    run.decode(tool, archive, password, { => false })?
+    run.decode(tool, archive, password, { => false }, { _ => () })?
     let dest = "${archive.dir}/Set"
     if mode == "database-archive" {
         // Fail the last write *after* a successful rename. A retry of the

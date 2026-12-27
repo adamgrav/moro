@@ -4,7 +4,7 @@ pub shareable extern service Extract {
     fn clone_file(fd: i32, at: i32, name: std.ffi.CStr, flags: i32) -> i32 = "fclonefileat";
     fn mode(fd: i32, mode: u16) -> i32 = "fchmod";
     fn open(profile: std.ffi.CStr, bin: std.ffi.CStr, input: std.ffi.CStr, out: std.ffi.CStr, first: std.ffi.CStr, data: [u8]) -> u64 = "moro_child_open";
-    fn poll(child: u64, mut err: [u8], mut used: u64) -> i32 = "moro_child_poll";
+    fn poll(child: u64, mut err: [u8], mut used: u64, mut progress: [u8], mut count: u64) -> i32 = "moro_child_poll";
     fn close(child: u64) = "moro_child_free";
 }
 
@@ -72,7 +72,7 @@ fn valid_password(password: str) -> bool {
     password.len() < 1024 && !password.contains("\r") && !password.contains("\n") && !password.contains("\0")
 }
 
-fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool) needs { Extract, Disk, std.sys.Clock } fails { Fault } {
+fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, stopped: () -> bool, progress: u64 -> ()) needs { Extract, Disk, std.sys.Clock } fails { Fault } {
     if !valid_password(password) {
         fail fault("Unsupported archive password")
     }
@@ -86,11 +86,17 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
         defer Extract.close(child)
         let log = std.bytes.Bytes.new()
         let buf = std.bytes.Bytes.zeroed(32768)
+        let frames = std.bytes.Bytes.zeroed(32768)
+        let meter = moro.ExtractProgress {}
         loop {
             if stopped() { fail fault("Stopped") }
             let n: u64 = 0
-            let code = Extract.poll(child, mut buf.slice_mut(0, 32768), mut n)
-            if n > 0 && log.len() < 65536 { log.push_bytes(buf.view_range(0, n)) }
+            let count: u64 = 0
+            let code = Extract.poll(child, mut buf.slice_mut(0, 32768), mut n, mut frames.slice_mut(0, 32768), mut count)
+            if n > 0 && log.len() < 65536 { log.push_bytes(buf.view_range(0, std.num.min(n, 65536 - log.len()))) }
+            if meter.read(frames.view_range(0, count), std.sys.Clock.now(), code != -1) is .Some(percent) {
+                progress(percent)
+            }
             if code == 0 { return }
             if code != -1 {
                 let reason = std.text.ascii_lower_str(std.bytes.Bytes.into_str_lossy(move log))
@@ -107,7 +113,7 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, st
                 fail fault("Couldn't extract. Check the archive and all its parts.")
             }
             if Disk.space(dst) < EXTRACTION_RESERVE { fail low_space("Not enough disk space for extraction") }
-            std.sys.Clock.sleep(std.time.Duration { ns: 25000000 })
+            if n == 0 && count == 0 { std.sys.Clock.sleep(std.time.Duration { ns: 25000000 }) }
         }
     }
 }
@@ -139,7 +145,7 @@ fn inspect_tree(root: str, stopped: () -> bool) needs { Extraction } fails { Fau
     if count == 0 { fail fault("Archive is empty") }
 }
 
-fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool) needs { Extraction } fails { Fault } {
+fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: str, stopped: () -> bool, progress: u64 -> ()) needs { Extraction } fails { Fault } {
     let order = part_order(archive)?
     let name = archive.parts[order[0]].original.clone()
     let input = "${run.stage.dir}/input"
@@ -150,7 +156,7 @@ fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: s
         if stopped() { fail fault("Stopped") }
         snapshot(archive.parts[i], input, stopped)?
     }
-    decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped)?
+    decode_archive(tool, InputSet { dir: input.clone(), first: name }, output, password, stopped, progress)?
     inspect_tree(output, stopped)?
 }
 
@@ -158,6 +164,6 @@ fn Expansion.decode(run: Expansion, tool: Decoder, archive: Archive, password: s
 fn extract(tool: Decoder, archive: Archive, password: str, stopped: () -> bool) -> str needs { Extraction } fails { Fault } {
     let run = Expansion.begin(archive.dir)?
     defer run.discard()
-    run.decode(tool, archive, password, stopped)?
+    run.decode(tool, archive, password, stopped, { _ => () })?
     run.publish(archive.parts[0].original, { _ => .Ok(()) })?
 }

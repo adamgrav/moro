@@ -1,0 +1,40 @@
+namespace moro.tests
+
+test "7-Zip scan and opening phases are separate from extraction" {
+    let p = moro.ExtractProgress {}
+    assert p.read("  0M Scan /part 99%.rar\u{8}\u{8}    \u{8}100% 4096 Open\u{8} 87% Open\r", 0, false).is_none()
+    assert p.read("  0%\u{8}\u{8}    \u{8}", 1, false) == .Some(0)
+    assert p.read(" 29% 1223\u{8} 51% 2099 - 2099 98% fake.txt\u{8}", 200000000, false) == .Some(51)
+}
+
+test "all splits of the progress prefix and counter are equivalent" {
+    let line = std.bytes.of_str(" 42% 1234 - 93% name\u{8}")
+    for cut in 0..=line.len() {
+        let p = moro.ExtractProgress {}
+        let a = p.read(line[..cut], 0, false)
+        let b = p.read(line[cut..], 200000000, false)
+        assert (a == .Some(42) && b.is_none()) || (b == .Some(42) && a.is_none())
+    }
+}
+
+test "a filename, malformed field or arbitrary bytes cannot become a percentage" {
+    let p = moro.ExtractProgress {}
+    assert p.read("file 60%\n0012%\r999%\r101%\r-2%\r23%0\r0.5%\r23% ????\r   9%\r", 0, false).is_none()
+    assert p.read([255, 0, 49, 37, 13], 1, false).is_none()
+    assert p.read(" 11% - entry", 2, false) == .Some(11)
+    for _ in 0..100 { assert p.read("42% 95% 100% - name", 200000000, false).is_none() }
+    assert p.read("\r 21%\r", 300000000, false) == .Some(21)
+}
+
+test "extraction samples coalesce and never regress or imply completion" {
+    let p = moro.ExtractProgress {}
+    assert p.read("1%\r", 10, false) == .Some(1)
+    assert p.read("2%\r13%\r9%\r", 11, false).is_none()
+    assert p.read("", 125000009, false).is_none()
+    assert p.read("", 125000010, false) == .Some(13)
+    assert p.read("12%\r13%\r", 300000000, false).is_none()
+    assert p.read(" 25%", 400000000, false).is_none()
+    assert p.read("", 400000000, true) == .Some(25)
+    assert p.read("", 500000000, true).is_none()
+    assert p.read("100%\r", 600000000, true) == .Some(100)
+}

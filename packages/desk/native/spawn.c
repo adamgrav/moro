@@ -15,8 +15,8 @@
 
 typedef struct {
     pid_t pid;
-    int err;
-    int waited;
+    int err, progress;
+    int waited, result, drains;
 } Child;
 
 static void reap(Child *c) {
@@ -29,6 +29,7 @@ static void reap(Child *c) {
 void moro_child_free(Child *c) {
     reap(c);
     close(c->err);
+    close(c->progress);
     free(c);
 }
 
@@ -74,23 +75,24 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
     snprintf(dst, sizeof dst, "OUT=%s", out);
     snprintf(output, sizeof output, "-o%s", out);
     char *args[] = {"/usr/bin/sandbox-exec", "-D", app, "-D", src, "-D", dst, "-f",
-        (char *)profile, (char *)bin, "x", "-y", "-aou", "-bso0", "-bsp0",
+        (char *)profile, (char *)bin, "x", "-y", "-aou", "-bso0", "-bsp1",
         "-bse2", "-snl-", "-snh-", "-spd", "-mmt=2", output, "--", (char *)first, NULL};
     char *env[] = {"LANG=en_US.UTF-8", NULL};
     Child *c = calloc(1, sizeof(*c));
     if (!c) return NULL;
-    int in[2] = {-1,-1}, err[2] = {-1,-1};
+    int in[2] = {-1,-1}, err[2] = {-1,-1}, progress[2] = {-1,-1};
     posix_spawn_file_actions_t actions = NULL;
     posix_spawnattr_t attr = NULL;
     int ok = 0, guard = -1;
-    if (pipe(in) || pipe(err) || (guard = lock_output(out)) < 0 ||
+    if (pipe(in) || pipe(err) || pipe(progress) || (guard = lock_output(out)) < 0 ||
         fcntl(err[0], F_SETFL, O_NONBLOCK) < 0 ||
+        fcntl(progress[0], F_SETFL, O_NONBLOCK) < 0 ||
         write(in[1], input, len) != (ssize_t)len ||
         posix_spawnattr_init(&attr) ||
         posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) ||
         posix_spawn_file_actions_init(&actions) ||
         posix_spawn_file_actions_adddup2(&actions, in[0], STDIN_FILENO) ||
-        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0) ||
+        posix_spawn_file_actions_adddup2(&actions, progress[1], STDOUT_FILENO) ||
         posix_spawn_file_actions_adddup2(&actions, err[1], STDERR_FILENO) ||
         posix_spawn_file_actions_adddup2(&actions, guard, 3) ||
         chdir_action(&actions, out)) goto end;
@@ -98,26 +100,43 @@ Child *moro_child_open(const char *profile, const char *bin, const char *source,
 end:
     if (actions) posix_spawn_file_actions_destroy(&actions);
     if (attr) posix_spawnattr_destroy(&attr);
-    close(in[0]); close(in[1]); close(err[1]);
+    close(in[0]); close(in[1]); close(err[1]); close(progress[1]);
     if (guard >= 0) close(guard);
     if (!ok) {
         close(err[0]);
+        close(progress[0]);
         free(c);
         return NULL;
     }
     c->err = err[0];
+    c->progress = progress[0];
     return c;
 }
 
-// >=0 is a final exit status, -1 is running, -2 is a process error.
-int moro_child_poll(Child *c, uint8_t *buf, size_t len, size_t *written) {
-    *written = 0;
-    int status;
-    pid_t got = waitpid(c->pid, &status, WNOHANG);
-    int saved = errno;
-    ssize_t n = read(c->err, buf, len);
-    if (n > 0) *written = (size_t)n;
-    if (!got || (got < 0 && saved == EINTR)) return -1;
-    c->waited = 1;
-    return got > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -2;
+static int read_pipe(int fd, uint8_t *buf, size_t len, size_t *written) {
+    ssize_t n;
+    do { n = read(fd, buf, len); } while (n < 0 && errno == EINTR);
+    *written = n > 0 ? (size_t)n : 0;
+    return n < 0 && errno != EAGAIN && errno != EWOULDBLOCK;
+}
+
+// Drain both streams once per turn so a full pipe cannot starve the other
+// or keep Blood from observing cancellation. Never wait for an inherited
+// writer at EOF. After reaping, bound the final drain to four turns.
+// >=0 is a final exit status, -1 is running or draining, -2 is an error.
+int moro_child_poll(Child *c, uint8_t *err, size_t len, size_t *written,
+                    uint8_t *progress, size_t cap, size_t *count) {
+    if (!c->waited) {
+        int status;
+        pid_t got = waitpid(c->pid, &status, WNOHANG);
+        if (got > 0 || (got < 0 && errno != EINTR)) {
+            c->waited = 1;
+            c->result = got > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -2;
+        }
+    }
+    int error = read_pipe(c->err, err, len, written);
+    if (read_pipe(c->progress, progress, cap, count) || error) return -2;
+    if (!c->waited) return -1;
+    if ((*written || *count) && ++c->drains < 4) return -1;
+    return c->result;
 }

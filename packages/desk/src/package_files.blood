@@ -98,8 +98,10 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, i: u64, password: str) ->
     if !password.is_empty() { secret = password.clone() }
     s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id
+    s.unpack_serial += 1
+    s.unpack_percent = .None
     s.changed = true
-    let _ = bus.tools.send(.Expand { id, run, archive, decoder: s.decoder.clone(), password: secret })
+    let _ = bus.tools.send(.Expand { id, serial: s.unpack_serial, run, archive, decoder: s.decoder.clone(), password: secret })
     true
 }
 
