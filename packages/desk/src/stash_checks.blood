@@ -337,6 +337,121 @@ fn check_repeat_cancel(path: str) needs { Library, Work } fails { Fault } {
     assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// A refresh temporarily has its own Checking row. A late reply cannot
+// bring back a removed share. Undo restores only the original bookmarks.
+fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/remove-refresh.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let first = Item { name: "Frame.png", host: "mega.nz", path: "Prints/North", size: 10, refresh: link.clone(),
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let second = first.clone()
+    second.source.id = "File0002"
+    second.path = "Prints/South"
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
+    s.q.organize(db, s.q.stash[0].token(), "Plates", "", true)?
+    let one = s.q.stash[0].id
+    let two = s.q.stash[1].id
+    let all: Set<u64> = Set.new()
+    let _ = all.insert(one)
+    let _ = all.insert(two)
+    s.retry_saved(bus, db, mut vault, 0)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing refresh") }
+    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    assert links.len() == 1 && links[0] == link
+    // A failed commit must not touch the live inspection.
+    db.run(c"CREATE TRIGGER reject_remove BEFORE DELETE ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    assert (try s.unstash(bus, db, all)).is_err()
+    assert !bus.stopped(0) && db.load(path)?.stash.len() == 3 && s.undo.is_empty()
+    db.run(c"DROP TRIGGER reject_remove")?
+    s.unstash(bus, db, all)?
+    let stopped = bus.stopped(0)
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), second.clone()], errors: Vec.new() })
+    s.tick(bus, db, mut vault)?
+    let gone = db.load(path)?
+    assert gone.stash.is_empty() && gone.cards.is_empty()
+    assert stopped && s.undo.len() == 2 && gone.jobs.is_empty() && bus.jobs.len() == 0
+    s.restore(db)?
+    s.tick(bus, db, mut vault)?
+    let saved = db.load(path)?
+    assert saved.stash.len() == 2 && saved.stash[0].id == one && saved.stash[1].id == two
+    assert saved.card(saved.stash[0]).title == "Plates" && saved.card(saved.stash[1]).pinned
+    assert saved.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+
+    // Removing only the visible child leaves the other bookmark. Let the
+    // refresh recover that unavailable sibling at its original ID.
+    fixture_listing(mut s, bus, db, mut vault, link, [first.clone()])?
+    assert s.q.stash[1].state == .Blocked
+    s.retry_saved(bus, db, mut vault, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing partial refresh") }
+    let partial: Set<u64> = Set.new()
+    let _ = partial.insert(one)
+    s.unstash(bus, db, partial)?
+    assert !bus.stopped(0) && s.scanning != 0
+    s.scan_done(bus, db, mut vault, Batch { items: [second.clone()], errors: Vec.new() })
+    assert s.q.stash.len() == 1 && s.q.stash[0].id == two && s.q.stash[0].state == .Ready
+    s.restore(db)?
+
+    // A refresh waiting behind a different subtree is removed without
+    // interrupting the other inspection or swallowing its failure.
+    let other = "$link/folder/Folder02"
+    s.inspect(bus, db, mut vault, other, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing subtree inspection") }
+    let active = s.scanning
+    s.retry_saved(bus, db, mut vault, 0)?
+    assert s.q.stash.len() == 4 && bus.tools.len() == 0
+    s.unstash(bus, db, all)?
+    let waiting = db.load(path)?
+    assert waiting.stash.len() == 1 && waiting.stash[0].batch == active && !bus.stopped(0)
+    let failed = Batch { items: Vec.new(), errors: Vec.new() }
+    failed.miss(other, "Try again later")
+    s.scan_done(bus, db, mut vault, move failed)
+    s.tick(bus, db, mut vault)?
+    assert s.q.stash.len() == 1 && s.q.stash[0].issue == "Try again later" && bus.tools.len() == 0
+    let blocked = s.q.stash[0].id
+    s.restore(db)?
+
+    // Even the exact same URL can be a replacement proposed for that
+    // other failed bookmark. Its owner was not removed.
+    s.inspect(bus, db, mut vault, link, false, blocked)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing replacement") }
+    s.unstash(bus, db, all)?
+    assert !bus.stopped(0) && s.q.stash.len() == 2 && s.q.stash[1].replaces == blocked
+    let failure = Batch { items: Vec.new(), errors: Vec.new() }
+    failure.miss(link, "Try again later")
+    s.scan_done(bus, db, mut vault, move failure)
+    s.tick(bus, db, mut vault)?
+    let end = db.load(path)?
+    assert end.stash.len() == 1 && end.stash[0].id == blocked && end.stash[0].state == .Blocked
+    assert vault.open(blocked, end.stash[0].sealed)?.url == other
+    assert end.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+
+    // Interrupting a mixed review discards its stale reply. Only the
+    // surviving subtree may be resubmitted and shown for review.
+    s.restore(db)?
+    s.inspect(bus, db, mut vault, "$link\n$other", true, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing mixed inspection") }
+    s.unstash(bus, db, all)?
+    assert bus.stopped(0) && s.undo.len() == 2
+    let late = Batch { items: Vec.new(), errors: Vec.new() }
+    late.miss(link, "Try again later")
+    s.scan_done(bus, db, mut vault, move late)
+    s.tick(bus, db, mut vault)?
+    let .Ok(retry) = bus.tools.try_recv() else { fail fault("Missing remaining inspection") }
+    let .Inspect { links: rest } = retry else { fail fault("Expected inspection") }
+    assert rest.len() == 1 && rest[0] == other
+    second.refresh = other.clone()
+    s.scan_done(bus, db, mut vault, Batch { items: [second], errors: Vec.new() })
+    let .Some(review) = s.result else { fail fault("Missing remaining review") }
+    assert review.items.len() == 1 && review.items[0].refresh == other
+    assert db.load(path)?.stash.len() == 1 && s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     let db = Store.open("$path/listings.db")?
     defer Store.close(move db)
@@ -595,6 +710,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_retry_undo(path)?
     check_inspection_edits(path)?
     check_repeat_cancel(path)?
+    check_remove_refresh(path)?
     check_share_refresh(path)?
     check_import_feedback(path)?
     let file = "$path/stash.db"

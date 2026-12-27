@@ -543,15 +543,32 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     if review && !batch.items.is_empty() { s.result = .Some(move batch) }
 }
 
+// The listing digest includes the exact link, key and subtree. Even an
+// unavailable or filtered-out sibling keeps that share's refresh alive.
+fn Queue.removed_listings(q: Queue, ids: Set<u64>) -> Set<str> {
+    let gone: Set<str> = Set.new()
+    for entry in q.stash {
+        if !entry.listing.is_empty() && ids.contains(entry.id) { let _ = gone.insert_str_view(entry.listing) }
+    }
+    for entry in q.stash {
+        if gone.is_empty() { break }
+        if !entry.listing.is_empty() && !ids.contains(entry.id) { let _ = gone.remove(entry.listing) }
+    }
+    move gone
+}
+
 // Undo holds only sealed rows. A second edit replaces the undo slot.
 fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { SQL, Timer } fails { Fault } {
     let removed: Vec<Saved> = Vec.new()
     let drop: Set<u64> = Set.new()
     let interrupt = false
+    let gone = if s.check_pending { s.q.removed_listings(ids) } else { Set.new() }
     for entry in s.q.stash {
-        // Retrying a failed link creates a temporary Checking row. Cancel
-        // it in the same commit, even if it is waiting behind a challenge.
-        let dependent = entry.state == .Checking && entry.replaces != 0 && ids.contains(entry.replaces)
+        // Retire a refresh with the last bookmark in the same commit.
+        // A proposed replacement belongs only to its own failed row.
+        let dependent = entry.state == .Checking && (if entry.replaces != 0 {
+            ids.contains(entry.replaces)
+        } else { gone.contains(entry.fingerprint) })
         if !dependent && !ids.contains(entry.id) { continue }
         let _ = drop.insert(entry.id)
         if entry.state == .Checking && s.scanning == entry.batch { interrupt = true }
