@@ -1,0 +1,54 @@
+namespace moro
+
+fn push_span(mut out: str, lo: u64, hi: u64) {
+    std.text.push_u64(mut out, lo)
+    if lo != hi {
+        out.push("–")
+        std.text.push_u64(mut out, hi)
+    }
+}
+
+/// Compact list of absent volume numbers in 1..=max(expected, highest present).
+pub fn missing_parts(numbers: [u64], expected: u64) -> str {
+    let present = Vec.new<u64>()
+    let highest: u64 = 0
+    for n in numbers {
+        if n == 0 { continue }
+        present.push(n)
+        if n > highest { highest = n }
+    }
+    let limit = std.num.max(expected, highest)
+    present.sort()
+    let out = ""
+    let next: u64 = 1
+    let runs: u64 = 0
+    let capped = false
+    let at_end = false
+    for p in present {
+        if p < next { continue }
+        if p > next {
+            if runs == 4 {
+                capped = true
+                break
+            }
+            if runs > 0 { out.push(", ") }
+            push_span(mut out, next, p - 1)
+            runs += 1
+        }
+        if p == std.u64.MAX {
+            at_end = true
+            break
+        }
+        next = p + 1
+    }
+    if !capped && !at_end && next <= limit {
+        if runs == 4 {
+            capped = true
+        } else {
+            if runs > 0 { out.push(", ") }
+            push_span(mut out, next, limit)
+        }
+    }
+    if capped { out.push(", …") }
+    out
+}

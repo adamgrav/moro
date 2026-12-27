@@ -1,0 +1,58 @@
+namespace moro.tests
+
+test "zero rate grants any request without a budget" {
+    let p = moro.Pace {}
+    assert p.take(10, 0, 999999) == 999999
+    assert p.take(20, 0, 0) == 0
+    assert p.take(30, 0, std.u64.MAX) == std.u64.MAX
+}
+
+test "first grant is bounded by the burst and later grants refill it" {
+    let p = moro.Pace {}
+    assert p.take(1000000000, 65536, 1000000) == 16384
+    assert p.take(1000000000, 65536, 1) == 0
+    assert p.take(1125000000, 65536, 1000000) == 8192
+    assert p.take(1125000000, 65536, 1) == 0
+    assert p.take(1375000000, 65536, 1000000) == 16384
+}
+
+test "burst capacity is capped for high rates" {
+    let p = moro.Pace {}
+    assert p.take(0, 2147483648, 1048576) == 262144
+    assert p.take(0, 2147483648, 1) == 0
+    assert p.take(200000000, 2147483648, 1048576) == 262144
+}
+
+test "frequent polling keeps sub-byte credit" {
+    let p = moro.Pace {}
+    p.take(0, 65536, 16384)
+    let got: u64 = 0
+    for i in 1..=16 {
+        let grant = p.take(i * 1000, 65536, 1)
+        if i < 16 { assert grant == 0 } else { assert grant == 1 }
+        got += grant
+    }
+    assert got == 1
+}
+
+test "rate changes reset the bucket to a fresh burst" {
+    let p = moro.Pace {}
+    p.take(0, 65536, 16384)
+    assert p.take(100000000, 65536, 1000000) == 6553
+    assert p.take(100000000, 131072, 1000000) == 32768
+    assert p.take(100000000, 131072, 1) == 0
+    assert p.take(100000000, 0, 1000000) == 1000000
+    assert p.take(200000000, 131072, 1000000) == 32768
+}
+
+test "extreme gaps saturate and backwards time adds nothing" {
+    let p = moro.Pace {}
+    p.take(0, 2147483648, 262144)
+    assert p.take(std.u64.MAX, 2147483648, 1048576) == 262144
+    assert p.take(std.u64.MAX, 2147483648, 1) == 0
+    let q = moro.Pace {}
+    assert q.take(1000, 65536, 16384) == 16384
+    assert q.take(500, 65536, 1) == 0
+    assert q.take(250000999, 65536, 1000000) == 16383
+    assert q.take(250000999, 65536, 1) == 0
+}

@@ -1,0 +1,22 @@
+namespace moro
+
+const MAX_LABEL_SCALARS: u64 = 96
+const MAX_LABEL_BYTES: u64 = 256
+
+/// Trim and validate a display label; an empty result clears the label.
+pub fn library_label(value: str) -> Option<str> {
+    let label = value.trim()
+    if label.len() > MAX_LABEL_BYTES { return .None }
+    if label == "." || label == ".." { return .None }
+    let scalars: u64 = 0
+    for c in label.chars() {
+        scalars += 1
+        if scalars > MAX_LABEL_SCALARS { return .None }
+        if c < 32 || (c >= 127 && c <= 159) || c == '/' || c == '\\' ||
+            (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) ||
+            c == 0x200e || c == 0x200f || c == 0x061c {
+            return .None
+        }
+    }
+    .Some(label)
+}

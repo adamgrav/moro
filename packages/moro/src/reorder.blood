@@ -1,0 +1,27 @@
+namespace moro
+
+// Positions refer to stable IDs, never filtered row numbers. Move a selection
+// in queue order. A drop into the selection or onto a stale row is a no-op.
+pub fn reposition(order: [u64], selected: Set<u64>, before: Option<u64>) -> Vec<u64> {
+    let output = Vec.with_capacity<u64>(order.len())
+    let split = order.len()
+    if before is .Some(target) {
+        for i in 0..order.len() {
+            if order[i] == target { split = i; break }
+        }
+        if split == order.len() || selected.contains(target) {
+            for id in order { output.push(id) }
+            return output
+        }
+    }
+    for i in 0..split {
+        if !selected.contains(order[i]) { output.push(order[i]) }
+    }
+    for id in order {
+        if selected.contains(id) { output.push(id) }
+    }
+    for i in split..order.len() {
+        if !selected.contains(order[i]) { output.push(order[i]) }
+    }
+    output
+}

@@ -1,0 +1,61 @@
+namespace moro
+
+priv const NANOS: u64 = 1000000000
+priv const MIN_RATE: u64 = 65536
+priv const MAX_RATE: u64 = 2147483648
+priv const MAX_BURST: u64 = 262144
+
+// Shared token bucket for aggregate pacing. The caller serializes access and
+// supplies monotonic nanosecond timestamps. Rate 0 is unlimited.
+@derive(Copy)
+pub struct Pace {
+    last: u64 = 0
+    rate: u64 = 0
+    tokens: u64 = 0
+    fraction: u64 = 0
+    ready: bool = false
+}
+
+pub fn Pace.take(mut p: Pace, now: u64, rate: u64, wanted: u64) -> u64 {
+    if rate == 0 {
+        p.ready = true
+        p.rate = 0
+        p.last = now
+        p.tokens = 0
+        p.fraction = 0
+        return wanted
+    }
+    let normalized = if rate < MIN_RATE {
+        MIN_RATE
+    } else if rate > MAX_RATE {
+        MAX_RATE
+    } else {
+        rate
+    }
+    let burst = std.num.min(normalized / 4, MAX_BURST)
+    if !p.ready || p.rate != normalized {
+        p.ready = true
+        p.rate = normalized
+        p.last = now
+        p.tokens = burst
+        p.fraction = 0
+    } else if now > p.last {
+        // One second always fills any supported burst. Capping elapsed keeps
+        // the nanosecond-rate product within u64 for extreme gaps.
+        let elapsed = std.num.min(now - p.last, NANOS)
+        p.last = now
+        let numerator = elapsed * normalized + p.fraction
+        let added = numerator / NANOS
+        let fraction = numerator % NANOS
+        if p.tokens >= burst || added >= burst - p.tokens {
+            p.tokens = burst
+            p.fraction = 0
+        } else {
+            p.tokens += added
+            p.fraction = fraction
+        }
+    }
+    let granted = std.num.min(wanted, p.tokens)
+    p.tokens -= granted
+    granted
+}

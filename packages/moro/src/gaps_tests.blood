@@ -1,0 +1,35 @@
+namespace moro.tests
+
+test "lists absent parts in order and collapses consecutive gaps" {
+    assert(moro.missing_parts([1, 3, 8, 10], 10) == "2, 4–7, 9")
+    assert(moro.missing_parts([1, 2, 3], 5) == "4–5")
+    assert(moro.missing_parts([], 3) == "1–3")
+    assert(moro.missing_parts([2], 0) == "1")
+}
+
+test "ignores duplicates and zero and returns empty when complete" {
+    assert(moro.missing_parts([0, 1, 1, 2, 0, 3], 3) == "")
+    assert(moro.missing_parts([1, 3, 3, 5], 5) == "2, 4")
+    assert(moro.missing_parts([], 0) == "")
+    assert(moro.missing_parts([0, 0], 0) == "")
+}
+
+test "uses the highest present part when it exceeds expected" {
+    assert(moro.missing_parts([4], 1) == "1–3")
+    assert(moro.missing_parts([1, 4], 1) == "2–3")
+    assert(moro.missing_parts([1], 0) == "")
+}
+
+test "caps printed runs at four and marks the rest" {
+    assert(moro.missing_parts([1, 3, 5, 7, 9, 11], 11) == "2, 4, 6, 8, …")
+    assert(moro.missing_parts([1, 3, 5, 9, 11], 12) == "2, 4, 6–8, 10, …")
+    assert(moro.missing_parts([1, 3, 5, 7, 9], 9) == "2, 4, 6, 8")
+}
+
+test "handles u64 extremes without iterating across the range" {
+    assert(moro.missing_parts([1], std.u64.MAX) == "2–18446744073709551615")
+    assert(moro.missing_parts([std.u64.MAX], 0) == "1–18446744073709551614")
+    assert(moro.missing_parts([1, std.u64.MAX], 1) == "2–18446744073709551614")
+    assert(moro.missing_parts([std.u64.MAX, std.u64.MAX], std.u64.MAX) == "1–18446744073709551614")
+    assert(moro.missing_parts([], std.u64.MAX) == "1–18446744073709551615")
+}

@@ -1,0 +1,62 @@
+namespace moro.tests
+
+fn label_repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _i in 0..n {
+        out.push(s)
+    }
+    out
+}
+
+test "trims outer whitespace and allows clearing" {
+    assert moro.library_label("  Research  ") == .Some("Research")
+    assert moro.library_label("\t\nPapers\r") == .Some("Papers")
+    assert moro.library_label("") == .Some("")
+    assert moro.library_label("   \t\n") == .Some("")
+}
+
+test "keeps unicode punctuation and inner spaces without normalization" {
+    let mixed = "日本 語 — café! (v2)"
+    assert moro.library_label("  ${mixed}  ") == .Some(mixed)
+    let decomposed = "e\u{301}"
+    assert moro.library_label(decomposed) == .Some(decomposed.clone())
+    assert moro.library_label(decomposed) != moro.library_label("é")
+}
+
+test "rejects separators and dot traversal" {
+    assert moro.library_label("a/b") == .None
+    assert moro.library_label("a\\b") == .None
+    assert moro.library_label("/") == .None
+    assert moro.library_label(" . ") == .None
+    assert moro.library_label(" .. ") == .None
+    assert moro.library_label(".hidden") == .Some(".hidden")
+    assert moro.library_label("...") == .Some("...")
+}
+
+test "rejects control and bidirectional marks" {
+    assert moro.library_label("a\u{0}b") == .None
+    assert moro.library_label("a\u{1f}b") == .None
+    assert moro.library_label("a\u{7f}b") == .None
+    assert moro.library_label("a\u{85}b") == .None
+    assert moro.library_label("a\u{61c}b") == .None
+    assert moro.library_label("a\u{200e}b") == .None
+    assert moro.library_label("a\u{200f}b") == .None
+    assert moro.library_label("a\u{2028}b") == .None
+    assert moro.library_label("a\u{202a}b") == .None
+    assert moro.library_label("a\u{202e}b") == .None
+    assert moro.library_label("a\u{2066}b") == .None
+    assert moro.library_label("a\u{2069}b") == .None
+}
+
+test "bounds scalar count and utf8 bytes after trimming" {
+    let max_scalars = label_repeated("x", 96)
+    assert moro.library_label(max_scalars) == .Some(max_scalars.clone())
+    assert moro.library_label("  ${max_scalars}  ") == .Some(max_scalars.clone())
+    assert moro.library_label(label_repeated("x", 97)) == .None
+    let bytes_ok = "${label_repeated("€", 85)}a"
+    assert(bytes_ok.len() == 256)
+    assert moro.library_label(bytes_ok) == .Some(bytes_ok.clone())
+    assert moro.library_label("${bytes_ok}b") == .None
+    assert moro.library_label(label_repeated("é", 96)) == .Some(label_repeated("é", 96))
+    assert moro.library_label(label_repeated("é", 97)) == .None
+}

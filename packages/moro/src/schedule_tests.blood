@@ -1,0 +1,53 @@
+namespace moro.tests
+
+test "schedule windows include start, exclude end and wrap midnight" {
+    let day = moro.Schedule { start: 540, end: 1020 }
+    assert !day.allows(539) && day.wait_minutes(539) == 1
+    assert day.allows(540) && day.wait_minutes(540) == 0
+    assert day.allows(1019) && !day.allows(1020)
+    assert day.wait_minutes(1020) == 960 && day.wait_minutes(1439) == 541
+
+    let night = moro.Schedule { start: 1320, end: 360 }
+    assert night.allows(1320) && night.allows(1439)
+    assert night.allows(0) && night.allows(359) && !night.allows(360)
+    assert !night.allows(1319) && night.wait_minutes(1319) == 1
+    assert night.wait_minutes(360) == 960
+}
+
+test "equal or out-of-range schedules are disabled without trapping" {
+    let off = moro.Schedule { start: 60, end: 60 }
+    assert off.allows(0) && off.allows(1439) && off.wait_minutes(700) == 0
+    let bad_start = moro.Schedule { start: 1440, end: 60 }
+    let bad_end = moro.Schedule { start: 60, end: 1440 }
+    let huge = moro.Schedule { start: std.u64.MAX, end: std.u64.MAX }
+    for s in [bad_start, bad_end, huge] {
+        assert s.allows(0) && s.allows(1439) && s.wait_minutes(1439) == 0
+    }
+    let day = moro.Schedule { start: 540, end: 1020 }
+    assert day.allows(1440) && day.allows(std.u64.MAX) && day.wait_minutes(std.u64.MAX) == 0
+}
+
+test "clock parser accepts ASCII H:MM and HH:MM with outer whitespace" {
+    assert moro.parse_clock("0:00") == .Some(0)
+    assert moro.parse_clock("7:05") == .Some(425)
+    assert moro.parse_clock(" 07:05 ") == .Some(425)
+    assert moro.parse_clock("\t23:59\r\n") == .Some(1439)
+    assert moro.parse_clock("00:00") == .Some(0)
+}
+
+test "clock parser rejects invalid syntax, ranges and non-ASCII digits" {
+    for text in ["", "  ", "7:5", "7:005", "007:05", "12:3", ":00", "12:00:00",
+                 "12:00x", "1 2:00", "24:00", "23:60", "\u{ff12}3:59", "\u{a0}7:05"] {
+        assert moro.parse_clock(text) == .None
+    }
+}
+
+test "clock text pads hours and minutes and rejects out-of-range minutes" {
+    assert moro.clock_text(0) == "00:00"
+    assert moro.clock_text(59) == "00:59"
+    assert moro.clock_text(60) == "01:00"
+    assert moro.clock_text(540) == "09:00"
+    assert moro.clock_text(1439) == "23:59"
+    assert moro.clock_text(1440) == ""
+    assert moro.clock_text(std.u64.MAX) == ""
+}

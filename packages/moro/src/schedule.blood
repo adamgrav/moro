@@ -1,0 +1,58 @@
+namespace moro
+
+@derive(Copy)
+pub struct Schedule {
+    pub start: u64
+    pub end: u64
+}
+
+pub fn Schedule.allows(s: Schedule, minute: u64) -> bool {
+    if s.start >= 1440 || s.end >= 1440 || s.start == s.end || minute >= 1440 { return true }
+    if s.start < s.end { return minute >= s.start && minute < s.end }
+    minute >= s.start || minute < s.end
+}
+
+pub fn Schedule.wait_minutes(s: Schedule, minute: u64) -> u64 {
+    if s.allows(minute) { return 0 }
+    if s.start > minute { return s.start - minute }
+    1440 - minute + s.start
+}
+
+priv fn clock_space(b: u8) -> bool {
+    b == ' ' || (b >= 9 && b <= 13)
+}
+
+pub fn parse_clock(text: str) -> Option<u64> {
+    let first = 0
+    let last = text.len()
+    while first < last && clock_space(text.byte(first)) { first += 1 }
+    while last > first && clock_space(text.byte(last - 1)) { last -= 1 }
+    let s = text[first..last]
+    let len = s.len()
+    if len != 4 && len != 5 { return .None }
+    let colon = len - 3
+    if s.byte(colon) != ':' { return .None }
+    let hour: u64 = 0
+    let i: u64 = 0
+    while i < colon {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return .None }
+        hour = hour * 10 + (b - '0').to_u64()
+        i += 1
+    }
+    let b1 = s.byte(colon + 1)
+    let b2 = s.byte(colon + 2)
+    if b1 < '0' || b1 > '9' || b2 < '0' || b2 > '9' { return .None }
+    let minute = (b1 - '0').to_u64() * 10 + (b2 - '0').to_u64()
+    if hour >= 24 || minute >= 60 { return .None }
+    .Some(hour * 60 + minute)
+}
+
+priv fn clock_two(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+pub fn clock_text(minute: u64) -> str {
+    if minute >= 1440 { return "" }
+    "${clock_two(minute / 60)}:${clock_two(minute % 60)}"
+}
