@@ -77,6 +77,18 @@ fn Location.check(place: Location, path: str) -> Location needs { Disk } fails {
     current
 }
 
+// Picking and applying are separate events. The user can retry in the
+// current sheet or selection, before any work has been queued.
+fn Location.picked(place: Location, path: str) -> Location needs { Disk } fails { Fault } {
+    match move (try place.check(path)) {
+        .Ok(found) => found
+        .Err(reason) => {
+            if reason.reason == .Volume { fail fault("The selected folder moved or is unavailable. Reconnect it or choose another folder.") }
+            fail reason
+        }
+    }
+}
+
 // Device numbers can change after a volume is remounted. Rebind only on a
 // positive UUID and directory match. Stage checks still require the original
 // inode of each directory and file and a single link for regular files.

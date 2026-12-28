@@ -74,6 +74,8 @@ Retry timers use [elapsed time including system sleep](https://developer.apple.c
 
 [Destination identity](../packages/desk/src/location.blood) combines the chosen directory’s inode with the volume UUID. Where no UUID is available, the original device number must still match. A remount can change that number. If Moro cannot identify the original location, reconnect it at its original path or re-add the link to a new destination. A mount event can prompt an early recheck. Otherwise disk and missing-folder waits retry after a minute. A missing root also defers other queued work for that folder. Each admission checks the directory again.
 
+A fresh folder choice may go stale while Stash, Quick Review or Settings is open. The app checks its identity again when the user confirms. If the folder moved, went away or was replaced, the selection stays editable, saved destinations stay intact and no new job is committed. A previously saved location may still wait for reconnection. Unrelated Settings edits do not require a missing extraction disk.
+
 If SQLite cannot commit a change because storage is unavailable, the [queue owner](../packages/desk/src/journal_guard.blood) stops admitting work and signals active writers. It drains their replies, retains new provider delays in memory and reloads committed records after 30 seconds or **Retry Now**. A forced quit before storage recovers can lose information that could never be committed. Existing partials and recorded publication intent still go through recovery.
 
 ### Optional activity and alerts

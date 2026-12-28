@@ -72,7 +72,9 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
     // An empty override honors each import's own destination. Only use the
     // global folder for entries with no preference, even in a mixed selection.
     let folder = if destination.is_empty() { q.prefs.destination.clone() } else { destination.clone() }
-    let root = if selected.inode != 0 { selected.clone() }
+    // A new choice must still identify the picked folder before we move
+    // bookmarks or overwrite a card. Saved destinations may wait for remount.
+    let root = if selected.inode != 0 { selected.picked(folder)? }
         else if folder == q.prefs.destination { q.prefs.root.clone() }
         else { Location {} }
     let seen = q.in_downloads()

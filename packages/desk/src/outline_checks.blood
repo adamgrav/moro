@@ -26,6 +26,17 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     assert db.load("")?.stash.len() == 4 && ui.list.picked == 1
     ui.click(mut s, bus, db, mut vault, CHOOSE + 1)?
     assert ui.sheet.keep[1] && !ui.sheet.keep[0]
+    let folder = "${s.q.prefs.destination}/Review"
+    io(try std.sys.Fs.create_dir(folder))?
+    ui.sheet.destination = folder.clone()
+    ui.sheet.root = Location.read(folder)?
+    io(try std.sys.Fs.rename(folder, "${s.q.prefs.destination}/Relocated"))?
+    match move (try ui.click(mut s, bus, db, mut vault, ACCEPT)) {
+        .Err(reason) => assert reason.message.starts_with("The selected folder")
+        .Ok(_) => fail fault("Accepted a missing folder")
+    }
+    assert s.result.is_some() && ui.sheet.mode == .Review && ui.sheet.keep[1]
+    assert db.load("")?.jobs.len() == 1 && db.load("")?.stash.len() == 4 && bus.jobs.len() == 0
     assert get(ui.sheet.submit, c"keyEquivalentModifierMask") & 1048576 != 0
     // A search or password edit cannot start an accidental transfer.
     set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.input)

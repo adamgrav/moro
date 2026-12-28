@@ -298,7 +298,8 @@ fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
     p.automatic = setting(p.pane, 0.0, "Extract completed RAR, 7z and ZIP archives", prefs.automatic)
     caption(p.pane, frame(26.0, 45.0, 320.0, 22.0), "Extraction folder", 13.0, 0.18, t.ink)
     p.output = prefs.extract_to.clone()
-    p.output_root = prefs.extract_root.clone()
+    // Like the download picker, output_root represents a new selection.
+    // Other settings stay editable while a previously chosen disk is away.
     symbol(p.pane, frame(25.0, 70.0, 23.0, 33.0), "folder", 15.0, 0.12, t.dim)
     p.output_label = label(p.pane, frame(54.0, 77.0, 243.0, 22.0),
         if p.output.is_empty() { "Next to each archive" } else { p.output.clone() }, 13.0, 0.0, t.ink)

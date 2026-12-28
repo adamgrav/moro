@@ -544,7 +544,28 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     let filtered = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true, collection: "Albums" }
     filtered.refresh(current)
     assert filtered.imports == 1 && filtered.pinned.len() == 3 && filtered.indices.len() == 3
+    // A folder chosen for this batch can disappear before Download. Neither
+    // a missing folder nor a replacement at that path may replace Albums.
+    let temporary = "$path/Temporary"
+    io(try std.sys.Fs.create_dir(temporary))?
+    let explicit = Location.read(temporary)?
+    io(try std.sys.Fs.rename(temporary, "$path/Moved"))?
+    assert (try s.start_saved(db, mut vault, fresh, temporary, explicit)).is_err()
+    io(try std.sys.Fs.create_dir(temporary))?
+    assert !explicit.same(Location.read(temporary)?)
+    assert (try s.start_saved(db, mut vault, fresh, temporary, explicit)).is_err()
+    let unchanged = db.load(path)?
+    assert unchanged.jobs.len() == 1 && s.q.jobs.len() == 1
+    assert unchanged.stash.len() == 3 && s.q.stash.len() == 3
+    assert unchanged.card(unchanged.stash[2]).destination == folder
+    assert s.q.card(s.q.stash[2]).root.same(root)
+    assert unchanged.card(unchanged.stash[2]).pinned
+    // Existing choices may queue for a disk that is currently disconnected.
+    io(try std.sys.Fs.rename(folder, "$path/Offline"))?
     s.start_saved(db, mut vault, fresh, "", Location {})?
+    assert (try s.q.jobs[1].mount()).is_err()
+    io(try std.sys.Fs.rename("$path/Offline", folder))?
+    s.q.jobs[1].mount()?
     assert s.q.jobs.len() == 2 && s.q.jobs[1].root.same(root) && s.q.jobs[1].folder == folder
     assert s.q.jobs[1].name == third.name
     let removed: Set<u64> = Set.new()

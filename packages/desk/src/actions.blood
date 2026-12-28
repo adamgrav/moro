@@ -118,7 +118,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.destination = ui.sheet.destination.clone()
-        if ui.sheet.root.inode != 0 { prefs.root = ui.sheet.root.clone() }
+        if ui.sheet.root.inode != 0 { prefs.root = ui.sheet.root.picked(prefs.destination)? }
         else if prefs.root.inode == 0 { prefs.root = Location.read(prefs.destination)? }
         prefs.menu_bar = get(ui.sheet.menu_bar, c"state") == 1
         prefs.scheduled = get(ui.sheet.scheduled, c"state") == 1
@@ -134,7 +134,8 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         let limits = rates()
         prefs.bandwidth = limits.get_cloned(get(ui.sheet.bandwidth, c"indexOfSelectedItem")) ?? prefs.bandwidth
         prefs.extract_to = ui.sheet.output.clone()
-        prefs.extract_root = ui.sheet.output_root.clone()
+        if prefs.extract_to.is_empty() { prefs.extract_root = Location {} }
+        else if ui.sheet.output_root.inode != 0 { prefs.extract_root = ui.sheet.output_root.picked(prefs.extract_to)? }
         prefs.remember_passwords = get(ui.sheet.remember, c"state") == 1
         prefs.trash_archives = get(ui.sheet.cleanup, c"state") == 1
         prefs.automatic = get(ui.sheet.automatic, c"state") == 1

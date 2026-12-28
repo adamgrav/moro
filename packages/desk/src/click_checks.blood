@@ -86,8 +86,16 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     ui.show(mut s)
     assert ui.list.query.is_empty() && locate(ui.empty, ADD) != 0
     set(ui.search, c"setStringValue:", ns(""))
+    // A disconnected extraction disk must not block unrelated settings.
+    let saved = "${s.q.prefs.destination}/Extractor"
+    io(try std.sys.Fs.create_dir(saved))?
+    let output = Location.read(saved)?
+    s.q.prefs.extract_to = saved.clone()
+    s.q.prefs.extract_root = output.clone()
+    db.settings(s.q.prefs)?
+    io(try std.sys.Fs.rename(saved, "${s.q.prefs.destination}/Offline"))?
     ui.click(mut s, bus, db, mut vault, SETTINGS)?
-    assert ui.sheet.mode == .Settings
+    assert ui.sheet.mode == .Settings && ui.sheet.output == saved && ui.sheet.output_root.inode == 0
     assert get(ui.sheet.notifications, c"state") == 0 && get(ui.sheet.stay_awake, c"state") == 0
     set(ui.sheet.notifications, c"setState:", 1)
     set(ui.sheet.stay_awake, c"setState:", 1)
@@ -107,11 +115,43 @@ fn ui_test(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus
     set(ui.sheet.tabs, c"setSelectedSegment:", 0)
     ui.handle(mut s, bus, db, mut vault, SETTINGS_PAGE)?
     set(ui.sheet.appearance, c"selectItemAtIndex:", 2)
+    // The destination and extraction pickers can outlive their selection.
+    // Keep Settings open and leave every preference untouched on refusal.
+    let before = s.q.prefs.destination.clone()
+    let path = "$before/Picker"
+    io(try std.sys.Fs.create_dir(path))?
+    let picked = Location.read(path)?
+    io(try std.sys.Fs.rename(path, "$before/Picker moved"))?
+    ui.sheet.destination = path.clone()
+    ui.sheet.root = picked.clone()
+    match move (try ui.click(mut s, bus, db, mut vault, ACCEPT)) {
+        .Err(reason) => assert reason.message.starts_with("The selected folder")
+        .Ok(_) => fail fault("Accepted a missing folder")
+    }
+    assert ui.sheet.mode == .Settings && s.q.prefs.destination == before
+    assert !s.request_alerts && !s.q.prefs.notifications
+    ui.sheet.destination = before.clone()
+    ui.sheet.root = Location {}
+    io(try std.sys.Fs.create_dir(path))?
+    ui.sheet.output = path.clone()
+    ui.sheet.output_root = picked.clone()
+    match move (try ui.click(mut s, bus, db, mut vault, ACCEPT)) {
+        .Err(reason) => assert reason.message.starts_with("The selected folder")
+        .Ok(_) => fail fault("Accepted a missing folder")
+    }
+    assert ui.sheet.mode == .Settings && s.q.prefs.extract_to == saved
+    assert db.load(before)?.prefs.extract_to == saved && !s.request_alerts
+    ui.handle(mut s, bus, db, mut vault, RESET_OUTPUT)?
+    assert ui.sheet.output.is_empty() && ui.sheet.output_root.inode == 0
+    ui.sheet.output = saved.clone()
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
     assert s.q.prefs.parallel == 2 && s.q.prefs.appearance == 2
     assert s.q.prefs.stay_awake && s.q.prefs.notifications && s.request_alerts
     assert s.prevent_sleep(1) && !s.prevent_sleep(0)
     let prefs = db.load("")?.prefs.clone()
+    assert prefs.extract_to == saved && prefs.extract_root.same(output)
+    s.q.prefs.extract_to = ""
+    s.q.prefs.extract_root = Location {}
     assert prefs.scheduled && prefs.start == 1350 && prefs.end == 405 && prefs.remember_passwords
     assert !prefs.trash_archives && prefs.bandwidth == rates()[3]
     ui.handle(mut s, bus, db, mut vault, PRESET + 6)?
