@@ -18,6 +18,7 @@ fn QueueAnchor.matches(anchor: QueueAnchor, q: Queue, row: moro.Branch) -> bool 
 struct QueueSelection {
     ids: Set<u64> = Set.new()
     owners: Map<u64, str> = Map.new()
+    overlaps: Map<u64, str> = Map.new()
     anchor: QueueAnchor = QueueAnchor {}
     pause: bool = false
     resume: bool = false
@@ -31,14 +32,25 @@ fn QueueSelection.contains(pick: QueueSelection, q: Queue, row: moro.Branch) -> 
     true
 }
 
-fn QueueSelection.choose(mut pick: QueueSelection, q: Queue, row: moro.Branch, remove: bool) {
+@derive(Copy, Eq)
+enum QueueChoice { Select, Between, Remove }
+
+fn QueueSelection.choose(mut pick: QueueSelection, q: Queue, row: moro.Branch, choice: QueueChoice) {
     let n = if row.folder() { row.members.len() } else { 1 }
     for k in 0..n {
         let id = q.jobs[if row.folder() { row.members[k] } else { row.index }].id
-        if remove {
+        if choice == .Remove {
             let _ = pick.ids.remove(id)
             let _ = pick.owners.remove(id)
-        } else if pick.ids.insert(id) && row.folder() { pick.owners.insert(id, row.key.clone()) }
+            let _ = pick.overlaps.remove(id)
+        } else if pick.ids.insert(id) {
+            if row.folder() { pick.owners.insert(id, row.key.clone()) }
+        } else if choice == .Select && row.folder() && pick.owners.get_view(id) is .Some(scope) && scope != row.key &&
+            q.group_pauses.get_view(id) is .Some(owner) && owner == row.key {
+            // Both targeted folders can release their own pauses. Keep
+            // the first scope so manual siblings stay protected.
+            pick.overlaps.insert(id, row.key.clone())
+        }
     }
 }
 
@@ -59,6 +71,7 @@ fn QueueSelection.refresh(mut pick: QueueSelection, q: Queue, indices: [u64]) {
         if j.movable() { pick.movable = true }
     }
     pick.owners.retain({ id, _ => keep.contains(id) })
+    pick.overlaps.retain({ id, _ => keep.contains(id) })
     pick.ids = move keep
 }
 
@@ -76,7 +89,7 @@ fn List.extend(mut list: List, q: Queue, index: u64, flags: u64, move anchor: Qu
     list.summaries.clear()
     if list.batch.ids.is_empty() {
         list.batch.anchor = move anchor
-        if additive && list.selection(q) is .Some(i) { list.batch.choose(q, list.tree.rows[i], false) }
+        if additive && list.selection(q) is .Some(i) { list.batch.choose(q, list.tree.rows[i], .Select) }
     }
     if range {
         let start = std.u64.MAX
@@ -87,15 +100,16 @@ fn List.extend(mut list: List, q: Queue, index: u64, flags: u64, move anchor: Qu
             if index == i { end = p }
         }
         if start == std.u64.MAX { start = end; list.batch.anchor = QueueAnchor {} }
-        if !additive { list.batch.ids.clear(); list.batch.owners.clear() }
+        if !additive { list.batch.ids.clear(); list.batch.owners.clear(); list.batch.overlaps.clear() }
         for p in std.num.min(start, end)..(std.num.max(start, end) + 1) {
             let row = list.tree.rows[list.tree.visible[p]]
-            if row.section || (row.folder() && !list.closed(row.key) && p != start && p != end) { continue }
-            list.batch.choose(q, row, false)
+            let endpoint = p == start || p == end
+            if row.section || (row.folder() && !endpoint && !list.closed(row.key)) { continue }
+            list.batch.choose(q, row, if endpoint { .Select } else { .Between })
         }
     } else {
         let remove = list.batch.contains(q, list.tree.rows[index])
-        list.batch.choose(q, list.tree.rows[index], remove)
+        list.batch.choose(q, list.tree.rows[index], if remove { .Remove } else { .Select })
     }
     list.focus(q, index)
     if !range || (list.batch.anchor.id == 0 && list.batch.anchor.key.is_empty()) {
@@ -189,7 +203,8 @@ fn QueueSelection.jobs(pick: QueueSelection, q: Queue, resume: bool) -> Vec<u64>
             // acknowledgement from a running or network-interrupted job.
             if j.phase != .Paused && j.phase != .Busy { continue }
             if pick.owners.get_view(j.id) is .Some(scope) && held.contains(scope) {
-                if q.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { jobs.push(i) }
+                if q.group_pauses.get_view(j.id) is .Some(owner) &&
+                    (owner == scope || (pick.overlaps.get_view(j.id) is .Some(other) && owner == other)) { jobs.push(i) }
                 continue
             }
         }
@@ -220,7 +235,7 @@ fn Window.queue_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, acti
             s.place_jobs(db, pick.ids, before)?
         } else if ui.list.selection(s.q) is .Some(i) {
             let single = QueueSelection {}
-            single.choose(s.q, ui.list.tree.rows[i], false)
+            single.choose(s.q, ui.list.tree.rows[i], .Select)
             s.place_jobs(db, single.ids, before)?
         } else { return true }
         ui.list.follow_move = true

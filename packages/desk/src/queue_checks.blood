@@ -135,4 +135,33 @@ fn reorder_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     assert ui.list.batch.ids.is_empty()
     assert ui.keyboard(s, test_key(ui.id, 0, true, false)) && pop_action() == PICK_MATCHES
     assert bus.jobs.len() == 0 && s.writers.is_empty()
+
+    // Both folders own pauses. A manually paused file inside Audio
+    // must stay paused in either direction.
+    ui.page(false)
+    ui.handle(mut s, bus, db, mut vault, ORIGINAL_ORDER)?
+    s.q.jobs[3].group = "Album"
+    s.q.jobs[4].group = "Album/Audio"
+    s.q.jobs[5].group = "Album/Audio"
+    set(ui.search, c"setStringValue:", ns("Album"))
+    ui.show(mut s)
+    let parent = ui.list.tree.visible[1]
+    let child = ui.list.tree.visible[2]
+    assert ui.list.tree.rows[parent].name == "Album" && ui.list.tree.rows[child].name == "Audio"
+    let direct = ui.list.tree.visible.len() - 1
+    assert ui.list.tree.rows[ui.list.tree.visible[direct]].index == 3
+    for target in [2u64, 1, direct] {
+        s.group_control(bus, db, [4, 5], ui.list.tree.rows[child].key, true)?
+        s.group_control(bus, db, [3, 4, 5], ui.list.tree.rows[parent].key, true)?
+        ui.list.focus(s.q, if target == 1 { child } else { parent })
+        ui.pick_row(mut s, bus, db, mut vault, target, 131072)?
+        assert ui.list.batch.ids.len() == 3 && ui.list.batch.resume
+        ui.click(mut s, bus, db, mut vault, QUEUE_RESUME)?
+        assert s.q.jobs[3].phase == .Queued && s.q.jobs[5].phase == .Paused
+        if target == direct {
+            // The range covers Audio, but neither endpoint targets it.
+            assert s.q.jobs[4].phase == .Paused && db.load("")?.group_pauses.contains(s.q.jobs[4].id)
+        } else { assert s.q.jobs[4].phase == .Queued && db.load("")?.group_pauses.is_empty() }
+        ui.click(mut s, bus, db, mut vault, QUEUE_CLEAR)?
+    }
 }
