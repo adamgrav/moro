@@ -345,8 +345,10 @@ fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault,
 fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
     let dir = s.q.prefs.destination.clone()
     let save = mode == "outline-parts-save" || mode == "outline-parts-miss"
-    let issue = mode == "outline-parts-interrupted" || mode == "outline-parts-initial"
-    let overlap = mode == "outline-parts-overlap" || issue
+    let outage = mode == "outline-parts-outage"
+    let repeated = mode == "outline-parts-unavailable"
+    let issue = repeated || mode == "outline-parts-interrupted" || mode == "outline-parts-initial"
+    let overlap = mode == "outline-parts-overlap" || (issue && !repeated)
     let restored = mode == "outline-parts-restored"
     let pinned = mode == "outline-parts-add"
     let first = std.sys.Fs.read_text("$dir/one") ?? fail fault("Missing first link")
@@ -371,7 +373,10 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         ui.list.pick(s.q, [second], false)
         let extra = s.q.extras(ui.list.checked)
         assert extra.len() == 2
-        for e in s.q.stash { assert e.known_parts == 3 && e.token() == s.q.stash[0].token() }
+        for e in s.q.stash {
+            assert e.known_parts == 3
+            assert e.token() == s.q.stash[0].token()
+        }
         for other in extra { let _ = ui.list.checked.insert(other) }
         s.changed = true
         ui.show(mut s)
@@ -411,18 +416,28 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
             s.q.organize(db, key, "The film", "", true)?
             return
         }
-        if issue && ui.sheet.mode == .Review {
-            let .Some(batch) = s.result else { fail fault("Missing partial set review") }
-            assert batch.items.len() == 2 && !retried && s.q.stash.len() == 3
-            ui.click(mut s, bus, db, mut vault, DISMISS)?
+        // A completely unavailable set has no Review sheet. Wait until
+        // all three failed inputs are visible before retrying them in turn.
+        let ready = outage && s.q.stash.len() == 3 && s.checking.is_empty() && s.scanning == 0
+        if ready || (issue && ui.sheet.mode == .Review) {
+            if ready {
+                assert s.result.is_none() && ui.sheet.mode == .Closed && s.q.jobs.is_empty()
+            } else {
+                let .Some(batch) = s.result else { fail fault("Missing partial set review") }
+                assert batch.items.len() == 2 && !retried && s.q.stash.len() == 3
+                ui.click(mut s, bus, db, mut vault, DISMISS)?
+            }
             ui.click(mut s, bus, db, mut vault, STASH)?
-            let row = for index in ui.list.tree.visible {
+            let next: Option<u64> = for index in ui.list.tree.visible {
                 let r = ui.list.tree.rows[index]
-                if !r.section && !r.folder() && s.q.stash[r.index].state == .Blocked { break index }
-            } else { fail fault("Missing blocked part") }
-            ui.outline_action(mut s, bus, db, mut vault, row, RETRY_LINK)?
-            retried = true
-            continue
+                if !r.section && !r.folder() && s.q.stash[r.index].state == .Blocked { break Option.Some(index) }
+            } else { .None }
+            if next is .Some(row) {
+                ui.outline_action(mut s, bus, db, mut vault, row, RETRY_LINK)?
+                retried = true
+                continue
+            }
+            if !outage || !retried { fail fault("Missing blocked part") }
         }
         if retried && s.checking.is_empty() && s.scanning == 0 {
             let q = db.load("")?

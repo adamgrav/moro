@@ -178,7 +178,19 @@ fn Session.retry_parts(s: Session, mut items: Vec<Item>, blocked: Map<str, u64>,
         let input = if incoming.source.id.is_empty() { fingerprint(incoming.source) } else { incoming.listing_key() }
         let .Some(index) = blocked.lookup_str(input) else { continue }
         let failed = s.q.stash[index]
-        if failed.witnesses.is_empty() { continue }
+        if failed.witnesses.is_empty() {
+            // If every lookup failed, only the batch identity survived.
+            // Recount parts already recovered into that very collection.
+            if !single || failed.batch == 0 { continue }
+            let scope = "${failed.batch}"
+            for i in 0..s.q.stash.len() {
+                let e = s.q.stash[i]
+                if e.collection == scope && !e.direct_input().is_empty() &&
+                    volume_key("", "", e.name) == family { lookups.push(i) }
+            }
+            if !lookups.is_empty() { scopes.insert(move input, move scope) }
+            continue
+        }
         if live.is_empty() {
             for i in 0..s.q.stash.len() {
                 let e = s.q.stash[i]
@@ -215,12 +227,13 @@ fn Session.retry_parts(s: Session, mut items: Vec<Item>, blocked: Map<str, u64>,
     scopes
 }
 
-// The coalesced link can itself fail before the second paste resolves.
-// Only lend it this paste's evidence if it stood alone. The older paste
-// wins whenever it had its own siblings, downloads or held Undo rows.
-fn Session.unresolved_overlaps(s: Session, overlap: Set<str>, blocked: Map<str, u64>) -> Vec<u64> {
-    let rows: Vec<u64> = Vec.new()
-    if overlap.is_empty() || blocked.is_empty() { return rows }
+// A failed input can be repeated after the first reply or while the
+// lookup is still pending. Only a genuinely standalone failure can
+// accept the later paste's evidence. Preserve the earlier collection
+// when any sibling, job or Undo entry can still claim the original.
+fn Session.standalone_failures(s: Session, inputs: Set<str>, blocked: Map<str, u64>) -> Set<u64> {
+    let rows: Set<u64> = Set.new()
+    if inputs.len() < 2 || blocked.is_empty() { return rows }
     let linked: Set<str> = Set.new()
     let seen: Set<u64> = Set.new()
     for e in s.q.stash {
@@ -232,10 +245,31 @@ fn Session.unresolved_overlaps(s: Session, overlap: Set<str>, blocked: Map<str, 
         let _ = linked.insert_str_view(e.collection)
     }
     for job in s.q.jobs { let _ = linked.insert_str_view(job.collection) }
-    for input in overlap.items_view() {
+    for input in inputs.items_view() {
         let .Some(i) = blocked.lookup_str(input) else { continue }
         let e = s.q.stash[i]
-        if e.batch != 0 && e.witnesses.is_empty() && !linked.contains("${e.batch}") { rows.push(i) }
+        if e.batch != 0 && e.witnesses.is_empty() && !linked.contains("${e.batch}") { let _ = rows.insert(i) }
     }
     rows
+}
+
+// When the host has returned no metadata at all, keep the grouping a
+// single paste would have received. Require a distinct failure for each
+// submitted address, including any standalone pending lookup. A challenge,
+// a nested link, an older group or a replacement cannot supply that proof.
+fn Batch.all_missed(b: Batch, inputs: Set<str>, coalesced: Set<str>, blocked: Map<str, u64>, standalone: Set<u64>) -> bool needs { Crypto } {
+    if !b.items.is_empty() || !b.resolved_posts.is_empty() || b.failed.is_empty() ||
+        b.failed.len() + coalesced.len() != inputs.len() { return false }
+    let missing: Set<str> = Set.new()
+    for input in coalesced.items_view() {
+        let .Some(i) = blocked.lookup_str(input) else { return false }
+        if !standalone.contains(i) { return false }
+        let _ = missing.insert_str_view(input)
+    }
+    for miss in b.failed {
+        let input = digest(inspection_url(miss.link))
+        if !inputs.contains(input) || !missing.insert_str_view(input) { return false }
+        if blocked.lookup_str(input) is .Some(i) && !standalone.contains(i) { return false }
+    }
+    true
 }

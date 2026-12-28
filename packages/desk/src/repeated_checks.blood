@@ -293,7 +293,9 @@ fn check_partial_set(path: str, mode: str) needs { Library, Work } fails { Fault
     let token = s.q.stash[0].token()
     s.q.organize(db, token, "A dive", "Ocean", true)?
     let pair = mode == "pair" || mode == "duplicate" || mode == "other" || mode == "key"
-    let paste = if pair { "$one\n$two" } else { "$one\n$two\n$three" }
+    let fourth = mode == "withheld" || mode == "returned"
+    let four = "https://mega.nz/file/File0004#$key"
+    let paste = if pair { "$one\n$two" } else if fourth { "$one\n$two\n$three\n$four" } else { "$one\n$two\n$three" }
     s.inspect(bus, db, mut vault, paste, false, 0)?
     let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing repeat inspection") }
     let reply = Batch { items: [a.clone()], errors: Vec.new() }
@@ -301,6 +303,7 @@ fn check_partial_set(path: str, mode: str) needs { Library, Work } fails { Fault
     let twice = mode == "double" || mode == "competing"
     if twice { reply.miss(three, "Second missing reply") }
     else if !pair { reply.items.push(c.clone()) }
+    if fourth { reply.miss(four, "Fourth part unavailable") }
     s.scan_done(bus, db, mut vault, move reply)
     s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
     let missing = if pair || twice { 1u64 } else { 2u64 }
@@ -391,6 +394,37 @@ fn check_partial_set(path: str, mode: str) needs { Library, Work } fails { Fault
         assert sheet.items.len() == (if mode == "alone" { 1u64 } else { 3u64 })
     }
     if mode == "undo" { s.restore(db)? }
+    if fourth {
+        // The second volume recovered before the fourth. It still
+        // belongs to the old set even while it is held for Undo.
+        let ids: Set<u64> = Set.new()
+        for e in s.q.stash {
+            if e.listing == b.listing_key() {
+                assert e.token() == token && e.known_parts == 3
+                let _ = ids.insert(e.id)
+            }
+        }
+        assert ids.len() == 1
+        s.unstash(bus, db, ids)?
+        let returned = mode == "returned"
+        if returned { s.restore(db)? }
+        let last = for i in 0..s.q.stash.len() {
+            if s.q.stash[i].state == .Blocked { break i }
+        } else { fail fault("Missing fourth volume") }
+        s.retry_saved(bus, db, mut vault, last)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing fourth reply") }
+        let d = Item { name: "Night.part04.rar", host: "mega.nz", source: Source { id: "File0004", key } }
+        s.scan_done(bus, db, mut vault, Batch { items: [d.clone()], errors: Vec.new() })
+        if !returned { s.restore(db)? }
+        let q = db.load(path)?
+        assert q.stash.len() == 4 && q.jobs.is_empty()
+        for e in q.stash {
+            let later = e.listing == d.listing_key()
+            assert (e.token() == token) == (returned || !later)
+            assert e.known_parts == (if returned { 4u64 } else if later { 1u64 } else { 3u64 })
+        }
+        return
+    }
     if mode == "double" {
         assert s.q.stash[2].token() == token && s.q.stash[1].state == .Blocked
         s.retry_saved(bus, db, mut vault, 1)?
@@ -416,4 +450,93 @@ fn check_partial_set(path: str, mode: str) needs { Library, Work } fails { Fault
     }
     assert q.jobs.len() == (if mode == "job" { 1u64 } else { 0u64 })
     assert bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
+// The first lookup can fail before or during a larger paste. A second
+// failure, or another missing part, must survive the next launch without
+// moving an older collection into a new one.
+fn check_repeated_miss(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-repeat-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let one = "https://mega.nz/file/File0001#$key"
+    let two = "https://mega.nz/file/File0002#$key"
+    let three = "https://mega.nz/file/File0003#$key"
+    let a = Item { name: "Night.part01.rar", host: "mega.nz", source: Source { id: "File0001", key: key.clone() } }
+    let b = Item { name: "Night.part02.rar", host: "mega.nz", source: Source { id: "File0002", key: key.clone() } }
+    let c = Item { name: "Night.part03.rar", host: "mega.nz", source: Source { id: "File0003", key: key.clone() } }
+    let all = mode == "empty" || mode == "empty-overlap"
+    let overlap = mode == "overlap" || mode == "empty-overlap"
+    let linked = mode == "other" || mode == "held" || mode == "pinned"
+    let original = "https://mega.nz/file/Other002#$key"
+    let paste = "$three\n$two\n$one"
+    s.inspect(bus, db, mut vault, if linked { "$one\n$original" } else { one }, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing first check") }
+    if overlap { s.inspect(bus, db, mut vault, paste, false, 0)? }
+    let first = Batch { items: Vec.new(), errors: Vec.new() }
+    first.miss(one, "Unavailable")
+    if mode == "pinned" {
+        let old = b.clone()
+        old.source.id = "Other002"
+        first.items.push(move old)
+    } else if linked { first.miss(original, "Unavailable") }
+    s.scan_done(bus, db, mut vault, move first)
+    let before = for i in 0..s.q.stash.len() {
+        if s.q.stash[i].fingerprint == a.listing_key() { break i }
+    } else { fail fault("Missing first blocked input") }
+    assert s.q.stash[before].state == .Blocked
+    let id = s.q.stash[before].id
+    let prior = s.q.stash[before].batch
+    if mode == "pinned" { s.q.organize(db, s.q.stash[0].token(), "Earlier", "", true)? }
+    if mode == "held" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[1].id)
+        s.unstash(bus, db, ids)?
+    }
+    if overlap { s.tick(bus, db, mut vault)? }
+    else { s.inspect(bus, db, mut vault, paste, false, 0)? }
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing second check") }
+    let reply = Batch { items: Vec.new(), errors: Vec.new() }
+    if !overlap { reply.miss(one, "Still unavailable") }
+    if all { reply.miss(three, "No reply") } else { reply.items.push(c.clone()) }
+    if linked { reply.items.push(b.clone()) } else { reply.miss(two, "Unavailable") }
+    s.scan_done(bus, db, mut vault, move reply)
+    if mode == "held" { s.restore(db)? }
+    s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let failed = for e in s.q.stash { if e.id == id { break e } } else { fail fault("Lost first failure") }
+    assert failed.state == .Blocked
+    if (failed.batch == prior) != linked { fail fault("Unexpected failure owner in $mode") }
+    let first_b = mode == "reverse" || mode == "empty-overlap"
+    let order = if first_b { [1u64, 0, 2] } else { [0u64, 1, 2] }
+    for k in order {
+        if linked && k != 0 { continue }
+        if !all && k == 2 { continue }
+        let piece = if k == 0 { a.clone() } else if k == 1 { b.clone() } else { c.clone() }
+        let input = piece.listing_key()
+        let row = for i in 0..s.q.stash.len() {
+            if s.q.stash[i].fingerprint == input { break i }
+        } else { fail fault("Missing retry row") }
+        s.retry_saved(bus, db, mut vault, row)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing reply") }
+        s.scan_done(bus, db, mut vault, Batch { items: [move piece], errors: Vec.new() })
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    }
+    let ready = for e in s.q.stash { if e.listing == a.listing_key() { break e.clone() } }
+        else { fail fault("First volume never returned") }
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(ready.id)
+    if s.q.extras(ids).len() != (if mode == "pinned" { 1u64 } else if linked { 0u64 } else { 2u64 }) {
+        fail fault("Unexpected sibling count in $mode")
+    }
+    if mode == "pinned" { assert s.q.card(ready).pinned && s.q.card(ready).title == "Earlier" }
+    for e in s.q.stash {
+        if !linked { assert e.known_parts == 3 }
+        if e.listing == b.listing_key() || e.listing == c.listing_key() { assert (ready.token() == e.token()) != linked }
+    }
+    assert s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }

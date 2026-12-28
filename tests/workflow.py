@@ -62,6 +62,10 @@ def direct_set(binary, extractor, corpus, case):
                     info["g"] = base + "/blob/" + key
                 else:
                     lookups[key] += 1
+                    if case == "outage" and lookups[key] <= (2 if key == "node0000" else 1):
+                        info = -11
+                    if case == "unavailable" and key == "node0000" and lookups[key] <= 2:
+                        info = -11
                     if case == "initial" and key == "node0000" and lookups[key] == 1:
                         info = -11
                     if case == "interrupted" and key == "node0001" and lookups[key] == 1:
@@ -89,13 +93,20 @@ def direct_set(binary, extractor, corpus, case):
         try:
             (root / "one").write_text(links[0])
             complete = "\n".join(reversed(links))
-            steps = [("overlap", complete)] if case == "overlap" else [
-                (case, links[0]), ("retry" if case == "miss" else "add", complete)]
-            recovering = case in ("interrupted", "initial")
-            if recovering:
+            recovering = case in ("interrupted", "initial", "unavailable", "outage")
+            if case == "overlap":
+                steps = [(case, complete)]
+            elif recovering:
                 steps = [(case, complete), ("restored", "")]
+                if case in ("unavailable", "outage"):
+                    steps.insert(0, ("miss", links[0]))
+            else:
+                steps = [(case, links[0]), ("retry" if case == "miss" else "add", complete)]
             counts = {"node0000": 1 if case in ("overlap", "interrupted") else 2,
-                      "node0001": 2 if case == "interrupted" else 1, "node0002": 1}
+                      "node0001": 2 if case in ("interrupted", "outage") else 1,
+                      "node0002": 2 if case == "outage" else 1}
+            if case in ("unavailable", "outage"):
+                counts["node0000"] = 3
             for mode, value in steps:
                 (root / "post").write_text(value)
                 p = subprocess.run([binary, str(root), base, extractor, "outline-parts-" + mode],
@@ -104,7 +115,7 @@ def direct_set(binary, extractor, corpus, case):
                 journal = b"".join(f.read_bytes() for f in root.glob("store*"))
                 for secret in ("test_password_1", *links, *(f.key for f in files.values())):
                     assert secret.encode() not in journal + p.stdout + p.stderr
-                if mode in ("interrupted", "initial"):
+                if recovering and mode == case:
                     assert lookups == counts
                     assert not tickets and not gets and not list(root.glob("Film*"))
                 if mode in ("save", "miss"):
@@ -226,5 +237,5 @@ if __name__ == "__main__":
     for case in (("", "split", "conflict") if inputs else ("",)):
         verify(sys.argv[1], sys.argv[2], inputs, case)
     if inputs:
-        for case in ("save", "overlap", "miss", "interrupted", "initial"):
+        for case in ("save", "overlap", "miss", "interrupted", "initial", "unavailable", "outage"):
             direct_set(sys.argv[1], sys.argv[2], inputs, case)

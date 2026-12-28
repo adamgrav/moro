@@ -566,12 +566,18 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             fresh.push(move stale)
         }
     }
-    let earlier = s.unresolved_overlaps(overlap, blocked)
+    let standalone = s.standalone_failures(inputs, blocked)
+    let earlier: Vec<u64> = Vec.new()
+    for i in standalone.items_view() {
+        if overlap.contains(s.q.stash[i].fingerprint) { earlier.push(i) }
+    }
     let parts = s.partial_parts(drop, fresh, inputs, batch.failed.len() + earlier.len())
-    if !parts.is_empty() {
+    let adopt = !standalone.is_empty() && (!parts.is_empty() || batch.all_missed(inputs, overlap, blocked, standalone))
+    if adopt {
         for i in earlier {
             let e = s.q.stash[i].clone()
             if !drop.insert(e.id) { continue }
+            e.batch = s.scanning
             e.witnesses = parts.clone()
             fresh.push(move e)
         }
@@ -581,17 +587,18 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         let tag = digest(url)
         if !seen.insert_str_view(tag) || listings.contains(tag) { continue }
         let target = id
-        let original = s.scanning
-        if blocked.lookup_str(tag) is .Some(i) {
+        let prior = blocked.lookup_str(tag)
+        if prior is .Some(i) {
             target = s.q.stash[i].id
-            original = s.q.stash[i].batch
             let _ = drop.insert(target)
         }
         if first_new == 0 { first_new = target }
         let failed = saved_link(mut vault, target, url, miss.reason)?
-        failed.batch = original
-        if blocked.lookup_str(tag) is .Some(i) { failed.witnesses = s.q.stash[i].witnesses.clone() }
-        else if inputs.contains(tag) { failed.witnesses = parts.clone() }
+        failed.batch = s.scanning
+        if prior is .Some(i) && !(adopt && standalone.contains(i)) {
+            failed.batch = s.q.stash[i].batch
+            failed.witnesses = s.q.stash[i].witnesses.clone()
+        } else if inputs.contains(tag) { failed.witnesses = parts.clone() }
         fresh.push(move failed)
         if target == id { id += 1 }
     }
