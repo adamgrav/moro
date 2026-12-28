@@ -164,4 +164,29 @@ fn reorder_check(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
         } else { assert s.q.jobs[4].phase == .Queued && db.load("")?.group_pauses.is_empty() }
         ui.click(mut s, bus, db, mut vault, QUEUE_CLEAR)?
     }
+
+    // A filtered target is the first matching pending member. Inserting
+    // above it must not jump the hidden earlier sibling in the full queue.
+    ui.filter(3)
+    s.q.jobs[0].group = "Trial A"
+    s.q.jobs[1].group = "Trial A"
+    s.q.jobs[2].group = "Trial B"
+    s.control(bus, db, [1, 2], .Pause)?
+    set(ui.search, c"setStringValue:", ns("Trial"))
+    ui.show(mut s)
+    assert ui.list.indices.len() == 2 && ui.list.tree.rows[ui.list.tree.visible[1]].name == "Trial A"
+    let source = for n in 2..ui.list.tree.visible.len() {
+        if ui.list.tree.rows[ui.list.tree.visible[n]].name == "Trial B" { break n }
+    } else { fail fault("Missing source folder") }
+    ui.pointer(mut s, bus, db, mut vault, 1, source, 0)?
+    ui.pointer(mut s, bus, db, mut vault, 6, 1, 0)?
+    assert ui.drag.mark != 0 && ui.drag.before == .Some(second) && ui.drag.ids.len() == 1
+    ui.pointer(mut s, bus, db, mut vault, 2, 1, 0)?
+    assert ui.list.tree.rows[ui.list.tree.visible[1]].name == "Trial B"
+    let order = s.q.pending_order()
+    assert order[0] == first && order[1] == s.q.jobs[2].id && order[2] == second
+    assert s.q.jobs[0].phase == .Queued && s.q.jobs[1].phase == .Paused && s.q.jobs[2].phase == .Paused
+    let restored = db.load("")?.pending_order()
+    assert restored[0] == first && restored[1] == order[1] && restored[2] == second
+    assert s.writers.is_empty() && bus.jobs.len() == 0
 }
