@@ -455,7 +455,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
                 .Ready => if list.listed.contains(e.fingerprint) { "In Downloads" }
                     else if s.q.history.contains(e.fingerprint) { "Downloaded before" }
                     else { host_name(e.host) }
-                .Checking => if s.inspection_blocked { "Inspection interrupted" } else if s.scanning == e.batch { "Checking…" } else { "Waiting to check" }
+                .Checking => if s.inspection_blocked { "Inspection interrupted" } else if s.checks(e) { "Checking…" } else { "Waiting to check" }
                 .Blocked => e.issue.clone()
             }
         } else {

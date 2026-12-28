@@ -26,6 +26,7 @@ struct Session {
     locked: u64 = 0
     prompts: Vec<u64> = Vec.new()
     scanning: u64 = 0
+    dispatched: Set<u64> = Set.new()
     reviews: Set<u64> = Set.new()
     inspection_blocked: bool = false
     check_pending: bool = true

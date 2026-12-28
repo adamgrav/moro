@@ -266,7 +266,8 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         }
         // Only reuse a pending review if the request covers that
         // entire batch. A subset must not select unrelated files.
-        let exact = !mixed && checking == repeated && replaces == 0
+        let exact = !mixed && checking == repeated && replaces == 0 &&
+            (s.scanning != e.batch || checking == s.dispatched.len())
         if exact && review { let _ = s.reviews.insert(e.batch) }
         if exact { s.paste_batch = e.batch }
         let detail = if replaces != 0 { "Original link kept" }
@@ -292,11 +293,18 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     } }
 }
 
+// Undo can add siblings while an inspection is in flight. Batch identity
+// keeps multipart files together. Only the dispatched IDs own this reply.
+fn Session.checks(s: Session, e: Saved) -> bool {
+    e.state == .Checking && s.scanning == e.batch && s.dispatched.contains(e.id)
+}
+
 // One inspection owns the answer channel. More pastes wait durably by batch.
 // Relaunch never reconstructs an ephemeral password or a review sheet.
 fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { Keys } fails { Fault } {
     if s.offline() || !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked || !s.check_pending { return }
     let links: Vec<str> = Vec.new()
+    let sent: Set<u64> = Set.new()
     let batch: u64 = 0
     for entry in s.q.stash {
         if entry.state != .Checking { continue }
@@ -304,9 +312,11 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
         if batch != entry.batch { continue }
         let source = vault.open(entry.id, entry.sealed)?
         links.push(source.url.clone())
+        let _ = sent.insert(entry.id)
     }
     if links.is_empty() { s.check_pending = false; return }
     s.scanning = batch
+    s.dispatched = move sent
     s.checking = "Checking links…"
     s.changed = true
     let _ = bus.tools.send(.Inspect { links })
@@ -324,7 +334,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
-        if entry.state == .Checking && entry.batch == s.scanning {
+        if s.checks(entry) {
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
         } else if entry.state == .Ready || !entry.listing.is_empty() {
@@ -507,6 +517,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
+    defer { s.dispatched.clear() }
     // A network interruption keeps the batch addressable until this
     // acknowledgement. Discard its result but still honor provider waits.
     if bus.stopped(0) { s.scanning = 0 }
@@ -572,7 +583,7 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
         } else { gone.contains(entry.fingerprint) })
         if !dependent && !ids.contains(entry.id) { continue }
         let _ = drop.insert(entry.id)
-        if entry.state == .Checking && s.scanning == entry.batch { interrupt = true }
+        if s.checks(entry) { interrupt = true }
         if !dependent { removed.push(entry.clone()) }
     }
     if removed.is_empty() { return }
@@ -670,7 +681,7 @@ fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer 
     let fresh: Vec<Saved> = Vec.new()
     let saved = s.q.saved_sources()
     for entry in s.q.stash {
-        if entry.state != .Checking || entry.batch != s.scanning { continue }
+        if !s.checks(entry) { continue }
         let _ = drop.insert(entry.id)
         if entry.replaces != 0 || !saved.insert_str_view(entry.fingerprint) { continue }
         let deferred = entry.clone()
@@ -712,7 +723,7 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         let _ = drop.insert(entry.id)
         entry.state = .Blocked
         entry.issue = "Inspection canceled"
-        let active = entry.batch == s.scanning
+        let active = s.checks(s.q.stash[i])
         if entry.replaces != 0 || s.q.saved_sources().contains(entry.fingerprint) {
             s.q.edit_stash(db, drop, Vec.new())?
         } else { s.q.edit_stash(db, drop, [entry])? }

@@ -39,6 +39,57 @@ fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
     preview(Origins {}, links, bus.updates, bus.answers, bus.cancel)
 }
 
+// An Undo can land *after* the surviving siblings have already been
+// dispatched. That reply does not speak for the restored rows.
+fn check_dispatch_undo(path: str, cancel: bool) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/dispatch-undo-$cancel.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let one = "https://example.net/Night.part01.rar"
+    let two = "https://example.net/Night.part02.rar"
+    s.inspect(bus, db, mut vault, "$one\n$two", false, 0)?
+    let early = mock_listing(bus)?
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(s.q.stash[0].id)
+    s.unstash(bus, db, ids)?
+    assert bus.stopped(0)
+    s.scan_done(bus, db, mut vault, move early)
+    s.tick(bus, db, mut vault)?
+    let sent = mock_listing(bus)?
+    assert sent.items.len() == 1 && sent.items[0].source.url == two
+    s.restore(db)?
+    assert db.load(path)?.stash.len() == 2 && !bus.stopped(0)
+    assert !s.checks(s.q.stash[0]) && s.checks(s.q.stash[1])
+    // Even an exact repaste must not promise a combined review
+    // when the reply contains only part of the selection.
+    s.inspect(bus, db, mut vault, "$one\n$two", true, 0)?
+    assert !s.reviews.contains(s.scanning)
+    if cancel { s.cancel_batch(bus, db)? }
+    s.scan_done(bus, db, mut vault, move sent)
+    let pending = db.load(path)?
+    assert pending.stash.len() == 2 && pending.stash[0].state == .Checking
+    assert pending.stash[1].state == (if cancel { SavedState.Blocked } else { SavedState.Ready })
+    assert pending.jobs.is_empty()
+    s.tick(bus, db, mut vault)?
+    let recovered = mock_listing(bus)?
+    assert recovered.items.len() == 1 && recovered.items[0].source.url == one
+    s.scan_done(bus, db, mut vault, move recovered)
+    s.tick(bus, db, mut vault)?
+    let finish = db.load(path)?
+    assert finish.stash.len() == 2 && finish.stash[1].state == .Ready
+    assert finish.stash[0].name == "Night.part02.rar" && finish.stash[1].name == "Night.part01.rar"
+    if cancel { assert finish.stash[0].issue == "Inspection canceled" }
+    else {
+        assert finish.stash[0].state == .Ready && !finish.stash[0].collection.is_empty()
+        assert finish.stash[0].collection == finish.stash[1].collection
+    }
+    assert s.result.is_none() && finish.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 fn check_overlapping_pastes(path: str) needs { Library, Work } fails { Fault } {
     let db = Store.open("$path/overlap.db")?
     defer Store.close(move db)
@@ -754,6 +805,8 @@ fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_canceled_parts(path)?
     check_waiting_set(path)?
+    check_dispatch_undo(path, false)?
+    check_dispatch_undo(path, true)?
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
