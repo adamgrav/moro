@@ -255,6 +255,7 @@ fn List.saved(mut list: List, q: Queue) {
     list.indices.clear()
     let roots: Set<str> = Set.new()
     let ready: Set<u64> = Set.new()
+    let failed_shares: Set<str> = Set.new()
     list.issues = 0
     list.picked = 0
     list.picked_before = 0
@@ -277,7 +278,11 @@ fn List.saved(mut list: List, q: Queue) {
     } else { list.listed.clear() }
     for i in 0..q.stash.len() {
         let entry = q.stash[i]
-        if entry.state == .Blocked { list.issues += 1 }
+        // Count one actionable problem for a confirmed share failure.
+        // Keep every affected file visible in the Needs Attention filter.
+        if entry.state == .Blocked && (!entry.failed_share() || failed_shares.insert_str_view(entry.listing)) {
+            list.issues += 1
+        }
         let _ = roots.insert(if entry.shared() { entry.listing.clone() }
             else if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
             else {

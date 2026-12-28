@@ -455,7 +455,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let seen: Set<str> = Set.new()
     let unavailable: Map<str, str> = Map.new()
     for miss in batch.failed {
-        if miss.reason == "MEGA link no longer available" || miss.reason == "No files found in this MEGA selection" {
+        if listing_failure(miss.reason) {
             unavailable.insert(digest(inspection_url(miss.link)), miss.reason.clone())
         }
     }
@@ -624,6 +624,16 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
     s.feedback(note, 0, true)
     s.changed = true
     s.check_pending = true
+}
+
+// A failed listing can invalidate many saved files at once. Per-file
+// removals and ambiguous inspection failures stay independent.
+fn listing_failure(issue: str) -> bool {
+    issue == "MEGA link no longer available" || issue == "No files found in this MEGA selection"
+}
+
+fn Saved.failed_share(entry: Saved) -> bool {
+    entry.state == .Blocked && entry.shared() && listing_failure(entry.issue)
 }
 
 fn Saved.needs_link(entry: Saved) -> bool {

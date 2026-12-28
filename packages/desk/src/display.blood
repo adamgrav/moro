@@ -49,6 +49,7 @@ struct Summary {
     done: u64 = 0
     paused: u64 = 0
     issues: u64 = 0
+    share_issue: str = ""
     selected: u64 = 0
     unknown: bool = false
 }
@@ -76,6 +77,18 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
                 if list.checked.contains(e.id) { stat.selected += 1 }
             }
             if e.state == .Blocked { stat.issues += 1 }
+            if row.folder() {
+                if at == 0 && e.failed_share() {
+                    stat.share_issue = if e.issue == "MEGA link no longer available" {
+                        "MEGA link unavailable"
+                    } else { "No files in selection" }
+                } else if !stat.share_issue.is_empty() {
+                    let first = q.stash[row.members[0]]
+                    if e.state != .Blocked || e.listing != first.listing || e.issue != first.issue {
+                        stat.share_issue = ""
+                    }
+                }
+            }
         } else {
             let j = q.jobs[i]
             if row.archive { seen.add(j.name, j.known_parts) }
@@ -227,7 +240,8 @@ fn Gauge.update(mut g: Gauge, s: Session, row: moro.Branch, stash: bool, w: f64,
         set(g.target, c"setAccessibilityLabel:", ns(info))
         g.status = status.clone()
     }
-    let tip = if folder || st.unpacking { info.clone() }
+    let tip = if !st.share_issue.is_empty() { "$info. Choose Refresh Share from the actions menu to check again." }
+        else if folder || st.unpacking { info.clone() }
         else if stash { "$name · $status" }
         else {
             let j = s.q.jobs[i]
@@ -305,7 +319,8 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
     let find_parts = !stash && row.archive && st.needs_parts && st.done == st.files && st.expansion_id == 0 &&
         !st.recycling && st.archive_waiting == 0 && !s.blocked()
     if stash {
-        let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0, if blocked { ink } else { t.dim })
+        let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0,
+            if !st.share_issue.is_empty() { t.red } else if blocked { ink } else { t.dim })
         if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, if s.inspection_blocked && s.q.stash[i].state == .Checking { "Retry" } else { s.q.stash[i].action() }) }
         else { align(parent, frame(w - 161.0, 11.0, 95.0, 19.0), amount, 12.0, 0.0, t.dim, 1) }
     } else {
@@ -427,6 +442,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let status = if branch.section { "" } else if branch.folder() {
             if !list.stash && s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
             else if !list.stash { st.status(list.closed(branch.key)) }
+            else if !st.share_issue.is_empty() { st.share_issue.clone() }
             else if !st.missing.is_empty() { missing_text(st.missing) }
             else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
             else if st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }

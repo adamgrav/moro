@@ -502,6 +502,33 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     s.scan_done(bus, db, mut vault, move gone)
     let stale = db.load(path)?
     assert stale.stash.len() == 2 && stale.stash[0].state == .Blocked && stale.stash[1].state == .Blocked
+    // One failed listing requires one decision regardless of its file count.
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    list.refresh(stale)
+    assert list.issues == 1 && list.imports == 1
+    list.page = 5
+    list.refresh(stale)
+    assert list.indices.len() == 2 && list.issues == 1
+    // Put both leaves under one visible folder, then distinguish a
+    // removed link, an empty listing and unrelated missing files.
+    list.page = 0
+    stale.stash[1].ancestor = first.ancestor.clone()
+    list.refresh(stale)
+    assert list.tree.visible.len() == 1
+    let at = list.tree.visible[0]
+    assert list.tree.rows[at].members.len() == 2
+    assert list.summary(stale, list.tree.rows[at]).share_issue == "MEGA link unavailable"
+    stale.stash[1].issue = "No longer in this share"
+    assert list.summary(stale, list.tree.rows[at]).share_issue.is_empty()
+    stale.stash[0].issue = "No longer in this share"
+    list.refresh(stale)
+    assert list.issues == 2
+    for i in 0..2 { stale.stash[i].issue = "No files found in this MEGA selection" }
+    list.refresh(stale)
+    assert list.issues == 1 && list.summary(stale, list.tree.rows[at]).share_issue == "No files in selection"
+    stale.stash[1].listing = "another listing"
+    list.refresh(stale)
+    assert list.issues == 2 && list.imports == 2
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     assert s.q.stash[0].id == one && s.q.stash[1].id == two && s.q.stash[1].state == .Ready
     let token = s.q.stash[0].token()

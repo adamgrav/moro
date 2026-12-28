@@ -257,7 +257,12 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             ui.list.pick(s.q, indices, false)
         } else if action == INFO {
             let entry = s.q.stash[i]
-            let message = if row.folder() { files_text(row.members.len()) }
+            let message = if row.folder() {
+                    let stat = ui.list.summary(s.q, row)
+                    let count = files_text(row.members.len())
+                    if stat.share_issue.is_empty() { count.clone() }
+                    else { "$count\n${stat.share_issue}. Choose Refresh Share to check again." }
+                }
                 else if !entry.issue.is_empty() { entry.issue.clone() }
                 else { "${listing_path(entry.ancestor, entry.group)}\n${size_label(entry.size, entry.size == 0)}" }
             if !row.folder() && s.q.history.lookup(entry.fingerprint) is .Some(stamp) {
