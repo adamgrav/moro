@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,69 @@ def archives(corpus):
              for i in range(1, 4)}
     assert hashlib.sha256(b"".join(parts.values())).hexdigest() == SETS[name]
     return parts, EXPECTED
+
+
+def direct_set(binary, extractor, corpus):
+    """Paste one part, relaunch, review all three direct links, unpack once."""
+    parts, expected = archives(corpus)
+    files = {f"node{i:04d}": File(len(data), name, data, i)
+             for i, (name, data) in enumerate(parts.items())}
+    lookups, tickets, gets = (collections.Counter() for _ in range(3))
+
+    class Handler(_Handler):
+        def do_POST(self):
+            assert urlsplit(self.path).path == "/cs" and not self.headers.get("Cookie")
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            reply = []
+            for item in request:
+                key = item["p"]
+                f = files[key]
+                info = {"s": len(f.data), "at": f.attr}
+                if "g" in item:
+                    tickets[key] += 1
+                    info["g"] = base + "/blob/" + key
+                else:
+                    lookups[key] += 1
+                reply.append(info)
+            self._send(200, {}, json.dumps(reply).encode())
+
+        def do_GET(self):
+            assert not self.headers.get("Cookie")
+            _, route, key, span = self.path.split("/")
+            f = files[key]
+            assert route == "blob" and span == f"0-{len(f.data) - 1}"
+            gets[key] += 1
+            self._send(200, {}, f.content)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, tempfile.TemporaryDirectory() as tmp:
+        base = f"http://127.0.0.1:{server.server_port}"
+        root = Path(tmp).resolve()
+        (root / "test-key").write_bytes(secrets.token_bytes(32))
+        links = [f"https://mega.nz/file/{key}#{f.key}" for key, f in files.items()]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+        thread.start()
+        try:
+            for mode, value in [("save", links[0]), ("add", "\n".join(reversed(links)))]:
+                (root / "post").write_text(value)
+                p = subprocess.run([binary, str(root), base, extractor, "outline-parts-" + mode],
+                                   capture_output=True, timeout=30)
+                assert p.returncode == 0, (mode, p.returncode, p.stderr[-900:], lookups, tickets, gets)
+                journal = b"".join(f.read_bytes() for f in root.glob("store*"))
+                for secret in ("test_password_1", *links, *(f.key for f in files.values())):
+                    assert secret.encode() not in journal + p.stdout + p.stderr
+                if mode == "save":
+                    assert lookups == {"node0000": 1} and not tickets and not gets
+                    assert not list(root.glob("Film*"))
+            assert lookups == {"node0000": 2, "node0001": 1, "node0002": 1}
+            assert tickets == gets == dict.fromkeys(files, 1)
+            for name, data in parts.items():
+                assert (root / name).read_bytes() == data
+            got = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in (root / "Film").iterdir()}
+            assert got == expected and not list(root.rglob(".moro-*"))
+        finally:
+            server.shutdown()
+            thread.join()
+    print("AppKit direct MEGA part → restart → repeat all parts → filtered selection → RAR5 passed")
 
 
 def verify(binary, extractor, corpus, mode=""):
@@ -142,3 +206,5 @@ if __name__ == "__main__":
     inputs = Path(sys.argv[3]) if len(sys.argv) > 3 else None
     for case in (("", "split", "conflict") if inputs else ("",)):
         verify(sys.argv[1], sys.argv[2], inputs, case)
+    if inputs:
+        direct_set(sys.argv[1], sys.argv[2], inputs)
