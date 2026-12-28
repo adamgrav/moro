@@ -21,6 +21,8 @@ struct Saved {
     issue: str = ""
     batch: u64 = 0
     replaces: u64 = 0
+    // A second paste can ask to keep a proposed link in its own right.
+    also_saved: bool = false
     listing: str = ""
     // A folder listing can omit the root node. A direct MEGA file
     // also has a listing hash, but must keep its own identity.
@@ -30,6 +32,29 @@ struct Saved {
 // Cap total retained string storage too. Very long signed URLs and deeply
 // nested paths must not defeat the row limit. Leave the original list intact.
 const STASH_BYTES: u64 = 134217728
+
+fn Saved.provisional(e: Saved) -> bool { e.replaces != 0 && !e.also_saved }
+
+fn Saved.detach(mut e: Saved) {
+    e.replaces = 0
+    e.also_saved = false
+}
+
+// Coalesce the request, never the intent to save. Keep the existing
+// encrypted row and commit its new ownership with the rest of the paste.
+// A retry of an already saved source still belongs to the original row.
+fn Queue.keep_proposals(q: Queue, claimed: Set<str>, mut drop: Set<u64>, mut fresh: Vec<Saved>) {
+    if claimed.is_empty() { return }
+    let saved = q.saved_sources()
+    for entry in q.stash {
+        if entry.state != .Checking || !entry.provisional() || !claimed.contains(entry.fingerprint) ||
+            saved.contains(entry.fingerprint) { continue }
+        let retained = entry.clone()
+        retained.also_saved = true
+        let _ = drop.insert(entry.id)
+        fresh.push(move retained)
+    }
+}
 
 fn Saved.cost(e: Saved) -> u64 {
     e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
@@ -241,6 +266,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         let entry = s.q.stash[i]
         if entry.state == .Checking { pending.insert(entry.fingerprint.clone(), i) }
     }
+    let claimed: Set<str> = Set.new()
     let submitted: Set<str> = Set.new()
     for raw in links {
         if raw.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
@@ -248,6 +274,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         let key = digest(link)
         if !submitted.insert_str_view(key) { continue }
         if pending.lookup_str(key) is .Some(i) {
+            if replaces == 0 && s.q.stash[i].provisional() { let _ = claimed.insert_str_view(key) }
             if repeated > 0 && s.q.stash[duplicate].batch != s.q.stash[i].batch { mixed = true }
             duplicate = i
             repeated += 1
@@ -258,7 +285,11 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         entry.batch = batch
         fresh.push(move entry)
     }
-    if fresh.is_empty() {
+    let only_pending = fresh.is_empty()
+    let edits: Set<u64> = Set.new()
+    s.q.keep_proposals(claimed, mut edits, mut fresh)
+    if !fresh.is_empty() { s.q.edit_stash(db, edits, move fresh)? }
+    if only_pending {
         let e = s.q.stash[duplicate]
         let checking: u64 = 0
         for other in s.q.stash {
@@ -278,7 +309,6 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         s.toast = checking_toast(repeated, detail)
         return
     }
-    s.q.edit_stash(db, Set.new(), move fresh)?
     s.paste_batch = batch
     s.check_pending = true
     if review { let _ = s.reviews.insert(batch) }
@@ -331,12 +361,14 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let past: Set<str> = Set.new()
     let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
+    let provisional = false
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
         if s.checks(entry) {
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
+            provisional = entry.provisional()
         } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
             if !entry.listing.is_empty() { let _ = past.insert_str_view(entry.listing) }
@@ -346,7 +378,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
     }
     if drop.is_empty() { return }
-    if replacement != 0 && batch.items.is_empty() && !batch.failed.is_empty() {
+    if provisional && batch.items.is_empty() && !batch.failed.is_empty() {
         let reason = batch.failed[0].reason.clone()
         for original in s.q.stash {
             if original.id != replacement { continue }
@@ -574,11 +606,19 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
     let removed: Vec<Saved> = Vec.new()
     let drop: Set<u64> = Set.new()
     let interrupt = false
+    let keep: Vec<Saved> = Vec.new()
     let gone = if s.check_pending { s.q.removed_listings(ids) } else { Set.new() }
     for entry in s.q.stash {
         // Retire a refresh with the last bookmark in the same commit.
-        // A proposed replacement belongs only to its own failed row.
-        let dependent = entry.state == .Checking && (if entry.replaces != 0 {
+        // A separately pasted link survives removal of its old owner.
+        if entry.state == .Checking && entry.also_saved && ids.contains(entry.replaces) && !ids.contains(entry.id) {
+            let detached = entry.clone()
+            detached.detach()
+            let _ = drop.insert(entry.id)
+            keep.push(move detached)
+            continue
+        }
+        let dependent = entry.state == .Checking && (if entry.provisional() {
             ids.contains(entry.replaces)
         } else { gone.contains(entry.fingerprint) })
         if !dependent && !ids.contains(entry.id) { continue }
@@ -592,7 +632,7 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
         let key = entry.token()
         if !cards.contains(key) && s.q.cards.lookup(key) is .Some(card) { cards.insert(key, card.clone()) }
     }
-    s.q.edit_stash(db, drop, Vec.new())?
+    s.q.edit_stash(db, drop, move keep)?
     s.undo_cards = move cards
     if interrupt { s.stop_listing(bus) } else { s.prune_reviews() }
     s.undo = move removed
@@ -609,9 +649,10 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
     let known = s.q.saved_sources()
     let downloads = s.q.in_downloads()
     let provisional: Set<str> = Set.new()
+    let claimed: Set<str> = Set.new()
     for entry in s.q.stash {
         if entry.state != .Checking { continue }
-        if entry.replaces != 0 {
+        if entry.provisional() {
             let _ = provisional.insert_str_view(entry.fingerprint)
         } else { let _ = known.insert_str_view(entry.fingerprint) }
     }
@@ -621,12 +662,17 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
         if downloads.contains(entry.fingerprint) && !(s.undo_cards.lookup(entry.token()) ?? Card {}).keep() { continue }
         // A proposed replacement may still fail without saving anything.
         // Its URL can suppress a duplicate check, never a saved link.
-        if entry.state == .Checking && provisional.contains(entry.fingerprint) { continue }
+        if entry.state == .Checking && provisional.contains(entry.fingerprint) {
+            if !entry.provisional() { let _ = claimed.insert_str_view(entry.fingerprint) }
+            continue
+        }
         saved.push(entry.clone())
     }
+    let edits: Set<u64> = Set.new()
+    s.q.keep_proposals(claimed, mut edits, mut saved)
     let n = saved.len()
     let before = s.q.cards.len()
-    s.q.edit_library(db, Set.new(), move saved, s.undo_cards)?
+    s.q.edit_library(db, edits, move saved, s.undo_cards)?
     s.undo_cards = Map.new()
     s.undo.clear()
     let note = if n != 0 { "$n restored to Stash" }
@@ -683,8 +729,9 @@ fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer 
     for entry in s.q.stash {
         if !s.checks(entry) { continue }
         let _ = drop.insert(entry.id)
-        if entry.replaces != 0 || !saved.insert_str_view(entry.fingerprint) { continue }
+        if entry.provisional() || !saved.insert_str_view(entry.fingerprint) { continue }
         let deferred = entry.clone()
+        deferred.detach()
         deferred.state = .Blocked
         deferred.issue = "Inspection canceled"
         fresh.push(move deferred)
@@ -724,9 +771,12 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         entry.state = .Blocked
         entry.issue = "Inspection canceled"
         let active = s.checks(s.q.stash[i])
-        if entry.replaces != 0 || s.q.saved_sources().contains(entry.fingerprint) {
+        if entry.provisional() || s.q.saved_sources().contains(entry.fingerprint) {
             s.q.edit_stash(db, drop, Vec.new())?
-        } else { s.q.edit_stash(db, drop, [entry])? }
+        } else {
+            entry.detach()
+            s.q.edit_stash(db, drop, [entry])?
+        }
         if active { s.stop_listing(bus) } else { s.prune_reviews() }
         s.changed = true
         s.feedback("Inspection stopped · Kept in Stash", 0, true)

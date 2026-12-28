@@ -90,6 +90,97 @@ fn check_dispatch_undo(path: str, cancel: bool) needs { Library, Work } fails { 
     assert s.result.is_none() && finish.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// An explicit paste is a request to keep a link even when that URL
+// happens to be the proposed replacement for a different bookmark.
+fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/replace-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let original = "https://mega.nz/folder/no_key"
+    let choice = "https://example.net/new"
+    let extra = "https://example.net/other"
+    s.inspect(bus, db, mut vault, original, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let owner = s.q.stash[0].id
+    assert s.q.stash[0].state == .Blocked
+    if mode == "undo" {
+        s.inspect(bus, db, mut vault, choice, false, 0)?
+        let initial = mock_listing(bus)?
+        let removed: Set<u64> = Set.new()
+        let _ = removed.insert(s.q.stash[1].id)
+        s.unstash(bus, db, removed)?
+        s.scan_done(bus, db, mut vault, move initial)
+    }
+    s.inspect(bus, db, mut vault, choice, false, owner)?
+    let mixed = mode == "mixed"
+    if mixed {
+        db.run(c"CREATE TRIGGER reject_claim BEFORE INSERT ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+        assert (try s.inspect(bus, db, mut vault, "$choice\n$extra", false, 0)).is_err()
+        let after = db.load(path)?
+        assert after.stash.len() == 2 && after.stash[1].provisional()
+        assert s.q.stash[1].provisional() && bus.tools.len() == 1
+        db.run(c"DROP TRIGGER reject_claim")?
+        s.inspect(bus, db, mut vault, "$choice\n$extra", false, 0)?
+    }
+    else if mode == "undo" { s.restore(db)? }
+    else { s.inspect(bus, db, mut vault, choice, mode == "success", 0)? }
+    assert bus.tools.len() == 1
+    let response = mock_listing(bus)?
+    assert response.items.len() == 1 && response.items[0].source.url == choice
+    if mode == "restart" {
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+        s.tick(bus, db, mut vault)?
+        response = mock_listing(bus)?
+        assert response.items.len() == 1 && response.items[0].source.url == choice
+    }
+    if mode == "cancel" { s.cancel_batch(bus, db)? }
+    if mode == "stop" { s.retry_saved(bus, db, mut vault, 1)? }
+    if mode == "remove" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(owner)
+        s.unstash(bus, db, ids)?
+        assert !bus.stopped(0) && db.load(path)?.stash.len() == 1
+        s.restore(db)?
+    }
+    if mixed || mode == "restart" || mode == "undo" || mode == "single" {
+        response = Batch { items: Vec.new(), errors: Vec.new() }
+        response.miss(choice, "Try again later")
+    }
+    s.scan_done(bus, db, mut vault, move response)
+    s.tick(bus, db, mut vault)?
+    if mixed {
+        let last = mock_listing(bus)?
+        assert last.items.len() == 1 && last.items[0].source.url == extra
+        s.scan_done(bus, db, mut vault, move last)
+        s.tick(bus, db, mut vault)?
+    }
+    let final = db.load(path)?
+    assert final.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    if mode == "success" {
+        assert final.stash.len() == 1 && final.stash[0].state == .Ready
+        let .Some(sheet) = s.result else { fail fault("Missing saved replacement review") }
+        assert sheet.items.len() == 1 && sheet.items[0].source.url == choice
+        return
+    }
+    assert final.stash.len() == (if mixed { 3u64 } else { 2u64 })
+    assert final.stash[0].id == owner && final.stash[0].state == .Blocked
+    assert vault.open(owner, final.stash[0].sealed)?.url == original
+    let other = final.stash[1]
+    assert vault.open(other.id, other.sealed)?.url == choice && other.replaces == 0
+    if mode == "remove" { assert other.state == .Ready }
+    else {
+        assert other.state == .Blocked
+        let stopped = mode == "stop" || mode == "cancel"
+        assert other.issue == (if stopped { "Inspection canceled" } else { "Try again later" })
+    }
+    if mixed { assert final.stash[2].name == "other" && final.stash[2].state == .Ready }
+    assert s.result.is_none()
+}
+
 fn check_overlapping_pastes(path: str) needs { Library, Work } fails { Fault } {
     let db = Store.open("$path/overlap.db")?
     defer Store.close(move db)
@@ -807,6 +898,9 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_waiting_set(path)?
     check_dispatch_undo(path, false)?
     check_dispatch_undo(path, true)?
+    for mode in ["mixed", "single", "restart", "cancel", "stop", "remove", "success", "undo"] {
+        check_shared_replacement(path, mode)?
+    }
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
