@@ -240,7 +240,7 @@ fn late_archive_part(root: str) needs { Library } fails { Fault } {
         assert s.q.add(db, mut vault, [item])? == 1
         let _ = s.q.jobs[i].prepare(db, mut vault)?
         let id = s.q.jobs[i].id
-        s.apply(bus, db, mut vault, .Ready { id, receipt: Receipt { size: 0, name: "" } })?
+        s.apply(bus, db, mut vault, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { size: 0, name: "" } })?
         s.tick(bus, db, mut vault)?
     }
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing first archive") }

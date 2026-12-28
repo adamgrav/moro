@@ -36,7 +36,7 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     // Fail the write *after* exclusive rename. A second worker still owns a
     // partial, so the queue must wait for its acknowledgement before reload.
     db.run(c"CREATE TRIGGER reject_done BEFORE UPDATE ON queue WHEN NEW.id > 0 AND json_extract(NEW.payload,'$.sealed')='' BEGIN INSERT INTO pressure VALUES(zeroblob(524288)); END; PRAGMA max_page_count=1")?
-    tell(bus.updates, .Ready { id: a, receipt: Receipt { name: "", size: 4 } })
+    tell(bus.updates, .Ready { id: a, at: std.sys.Clock.now(), receipt: Receipt { name: "", size: 4 } })
     s.tick(bus, db, mut vault)?
     assert s.blocked() && s.writers.len() == 1 && bus.stopped(b)
     assert db.load(path)?.jobs[0].phase == .Publishing

@@ -104,7 +104,7 @@ fn Window.speed_panel(mut ui: Window, history: moro.SpeedHistory, t: Theme) need
     let pane = ui.graph_view
     set(pane, c"setHidden:", if ui.graph_open { 0 } else { 1 })
     if !ui.graph_open { return }
-    let key = "${history.edge}"
+    let key = "${history.edge}/${history.corrections}"
     if ui.graph_key == key { return }
     ui.graph_key = move key
     erase(pane)

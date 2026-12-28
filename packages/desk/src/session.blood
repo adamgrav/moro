@@ -79,8 +79,7 @@ fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
     0
 }
 
-fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.sys.Clock } {
-    let now = std.sys.Clock.now()
+fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
     let id = s.q.jobs[i].id
     let previous = s.q.jobs[i].bytes
     s.speeds.record(now, if s.rates.contains(id) && bytes >= previous { bytes - previous } else { 0 })
@@ -88,7 +87,7 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64) needs { std.s
     if now > m.since + 100000000 && bytes >= m.last {
         let span = (now - m.since) / 1000
         let sample = (bytes - m.last) * 1000000 / span
-        m.rate = if m.rate == 0 { sample } else { (m.rate * 3 + sample) / 4 }
+        m.rate = if m.rate == 0 || span >= 2000000 { sample } else { (m.rate * 3 + sample) / 4 }
         m.since = now
         m.last = bytes
     }
@@ -328,17 +327,17 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
         _ => { s.changed = true }
     }
     match move event {
-        .Speed { id, bytes, size } => {
+        .Speed { id, bytes, size, at } => {
             if !bus.stopped(id) && s.q.find(id) is .Some(i) && s.q.jobs[i].phase == .Busy {
-                s.progress(i, bytes, size)
+                s.progress(i, bytes, size, at)
                 s.accept_probe(db, id)?
             }
         }
-        .Ready { id, receipt } => {
+        .Ready { id, receipt, at } => {
             s.continue_result(bus, id)
             if s.q.find(id) is .Some(i) && s.rates.contains(id) {
                 let previous = s.q.jobs[i].bytes
-                if receipt.size > previous { s.speeds.record(std.sys.Clock.now(), receipt.size - previous) }
+                if receipt.size > previous { s.speeds.record(at, receipt.size - previous) }
             }
             let .Some(i) = s.acknowledge(bus, db, id)? else { return }
             s.q.jobs[i].pending = s.q.prefs.automatic

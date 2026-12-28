@@ -410,6 +410,19 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
     assert s.speeds.edge != 0
     ui.click(mut s, bus, db, mut vault, SPEED_GRAPH)?
     assert ui.graph_open && get(ui.graph_view, c"isHidden") == 0
+    // A report crossing a redraw boundary corrects an existing sample.
+    // The sample edge stays fixed, but both graphs need to repaint.
+    let t = theme(ui.dark)
+    s.speeds = moro.SpeedHistory { edge: 4000000000, samples: [0, 0] }
+    ui.speed_panel(s.speeds, t)
+    ui.foot(s, t)
+    let graph = ui.graph_key.clone()
+    let footer = ui.footer_key.clone()
+    s.speeds.record(2700000000, 4000000)
+    ui.speed_panel(s.speeds, t)
+    ui.foot(s, t)
+    assert s.speeds.edge == 4000000000 && s.speeds.average() == 2000000
+    assert ui.graph_key != graph && ui.footer_key != footer
     ui.click(mut s, bus, db, mut vault, SPEED_GRAPH)?
     assert !ui.graph_open && get(ui.graph_view, c"isHidden") != 0
 }

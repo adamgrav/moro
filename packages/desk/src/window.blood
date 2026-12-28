@@ -208,7 +208,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         else { "Ready" }
     let meter = !s.offline() && !hint && !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
         (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
-    let key = "${s.limit()}/${s.preset_ends}/${s.hold_starts}/$busy/$meter/$speed/${s.speeds.edge}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
+    let key = "${s.limit()}/${s.preset_ends}/${s.hold_starts}/$busy/$meter/$speed/${s.speeds.edge}/${s.speeds.corrections}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)

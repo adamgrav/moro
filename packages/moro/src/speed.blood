@@ -5,11 +5,25 @@ namespace moro
 pub struct SpeedHistory {
     pub samples: Vec<u64> = Vec.new()
     pub edge: u64 = 0
+    // Invalidate a graph already drawn for this edge when a lane reports late.
+    pub corrections: u64 = 0
     pending: u64 = 0
 }
 
+// Use the worker's observation time, including updates delivered while a
+// native sheet held up redraws. Concurrent lanes can arrive out of order.
 pub fn SpeedHistory.record(mut h: SpeedHistory, now: u64, bytes: u64) {
     if h.edge == 0 { h.edge = now }
+    if now < h.edge {
+        let age = (h.edge - now - 1) / 1000000000 + 1
+        if age <= h.samples.len() && bytes > 0 {
+            h.corrections += 1
+            let at = h.samples.len() - age
+            h.samples[at] += std.num.min(bytes, std.u64.MAX - h.samples[at])
+        }
+        return
+    }
+    h.advance(now)
     h.pending += std.num.min(bytes, std.u64.MAX - h.pending)
 }
 
@@ -17,13 +31,21 @@ pub fn SpeedHistory.advance(mut h: SpeedHistory, now: u64) {
     if h.edge == 0 || now <= h.edge { return }
     let elapsed = (now - h.edge) / 1000000000
     if elapsed == 0 { return }
-    // A long gap (sleep, modal panel) must not create one enormous spike.
-    let rate = h.pending / elapsed
-    h.pending = 0
-    h.edge += elapsed * 1000000000
+    // Only the first bucket contains the progress already observed.
+    // After more than a minute even that bucket is outside the graph.
     let count = std.num.min(60, elapsed)
     if h.samples.len() + count > 60 { h.samples = h.samples.slice(h.samples.len() + count - 60, h.samples.len()) }
-    for _ in 0..count { h.samples.push(rate) }
+    for i in 0..count {
+        h.samples.push(if i == 0 && elapsed <= 60 { h.pending } else { 0 })
+    }
+    h.pending = 0
+    h.edge += elapsed * 1000000000
+}
+
+pub fn SpeedHistory.quiet(h: SpeedHistory) -> bool {
+    if h.pending != 0 || h.samples.len() != 60 { return false }
+    for v in h.samples { if v != 0 { return false } }
+    true
 }
 
 pub fn SpeedHistory.average(h: SpeedHistory) -> u64 {
@@ -52,4 +74,67 @@ test "throughput adds concurrent deltas, includes stalls and ages out the oldest
     assert h.samples.len() == 60 && h.average() == 150000
     h.advance(950000000001)
     assert h.samples.len() == 60 && h.average() == 0
+}
+
+
+test "no bytes leak into idle seconds when the display falls behind" {
+    let h = SpeedHistory {}
+    h.record(1, 0)
+    h.record(275000001, 60000000)
+    h.advance(59000000001)
+    assert h.samples.len() == 59 && h.samples[0] == 60000000
+    assert h.samples[1] == 0 && h.samples[58] == 0
+    h.advance(60000000001)
+    assert h.average() == 1000000 && h.samples[59] == 0
+    h.advance(61000000001)
+    assert h.samples.len() == 60 && h.average() == 0
+
+    let stale = SpeedHistory {}
+    stale.record(1, 0)
+    stale.record(500000001, 60000000)
+    stale.advance(600000000001)
+    assert stale.samples.len() == 60 && stale.average() == 0
+}
+
+test "buffered and reordered worker updates land in the second observed" {
+    let h = SpeedHistory {}
+    h.record(1, 0)
+    h.record(105000000, 9000000)
+    h.record(2200000000, 13000000)
+    h.record(1200000000, 2000000)
+    h.record(2800000000, 6000000)
+    h.advance(5000000001)
+    assert h.samples.len() == 5 && h.average() == 6000000
+    assert h.samples[0] == 9000000 && h.samples[1] == 2000000 && h.samples[2] == 19000000
+    assert h.samples[3] == 0 && h.samples[4] == 0
+    h.record(5010000000, 4)
+    h.advance(65000000001)
+    assert h.samples.len() == 60 && h.samples[0] == 4 && h.samples[59] == 0
+    h.record(5000000000, 6)
+    assert h.samples[0] == 4
+    h.record(5000000001, 8)
+    assert h.samples[0] == 12
+}
+
+test "aggregate bytes saturate on the same second including late reports" {
+    let h = SpeedHistory {}
+    h.record(1, std.u64.MAX - 1)
+    h.record(2, 20)
+    h.advance(2000000001)
+    h.record(20, 1)
+    assert h.samples[0] == std.u64.MAX && h.samples[1] == 0
+    assert h.average() == std.u64.MAX / 2
+}
+
+test "a small completion is retained through the next redraw" {
+    let h = SpeedHistory {}
+    h.record(1, 0)
+    h.advance(60000000001)
+    assert h.quiet()
+    h.record(60000000002, 1)
+    assert !h.quiet()
+    h.advance(61000000001)
+    assert h.average() == 0 && !h.quiet()
+    h.advance(121000000001)
+    assert h.quiet()
 }

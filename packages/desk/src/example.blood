@@ -257,7 +257,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     for i in 0..100 {
         let local = Mac.pool()
         let started = std.sys.Clock.now()
-        s.progress(9999, i * 1200000, 120000000)
+        s.progress(9999, i * 1200000, 120000000, std.sys.Clock.now())
         assert !s.changed
         ui.show(mut s)
         act(ui.root, c"displayIfNeeded")
@@ -323,7 +323,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
         let local = Mac.pool()
         if i == 50 { ui.list.collapse(root); assert ui.list.tree.visible.len() == 2 }
         let began = std.sys.Clock.now()
-        s.progress(0, i * 1200000, 120000000)
+        s.progress(0, i * 1200000, 120000000, std.sys.Clock.now())
         assert !s.changed
         ui.show(mut s)
         act(ui.root, c"displayIfNeeded")

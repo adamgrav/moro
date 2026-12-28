@@ -1,5 +1,39 @@
 namespace desk
 
+// Results wait on the channel during a modal panel. Count a resumed prefix
+// zero times and the last bytes once, in the second the worker saw them.
+fn check_speed_timestamps(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/meter.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let link = Item { name: "timed.bin", host: "example.net", source: Source { url: "https://example.net/timed" } }
+    assert s.q.add(db, mut vault, [link])? == 1
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(task) = bus.jobs.try_recv() else { fail fault("Missing writer") }
+    let id = task.id
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("twelve bytes"))?
+    }
+    tell(bus.updates, .Speed { id, bytes: 4, size: 12, at: 1000000000 })
+    tell(bus.updates, .Speed { id, bytes: 6, size: 12, at: 1500000000 })
+    tell(bus.updates, .Speed { id, bytes: 8, size: 12, at: 3200000000 })
+    s.tick(bus, db, mut vault)?
+    s.speeds.advance(4000000000)
+    assert s.speeds.samples.len() == 3 && s.speeds.samples[0] == 2 && s.speeds.samples[1] == 0
+    assert s.speeds.samples[2] == 2
+    s.apply(bus, db, mut vault, .Ready { id, at: 3500000000, receipt: Receipt { name: "", size: 12 } })?
+    assert s.speeds.samples[2] == 6 && s.speeds.average() == 2
+    assert s.q.jobs[0].phase == .Done && s.q.jobs[0].bytes == 12 && s.rates.is_empty()
+    s.speeds.advance(64000000000)
+    assert s.speeds.quiet()
+}
+
 fn check_late_remove(path: str) needs { Library } fails { Fault } {
     let db = Store.open("$path/late-remove.db")?
     defer Store.close(move db)
@@ -23,7 +57,7 @@ fn check_late_remove(path: str) needs { Library } fails { Fault } {
     s.network(bus, Connection { sleeping: true })
     s.forget(bus, db, 0)?
     assert bus.stopped(id) && s.q.jobs[0].removing && db.load(path)?.jobs[0].removing
-    s.apply(bus, db, mut vault, .Ready { id, receipt: Receipt { name: "", size: 4 } })?
+    s.apply(bus, db, mut vault, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { name: "", size: 4 } })?
     assert s.q.jobs.is_empty() && s.writers.is_empty() && !bus.stopped(id)
     assert db.load(path)?.jobs.is_empty() && db.load(path)?.history.is_empty()
     assert present("$path/removed").is_none() && present(stage).is_none()
@@ -129,6 +163,7 @@ fn check_resume_before_ack(path: str) needs { Library } fails { Fault } {
 
 fn check_connections(path: str) needs { Library } fails { Fault } {
     check_resume_before_ack(path)?
+    check_speed_timestamps(path)?
     check_late_remove(path)?
     check_interrupted_cancel(path)?
     let db = Store.open("$path/access.db")?
@@ -288,7 +323,7 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     let _ = s.q.jobs[1].prepare(db, mut vault)?
     s.q.prefs.mega_after = seconds() - 1
     db.settings(s.q.prefs)?
-    s.apply(bus, db, mut vault, .Speed { id: other, bytes: 42, size: 50 })?
+    s.apply(bus, db, mut vault, .Speed { id: other, bytes: 42, size: 50, at: std.sys.Clock.now() })?
     assert s.q.prefs.mega_after != 0 && s.q.choose(seconds()) == .Some(2)
     s.dispatch(bus, db, mut vault)?
     let probe = s.q.jobs[2].id
@@ -300,7 +335,7 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.dispatch(bus, db, mut vault)?
     assert s.q.quota_probe == probe && bus.jobs.len() == 1
     s.control(bus, db, [0], .Pause)?
-    s.apply(bus, db, mut vault, .Speed { id: probe, bytes: 0, size: 50 })?
+    s.apply(bus, db, mut vault, .Speed { id: probe, bytes: 0, size: 50, at: std.sys.Clock.now() })?
     assert s.q.quota_probe == 0 && db.load(path)?.prefs.mega_after == 0
     s.network(bus, Connection { sleeping: true })
     s.apply(bus, db, mut vault, .Problem { id: probe, issue: quota(3600) })?

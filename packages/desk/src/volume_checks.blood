@@ -72,7 +72,7 @@ fn volume_checks(path: str, mode: str) needs { Library } fails { Fault } {
             write_block(fd, 0, std.bytes.of_str("abc"))?
         } else { assert s.q.jobs[i].bytes == 3 }
         let id = s.q.jobs[i].id
-        s.apply(bus, db, mut vault, .Ready { id, receipt: Receipt { name: "", size: 3 } })?
+        s.apply(bus, db, mut vault, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { name: "", size: 3 } })?
         assert s.q.jobs[i].phase == .Done
     }
     s.forget(bus, db, 4)?
@@ -103,7 +103,7 @@ priv fn journal_volume(path: str, dir: str) needs { Library } fails { Fault } {
     // deterministic even when APFS leaves a little free space.
     db.run(c"CREATE TABLE pressure(blob BLOB); CREATE TRIGGER expand_receipt AFTER INSERT ON history BEGIN INSERT INTO pressure VALUES(zeroblob(16777216)); END; PRAGMA wal_checkpoint(TRUNCATE)")?
     let id = s.q.jobs[0].id
-    tell(bus.updates, .Ready { id, receipt: Receipt { name: "", size: 4 } })
+    tell(bus.updates, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { name: "", size: 4 } })
     s.tick(bus, db, mut vault)?
     assert s.blocked() && s.writers.is_empty()
     assert s.store_error.contains("Disk full")

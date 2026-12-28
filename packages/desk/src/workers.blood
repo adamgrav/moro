@@ -43,8 +43,8 @@ enum RequestWork {
 }
 
 enum Update {
-    Speed { id: u64, bytes: u64, size: u64 }
-    Ready { id: u64, receipt: Receipt }
+    Speed { id: u64, bytes: u64, size: u64, at: u64 }
+    Ready { id: u64, receipt: Receipt, at: u64 }
     Problem { id: u64, issue: Fault }
     Listed { batch: Batch }
     Checking { at: u64, of: u64 }
@@ -110,12 +110,12 @@ fn transfer(origins: Origins, jobs: std.sync.Channel<Fetch>, updates: std.sync.C
         if stopped(cancel, std.u64.MAX) { return }
         let id = job.id
         let outcome = if job.source.id.is_empty() {
-            try fetch_http(job.source.url, job.stage, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+            try fetch_http(job.source.url, job.stage, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size, at: std.sys.Clock.now() }) })
         } else {
-            try cache.download(origins.mega, job, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size }) })
+            try cache.download(origins.mega, job, { claim => permit(cancel, id, claim) }, { bytes, size => tell(updates, .Speed { id, bytes, size, at: std.sys.Clock.now() }) })
         }
         match move outcome {
-            .Ok(receipt) => tell(updates, .Ready { id, receipt })
+            .Ok(receipt) => tell(updates, .Ready { id, receipt, at: std.sys.Clock.now() })
             .Err(issue) => tell(updates, .Problem { id, issue })
         }
         // Only final replies need an immediate turn. The regular progress

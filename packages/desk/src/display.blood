@@ -517,7 +517,7 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
         s.changed = false
     }
     s.speeds.advance(std.sys.Clock.now())
-    if ui.list.counts[1] == 0 && s.speeds.samples.len() == 60 && s.speeds.average() == 0 { s.speeds = moro.SpeedHistory {} }
+    if ui.list.counts[1] == 0 && s.speeds.quiet() { s.speeds = moro.SpeedHistory {} }
     ui.foot(s, t)
     ui.speed_panel(s.speeds, t)
     ui.show_toast(s.toast, t)
