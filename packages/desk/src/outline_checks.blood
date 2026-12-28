@@ -97,6 +97,30 @@ fn check_stash_path(mut ui: Window, move q: Queue) needs { Interface } {
     }
 }
 
+// A brief outage can be delivered in the same event as reconnection.
+// The footer button must still refer to the inspection that was stopped.
+fn check_route_cancel(mut ui: Window, dir: str, mut vault: Vault) needs { Interface } fails { Fault } {
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let db = Store.open("$dir/route.db")?
+    defer Store.close(move db)
+    let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
+    ui.page(true)
+    s.inspect(bus, db, mut vault, "https://lnk.snahp.eu/cancel", true, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing inspection") }
+    let pump = EventPump {}
+    pump.environment(mut s, bus, db, 16)?
+    s.tick(bus, db, mut vault)?
+    ui.show(mut s)
+    assert !s.offline() && bus.stopped(0) && locate(ui.root, CANCEL_LOOKUP) != 0
+    ui.click(mut s, bus, db, mut vault, CANCEL_LOOKUP)?
+    assert locate(ui.root, CANCEL_LOOKUP) == 0
+    assert db.load(dir)?.stash[0].state == .Blocked
+    tell(bus.updates, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new() } })
+    s.tick(bus, db, mut vault)?
+    assert s.scanning == 0 && bus.tools.len() == 0 && bus.jobs.len() == 0
+}
+
 // Undo after a repaste should check the same source, even though its
 // new row has a different ID. Neither a name nor a folder handle is
 // sufficient to identify the originally selected bookmark.
@@ -252,6 +276,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         if saving {
             check_stash_path(mut ui, db.load(dir)?)
             check_repaste_selection(mut ui, dir, mut vault)?
+            check_route_cancel(mut ui, dir, mut vault)?
         }
         return
     }

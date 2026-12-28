@@ -507,8 +507,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
 }
 
 fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move batch: Batch) needs { Library } {
-    // A canceled inspection clears scanning when it records the edit.
-    // Listed still owns the worker slot until this acknowledgement.
+    // A network interruption keeps the batch addressable until this
+    // acknowledgement. Discard its result but still honor provider waits.
+    if bus.stopped(0) { s.scanning = 0 }
     bus.clear(0)
     s.checking = ""
     s.changed = true

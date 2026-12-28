@@ -29,8 +29,53 @@ fn check_late_remove(path: str) needs { Library } fails { Fault } {
     assert present("$path/removed").is_none() && present(stage).is_none()
 }
 
+// Cancel Check can arrive between a route interruption and the worker's
+// acknowledgement. Only the next post may ask a question after that.
+fn check_interrupted_cancel(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/interrupted-check.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.inspect(bus, db, mut vault, "https://lnk.snahp.eu/cancel", true, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing first inspection") }
+    let first = s.scanning
+    s.network(bus, Connection { disconnected: true })
+    s.network(bus, Connection {})
+    assert bus.stopped(0) && !s.checking.is_empty()
+    let progress = s.checking.clone()
+    s.apply(bus, db, mut vault, .Checking { at: 2, of: 3 })?
+    assert s.checking == progress
+    s.cancel_batch(bus, db)?
+    let next = "https://links.snahp.it/second"
+    s.inspect(bus, db, mut vault, next, true, 0)?
+    let second = s.paste_batch
+    assert second != first && bus.tools.len() == 0
+    let question = Challenge { password: true, retry: false }
+    tell(bus.updates, .Ask { prompt: question.clone() })
+    s.tick(bus, db, mut vault)?
+    let .Ok(reply) = bus.answers.try_recv() else { fail fault("Missing cancellation") }
+    assert reply.is_none() && s.prompt.is_none() && bus.tools.len() == 0
+    let deadline = seconds() + 120
+    tell(bus.updates, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new(), mega_after: deadline } })
+    s.tick(bus, db, mut vault)?
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing next inspection") }
+    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    assert links.len() == 1 && links[0] == next
+    let fresh = db.load(path)?
+    assert fresh.stash.len() == 2 && fresh.stash[0].state == .Blocked && fresh.stash[1].state == .Checking
+    assert fresh.prefs.mega_after == deadline && fresh.jobs.is_empty() && s.result.is_none()
+    assert !s.reviews.contains(first) && s.reviews.contains(second) && s.scanning == second
+    tell(bus.updates, .Ask { prompt: question })
+    s.tick(bus, db, mut vault)?
+    assert s.prompt.is_some() && bus.answers.len() == 0 && bus.tools.len() == 0 && bus.jobs.len() == 0
+}
+
 fn check_connections(path: str) needs { Library } fails { Fault } {
     check_late_remove(path)?
+    check_interrupted_cancel(path)?
     let db = Store.open("$path/access.db")?
     defer Store.close(move db)
     let bus = Bus.new()

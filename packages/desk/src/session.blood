@@ -359,7 +359,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)
         .Checking { at, of } => {
-            if s.scanning != 0 { s.checking = "Checking link $at of $of…" }
+            if s.scanning != 0 && !bus.stopped(0) { s.checking = "Checking link $at of $of…" }
         }
         .Ask { prompt } => {
             if bus.stopped(0) || s.scanning == 0 { let _ = bus.answers.send(.None) }

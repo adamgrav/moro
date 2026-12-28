@@ -18,10 +18,9 @@ fn Session.hold_network(mut s: Session, bus: Bus) {
         bus.interrupt(j.id)
     }
     if s.scanning != 0 && !bus.stopped(0) && s.prompt.is_none() {
-        // Keep the durable Checking rows, foreground import and Review intent.
-        // A late reply belongs to the old request and cannot open a sheet.
+        // Keep the batch ID until Listed. Cancel Check can still retire
+        // these rows while the interrupted worker is stopping.
         bus.interrupt(0)
-        s.scanning = 0
         s.check_pending = true
     }
     s.schedule = false

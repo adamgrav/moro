@@ -258,7 +258,9 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         align(pane, frame(x + 21.0, 19.0, 90.0, 19.0), "$caption ⌄", 12.0, 0.14, tint, 0)
         hit(pane, frame(x - 3.0, 11.0, 116.0, 33.0), RATE_MENU, "Temporary bandwidth limits · ${rate_label(s.limit())}")
     }
-    if checking { pill(pane, frame(w - 325.0, 11.0, 122.0, 32.0), CANCEL_LOOKUP, "Cancel Check", t, false) }
+    if checking {
+        if s.scanning != 0 { pill(pane, frame(w - 325.0, 11.0, 122.0, 32.0), CANCEL_LOOKUP, "Cancel Check", t, false) }
+    }
     else if undo { pill(pane, frame(w - 299.0, 11.0, 95.0, 32.0), UNDO_DROP, "Undo  ⌘Z", t, false) }
     else if hint {
         tool(pane, frame(w - 232.0, 11.0, 30.0, 32.0), HIDE_BANNER, "xmark.circle", "Dismiss", t.dim)
