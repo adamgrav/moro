@@ -1,0 +1,124 @@
+namespace desk
+
+// Pasting an entire set can overlap the direct links already in Stash.
+// An exact repeat supplies identity. A matching filename alone cannot.
+fn check_repeated_set(path: str, rollback: bool) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/overlap-parts-$rollback.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let a = "https://example.net/set/Night.part01.rar"
+    let b = "https://example.net/set/Night.part02.rar"
+    let another = "https://example.net/different/Night.part01.rar"
+    s.inspect(bus, db, mut vault, another, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    s.inspect(bus, db, mut vault, a, false, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let id = s.q.stash[1].id
+    let token = s.q.stash[1].token()
+    assert token != s.q.stash[0].token()
+    s.q.organize(db, token, "Night", "Archive", true)?
+    s.inspect(bus, db, mut vault, "$b\n$a", true, 0)?
+    if rollback {
+        db.run(c"CREATE TRIGGER reject_part BEFORE INSERT ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+        s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+        assert s.inspection_blocked && s.result.is_none()
+        let old = db.load(path)?
+        assert old.stash.len() == 4 && old.stash[1].id == id && old.stash[1].known_parts == 1
+        assert old.stash[2].state == .Checking && old.stash[3].state == .Checking
+        assert s.q.stash[1].known_parts == 1 && old.jobs.is_empty()
+        db.run(c"DROP TRIGGER reject_part")?
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+        s.tick(bus, db, mut vault)?
+    }
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let q = db.load(path)?
+    assert q.stash.len() == 3 && q.stash[1].id == id && q.stash[1].token() == token
+    let selected: Set<u64> = Set.new()
+    let _ = selected.insert(q.stash[2].id)
+    let extra = q.extras(selected)
+    assert extra.len() == 1 && extra[0] == id
+    assert q.stash[1].known_parts == 2 && q.stash[2].known_parts == 2
+    if rollback {
+        assert s.result.is_none() && bus.jobs.len() == 0 && q.jobs.is_empty()
+        assert q.card(q.stash[2]).pinned
+        return
+    }
+    let .Some(sheet) = s.result else { fail fault("Missing combined set") }
+    assert sheet.items.len() == 2 && sheet.items[0].collection == sheet.items[1].collection
+    assert sheet.items[0].known_parts == 2 && sheet.items[1].known_parts == 2
+    assert bus.jobs.len() == 0 && q.jobs.is_empty()
+    assert q.card(q.stash[2]).pinned && q.card(q.stash[2]).title == "Night"
+    assert !q.card(q.stash[0]).keep()
+    assert q.add(db, mut vault, sheet.items)? == 2
+    let again = db.load(path)?
+    assert again.stash.len() == 3 && again.jobs.len() == 2
+    assert family(again.jobs[0], again.jobs[1])
+    assert again.jobs[0].known_parts == 2 && again.jobs[1].known_parts == 2
+    assert again.extras(selected).is_empty()
+}
+
+
+// Use mock worker results to exercise MEGA identities without an account.
+fn check_overlap_boundary(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let first = Item { name: "Night.part01.rar", host: "mega.nz", size: 10,
+        source: Source { id: "File0001", key: "OldKeyOnlyForTests" } }
+    let second = first.clone()
+    second.source.id = "File0002"
+    second.name = "Night.part02.rar"
+    let third = first.clone()
+    third.source.id = "File0003"
+    third.name = "Night.part03.rar"
+    let pair = mode == "undo" || mode == "substitute" || mode == "job" || mode == "all"
+    let initial: Vec<Item> = [first.clone()]
+    if pair { initial.push(second.clone()) }
+    s.inspect(bus, db, mut vault, "https://example.net/set", false, 0)?
+    let _ = mock_listing(bus)?
+    s.scan_done(bus, db, mut vault, Batch { items: initial, errors: Vec.new() })
+    let token = s.q.stash[0].token()
+    if mode == "two" {
+        s.inspect(bus, db, mut vault, "https://example.net/another", false, 0)?
+        let _ = mock_listing(bus)?
+        s.scan_done(bus, db, mut vault, Batch { items: [second.clone()], errors: Vec.new() })
+    }
+    if mode == "undo" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[1].id)
+        s.unstash(bus, db, ids)?
+    }
+    if mode == "job" {
+        let pending = s.q.stash[1].item(mut vault)?
+        assert s.q.add(db, mut vault, [pending])? == 1
+    }
+    if mode == "key" { first.source.key = "DifferentKeyOnlyForTests" }
+    if mode == "job" || mode == "undo" || mode == "substitute" { second.source.id = "Other002" }
+    if mode == "double" { third.name = second.name.clone() }
+    if mode == "root" {
+        first.source.folder = "Folder01"
+        first.refresh = "https://mega.nz/folder/Folder01#Test"
+    }
+    s.inspect(bus, db, mut vault, "https://example.net/larger", true, 0)?
+    let _ = mock_listing(bus)?
+    s.scan_done(bus, db, mut vault, Batch { items: [first, second, third], errors: Vec.new() })
+    let .Some(sheet) = s.result else { fail fault("Missing overlap review") }
+    assert sheet.items.len() == 3
+    let last = sheet.items[2]
+    let finish = db.load(path)?
+    assert finish.stash[0].token() == token
+    let join = mode == "all" || mode == "one"
+    assert (last.collection == finish.stash[0].collection) == join
+    assert finish.stash[0].known_parts == (if join { 3u64 } else if pair { 2u64 } else { 1u64 })
+    assert finish.jobs.len() == (if mode == "job" { 1u64 } else { 0u64 })
+    assert sheet.items[0].known_parts == finish.stash[0].known_parts
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0
+}

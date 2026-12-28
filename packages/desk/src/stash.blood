@@ -403,6 +403,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if blocked.lookup_str(digest(link)) is .Some(old) { let _ = drop.insert(old) }
     }
     batch.identify(s.scanning)
+    s.extend_sets(mut batch.items, known, blocked, listed)
     let id = s.q.next()
     let missing: u64 = 0
     let downloaded: u64 = 0
@@ -415,9 +416,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let listings: Set<str> = Set.new()
     for item in mut batch.items {
         let tag = fingerprint(item.source)
-        let listing = if !item.refresh.is_empty() { digest(item.refresh) }
-            else if !item.source.id.is_empty() { digest("https://mega.nz/file/${item.source.id}#${item.source.key}") }
-            else { "" }
+        let listing = item.listing_key()
         if !item.refresh.is_empty() {
             let _ = listings.insert_str_view(listing)
             if past.contains(listing) { refresh = true }
@@ -453,12 +452,27 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             if previous.state == .Ready { summary.duplicates += 1 }
             else { summary.record(item.size) }
             if previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
+                // An exact repeated direct part may now have more siblings.
+                let larger = item.collection == previous.collection && item.known_parts > previous.known_parts
+                let count = item.known_parts
                 item = previous.item(mut vault)?
+                if larger {
+                    let saved = previous.clone()
+                    saved.known_parts = count
+                    item.known_parts = count
+                    let _ = drop.insert(saved.id)
+                    fresh.push(move saved)
+                }
                 item.listed = listed.contains(tag)
                 item.downloaded = s.q.history.contains(tag)
                 continue
             }
-            if item.source.folder.is_empty() && previous.group.is_empty() { item.collection = previous.collection.clone() }
+            if item.source.folder.is_empty() && previous.group.is_empty() {
+                if item.collection != previous.collection && previous.name == item.name {
+                    item.known_parts = previous.known_parts
+                }
+                item.collection = previous.collection.clone()
+            }
             if previous.known_parts > item.known_parts && previous.collection == item.collection &&
                 volume_key(previous.collection, previous.group, previous.name) == volume_key(item.collection, item.path, item.name) {
                 item.known_parts = previous.known_parts

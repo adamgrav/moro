@@ -127,10 +127,30 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
         s.inspect(bus, db, mut vault, "$choice\n$extra", false, 0)?
     }
     else if mode == "undo" { s.restore(db)? }
-    else { s.inspect(bus, db, mut vault, choice, mode == "success", 0)? }
+    else if mode != "competing" { s.inspect(bus, db, mut vault, choice, mode == "success", 0)? }
     assert bus.tools.len() == 1
     let response = mock_listing(bus)?
     assert response.items.len() == 1 && response.items[0].source.url == choice
+    if mode == "restore-both" || mode == "competing" {
+        // Undo reinstates the check that was removed. Cancel Check only
+        // speaks for the replacement the worker was actually sent.
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[1].id)
+        s.unstash(bus, db, ids)?
+        assert bus.stopped(0)
+        s.scan_done(bus, db, mut vault, move response)
+        if mode == "competing" { s.inspect(bus, db, mut vault, extra, false, owner)? }
+        s.restore(db)?
+        if mode == "competing" {
+            let competing = mock_listing(bus)?
+            assert competing.items.len() == 1 && competing.items[0].source.url == extra
+            s.cancel_batch(bus, db)?
+            s.scan_done(bus, db, mut vault, move competing)
+        }
+        s.tick(bus, db, mut vault)?
+        response = mock_listing(bus)?
+        assert response.items.len() == 1 && response.items[0].source.url == choice
+    }
     if mode == "restart" {
         s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
         s.tick(bus, db, mut vault)?
@@ -146,7 +166,7 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
         assert !bus.stopped(0) && db.load(path)?.stash.len() == 1
         s.restore(db)?
     }
-    if mixed || mode == "restart" || mode == "undo" || mode == "single" {
+    if mixed || mode == "restart" || mode == "undo" || mode == "single" || mode == "restore-both" || mode == "competing" {
         response = Batch { items: Vec.new(), errors: Vec.new() }
         response.miss(choice, "Try again later")
     }
@@ -164,6 +184,11 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
         assert final.stash.len() == 1 && final.stash[0].state == .Ready
         let .Some(sheet) = s.result else { fail fault("Missing saved replacement review") }
         assert sheet.items.len() == 1 && sheet.items[0].source.url == choice
+        return
+    }
+    if mode == "competing" {
+        assert final.stash.len() == 1 && final.stash[0].id == owner && final.stash[0].state == .Blocked
+        assert vault.open(owner, final.stash[0].sealed)?.url == original && s.result.is_none()
         return
     }
     assert final.stash.len() == (if mixed { 3u64 } else { 2u64 })
@@ -894,11 +919,16 @@ fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    check_repeated_set(path, false)?
+    check_repeated_set(path, true)?
+    for mode in ["one", "two", "key", "undo", "job", "substitute", "double", "root", "all"] {
+        check_overlap_boundary(path, mode)?
+    }
     check_canceled_parts(path)?
     check_waiting_set(path)?
     check_dispatch_undo(path, false)?
     check_dispatch_undo(path, true)?
-    for mode in ["mixed", "single", "restart", "cancel", "stop", "remove", "success", "undo"] {
+    for mode in ["mixed", "single", "restart", "cancel", "stop", "remove", "success", "undo", "restore-both", "competing"] {
         check_shared_replacement(path, mode)?
     }
     check_overlapping_pastes(path)?
