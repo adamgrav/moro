@@ -16,18 +16,20 @@ Upgrading from 0.5 keeps the queue, Stash, paused files and preferences. Close t
 ### Save now or review immediately
 
 - **⌘V** saves recognized links in **Stash**. Drop text or click **Paste Links** for the same action. Moro opens Stash as soon as the save succeeds. New imports appear below pinned shares with their folders collapsed. A four-second summary reports the result, number of links, new files and known sizes. You can switch back to Downloads while the check finishes. Moro only reads the clipboard on request. Normal text editors keep their paste shortcut.
-- **⇧⌘V** saves the links and opens [Review Pasted Links](docs/review.png) after inspection. Check the files you want, then choose **Download**. **Save for Later** or Escape leaves the whole import parked. Review has its own checkboxes.
+- **⇧⌘V** saves the links and opens [Review Pasted Links](docs/review.png) after inspection. Check the files you want, then choose **Download**. **Save for Later** or Escape leaves the whole import parked. Review has its own checkboxes. In the archive password field, Return finishes editing. Use **⌘Return** to confirm the selection.
 - **⌘N** opens the editor for a batch you want to change first. If you paste a whole post, Moro stores just the recognized links. It can contact MEGA and Snahp for metadata or challenges. Saving a link never starts a file transfer.
 
-If checks overlap, a small message counts the links already being checked. Pasting the exact same group with **⇧⌘V** reuses its check. A partial overlap reviews just the new links. You can still select any resolved files in Stash.
+Moro checks a link once if you paste it again before the first check finishes. Repeat the exact group with **⇧⌘V** to open Review when it’s ready. A partial overlap normally reviews just the new links. For a multipart archive, Moro can include a previously saved volume when you explicitly paste it together with its siblings.
 
-Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. A replacement has to resolve before the original goes away. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
+Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. Moro keeps the original until the replacement resolves. If you also paste the replacement as a separate link, you can retry it independently. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
 
 ### Keep a bookmark and download only what’s new
 
 1. Open a share’s **…** menu in Stash. Choose **Pin Import** or **[Organize Import](docs/organize-dark.png)**. A display name, collection or pin keeps that import in Stash after files start. The name changes only in Moro. The status menu also filters by collection.
 2. Select a destination and start the files you want. Moro remembers your choice for that import. When you select files from different imports, each uses its saved folder unless you choose a single destination for the batch.
 3. Later, choose **Refresh Share**. Use **Download New Files** on that folder or filter Stash to **[New files](docs/new-light.png)** and select a subset. Refresh itself never starts a transfer.
+
+Filtering the list keeps any files you checked earlier. Before you start, the footer counts hidden selections and files you have already downloaded.
 
 A source fingerprint marks files you have fetched before. It cannot tell whether you have since moved, edited or deleted them. To download one again, remove its completed row from Downloads first. Select it in Stash or use **Download Including Previous**. **Settings → General → Forget History** forgets all receipts and keeps both lists.
 
@@ -37,7 +39,9 @@ Folder labels include the parent path when MEGA supplies it. Use **Refresh Share
 
 Expand a share in **Stash** and check a folder to select its available descendants. Search for a folder to see its contents with their ancestors. Filtered folder actions include only matches. The footer counts earlier selections hidden by the filter. Click the destination in the footer to change it for this download, then click **Download**. Unchecked files stay in Stash across relaunches.
 
-For multipart archives, include the remaining parts or start with your selection and add the rest later. Choose the same destination for the whole set. Supply an optional archive password in Review or let Moro ask during extraction. The site password and the archive password are separate.
+For a multipart archive, paste the complete set of direct links together, even if you have already saved part 1. If a link fails, use **… → Retry** in Stash. If the whole set was unavailable, retry the failed entries one by one. Where the original sources still match, selecting one volume lets you include the rest. Moro keeps separate imports apart when only their filenames match.
+
+Choose one destination for the whole set. If you start with a subset, add the other parts later from Stash. Supply an optional archive password in Review or let Moro ask during extraction. The site password and the archive password are separate.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
@@ -54,8 +58,8 @@ Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-seco
 
 ### Reorder a queue or set a limit
 
-- **⌘-click** adds or removes a row. **Shift-click** selects a range. Use the [selection bar](docs/bulk-dark.png) to pause, resume, move or remove multiple files.
-- In **Queue order**, drag a waiting file or group into place. **Move to Front** gives it priority when a slot is free. Active files continue and paused files stay paused. The order persists. **Reset Queue Order** clears manual priorities.
+- **⌘-click** adds or removes a row. **Shift-click** selects a range. A folder and its visible children can overlap in a selection. Each file counts once. Use the [selection bar](docs/bulk-dark.png) to pause, resume, move or remove multiple files.
+- In **Queue order**, drag a waiting file or group into place. In a filtered view, dropping before a folder places the selection before its first visible file. **Move to Front** gives it priority when a slot is free. Active files continue and paused files stay paused. The order persists. **Reset Queue Order** clears manual priorities.
 - **[Settings → Transfers](docs/transfers-dark.png)** sets the total bandwidth budget and file limits. The footer’s **Speed** menu overrides the budget for 30 minutes. **Use Settings** ends the override. The budget applies to file payloads, so short bursts and protocol overhead can show up in a network monitor.
 - An optional daily window limits **new starts** by local time. For example, 22:00 to 07:00 spans midnight. A running transfer can finish. **Schedule → Allow Early Starts** temporarily lifts the time restriction. Pauses and provider retry timers still apply.
 
@@ -106,10 +110,10 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 | Shortcut | Action |
 | --- | --- |
-| ⌘V / ⇧⌘V | Save to Stash / save and review |
+| ⌘V / ⇧⌘V | Save to Stash / save and review. In the main search field only ⇧⌘V starts an import. In a sheet both paste into the active editor. |
 | ⌘N | Open the link editor |
 | ⌘1 / ⌘2 | Downloads / Stash |
-| ⌘Return | Check text in the link editor or submit the selection in Review |
+| ⌘Return | Check the link editor contents or submit the selection in Review |
 | ⌘F / Escape | Search / clear search or dismiss a sheet |
 | ↑ / ↓ | Move between rows |
 | ← / → | Collapse / expand the selected folder |

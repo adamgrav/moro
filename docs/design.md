@@ -15,7 +15,7 @@ The AppKit thread owns the queue, database and in-memory key for saved links. Wo
 
 [Outline](../packages/moro/src/outline.blood) groups Stash files by source and relative path. Downloads groups by destination and sanitized path. Loose files have no fabricated package. A destination is a section heading. Files with the same visible name keep distinct IDs. When a file finishes, its actual target supplies the visible name. An HTTP response can change the name supplied at intake.
 
-A normal paste opens Stash after the pending bookmarks commit. Only the most recent foreground batch can highlight its result or display a toast. The highlight follows the visible ancestor of a collapsed file. An exact repeat of an outstanding batch can reuse the inspection for Review. A partial overlap reviews only the new links. The default outline orders siblings by case-folded names and numeric runs. When a user has set manual priorities, the Queue order view respects them. A subtree bookmark keeps the parent path supplied by MEGA separately from its relative save path.
+A normal paste opens Stash after the pending bookmarks commit. Only the most recent foreground batch can highlight its result or display a toast. The highlight follows the visible ancestor of a collapsed file. An exact repeat of an outstanding batch can reuse the inspection for Review. A partial overlap normally reviews the new links. Direct multipart sets have the explicit repeat rule below. The default outline orders siblings by case-folded names and numeric runs. When a user has set manual priorities, the Queue order view respects them. A subtree bookmark keeps the parent path supplied by MEGA separately from its relative save path.
 
 The footer groups observed progress into one-second intervals. Each worker timestamps progress and completion before sending it to the UI. A delayed update corrects its original interval if still visible. A gap without observations contributes zeros. The graph counts only bytes beyond the worker’s initial offset, including the last bytes on success. The mean includes idle seconds and uses the available samples during warmup. Only the last minute is kept in memory.
 
@@ -26,6 +26,18 @@ Filters first determine the eligible indices. The tree then holds just those lea
 **Refresh Share** rechecks the stored listing, including its subtree selector. An observed file retains its ID when its name, size or key changes. A child missing from a successful refresh of its own listing becomes unavailable. A confirmed removal disables existing bookmarks for that exact share. A timeout, a different key or a different subtree is insufficient evidence of removal. Already downloaded files keep their own records. An import with no usable files stays available for repair.
 
 Stopping an inspection keeps the existing bookmark for the exact link or share selection. New links stay in Stash for retry. If a removed link resolves before Undo, the resolved rows keep their IDs. Undo can restore the saved title or pin without adding a failed copy beside them.
+
+An inspection owns the exact row IDs sent to its worker. A batch number alone cannot identify them after cancellation, removal and Undo. Only those IDs can consume the reply. A separate paste of an in-flight replacement also claims the pending link, so a failed replacement cannot discard an independent save. The queue writes the change of ownership and any new inputs together.
+
+### Direct multipart links
+
+[Repeated sets](../packages/desk/src/repeated_sets.blood) can extend a saved archive only if the paste accounts for the original sources, series, name and part numbers. A MEGA handle alone is insufficient. The canonical link digest includes the file key. Existing downloads, an unresolved sibling or a member held for Undo can veto a join. An accepted extension retains the saved collection and its card.
+
+An overlapping paste temporarily records the digests of the inputs already being checked. If a direct lookup fails, the blocked row can also carry hashes that bind the explicitly supplied volumes to their stable row IDs, collections, exact sources and filenames. The aggregate number of new hashes per paste is bounded by the row limit. If this evidence cannot fit, the paste can continue without inferring a cross-import association. The storage budget includes the hashes.
+
+A failed link can take part in a later paste while the earlier check is in flight or after it returns. A standalone blocked row may use the later evidence if there are no existing witnesses, siblings, jobs or Undo claims on its old batch. A complete outage leaves no names to bind. In that case the failed inputs and overlapping checks must account for the entire distinct paste. A single retry can recount earlier recoveries from that exact collection. It does not infer a relationship between unrelated pastes with similar names. The updated metadata and counts commit together.
+
+A successful Retry checks the saved evidence against the current rows and runs the same whole-set checks again. It can reuse local metadata without fetching the other links. A retry of one link does not silently select other files for download. Repeating several links must account for the full set. [Journal tests](../packages/desk/src/repeated_checks.blood) cover competing inputs, Undo, failed commits and successive failures. [Native workflows](../tests/workflow.py) retry in Stash, reopen the database in a new process and verify extraction of encrypted RAR5 volumes.
 
 ### Retained shares and completion history
 

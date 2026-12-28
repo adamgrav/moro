@@ -1,6 +1,6 @@
 # Moro 0.6 preview
 
-This is a local Apple silicon preview from 27 December 2026. **Try the Stash workflow first.** Paste a folder with ⌘V, give it a name in **Organize Import**, then download one file. Clear the completed row and refresh the share. The bookmark should remain, the file should be marked as downloaded before and **Download New Files** should skip it. The [guide](../README.md#keep-a-bookmark-and-download-only-whats-new) explains the difference between clearing a row and forgetting history.
+This is a local Apple silicon preview from 28 December 2026. **Try the Stash workflow first.** Paste a folder with ⌘V, give it a name in **Organize Import**, then download one file. Clear the completed row and refresh the share. The bookmark should remain, the file should be marked as downloaded before and **Download New Files** should skip it. The [guide](../README.md#keep-a-bookmark-and-download-only-whats-new) explains the difference between clearing a row and forgetting history.
 
 ## Native views
 
@@ -33,7 +33,8 @@ The 0.5 comparison uses the previous local release and disposable queues. No tes
 - [Archive cleanup](../tests/recycle.py). All 21 scenarios use a simulated Trash service. The real decoder processes a multipart set. Coverage includes an unrelated trailing volume, same-size input and output replacements, revocation during the first move, a rejected journal update, missing receipts, restoration under a new name and a crash between moves. Cleanup is off by default. A failure during a move can leave some members in Trash.
 - [Archive answers](../tests/passwords.py). Correct, incorrect, unneeded and canceled answers, relaunch and explicit forgetting are exercised with temporary keys. Remembered answers apply only to matching archive sets. Snahp answers are separate.
 - [Native controls](../packages/desk/src/click_checks.blood). The isolated window exercises keyboard, selection, queue moves, menu bar behavior and delivery while hidden. The [Snahp workflow](../tests/workflow.py) reaches a verified output through a challenge, selection, simulated MEGA wait and ZIP or encrypted multipart RAR5. The RAR cases also cover separate imports and an existing destination.
-- The [portable core](../packages/moro) passed 114 uncached tests in developer, release, AddressSanitizer and UndefinedBehaviorSanitizer configurations on Apple silicon and x86-64 Linux. The Mac suite also checked native work with ThreadSanitizer. The [disk tests](../tests/volumes.py) exercised full APFS volumes, replacement by an identically named volume and cross-volume extraction recovery.
+- The [portable core](../packages/moro) now passes 118 uncached tests in developer, release, AddressSanitizer and UndefinedBehaviorSanitizer configurations on Apple silicon and x86-64 Linux. The cross-platform run used `7281f5a`. Its core sources match this build. The Mac suite also checked native work with ThreadSanitizer. The [disk tests](../tests/volumes.py) exercised full APFS volumes, replacement by an identically named volume and cross-volume extraction recovery.
+- [Stash recovery](../tests/workflow.py). Seven native workflows use a three-volume RAR5 fixture. They cover a saved or in-flight first volume, a failed previous lookup, interrupted metadata for either part, a second failure, and a complete outage. The retry cases reopen Stash in a fresh process. Selecting one part then offers both siblings. The test checks the persisted count, one ticket and one data request per volume, and every extracted byte. [Journal tests](../packages/desk/src/repeated_checks.blood) hold one part for Undo and compare restoring it before and after the next retry.
 
 ## Performance
 
@@ -213,6 +214,32 @@ The [backlog test](../tests/backlog.py) saved and checked 3,000 small HTTP files
 
 The [range matrix](../tests/range_matrix.py) included 72 local transfers. On a 64 MiB object with an 18 MiB/s per-connection cap, automatic scheduling reached a median of 88.76 MiB/s and a single request reached 17.68 MiB/s. With a 930 ms reply delay on a 128 MiB object, one request reached 43.30 MiB/s and automatic scheduling reached 27.94 MiB/s. The latter case has only two trials per plan. Adapting after the first replies still costs time. These tests use simulated server behavior and cannot predict live MEGA speeds.
 
+### Why longer ranges stayed experimental
+
+A separate local study compared seven scheduling experiments with their
+matched controls. The 896 completed transfers all produced the expected
+bytes. Another 274 deliberately hit a simulated quota stop. These runs
+include four paired repeats per condition for the two final trace studies.
+The percentage change is the median of paired changes in elapsed time.
+
+| Simulated response | Split after 2 MiB | Later decision |
+| --- | ---: | ---: |
+| 104 ms on a fresh socket, 740 ms on reuse | −42.8% | −12.7% |
+| 138 ms per reply at 60 MiB/s per connection | +25.1% | +8.3% |
+| Each byte beyond 32 MiB slows from 64 to 14 MiB/s per socket | +144.1% | +125.4% |
+
+In the last case, the long responses waited for earlier data to drain.
+A first version of the simulator let a blocked writer bank enough time
+to catch up in a burst. Limiting the send buffer and the amount of credit
+reversed the result for the 138 ms case. All figures above use the stricter
+model and record each 64 KiB write or shorter final block.
+
+In one refusal test the early split requested 122.50 MiB by the time the
+server refused a peer after 350 ms. The control requested 18 MiB. Requested
+lengths, server writes and billable traffic are different measurements.
+The review builds keep the existing policy. A matched live test is still
+needed to explain the observed difference with JDownloader.
+
 ### Paced tests with the native window
 
 Each batch exercised Stash, an interrupted HTTP response, a simulated
@@ -231,7 +258,7 @@ The 0.5 test reached its time limit after 355 of at most 370 batches.
 
 The target intervals make the elapsed times unsuitable for speed comparisons.
 The harness forced a restart every eleventh batch in two of the runs. `4e0483c`
-is the source used by the packaged preview. The uninterrupted
+was the source for the original packaged preview. The uninterrupted
 `6879c41` run predates the change to how temporary link bytes are
 held. The footprint checks should be attributed to their own builds.
 
@@ -242,11 +269,52 @@ the first, and 36.59 and 47.64 MiB for the second. The largest samples
 were 51.20 and 52.69 MiB, respectively. Neither set of measurements
 covers a live provider, a personal Keychain or an actual sleep cycle.
 
+### Long sessions with protected posts
+
+Two Moro Lamina release test hosts ran one four-hour session each.
+The native window was hidden. Every input was a synthetic, locally
+served post. Each batch had three downloads, a two-second simulated
+provider wait, an HTTP interruption at byte 65,713 and a ZIP to extract.
+Both runs matched every saved file and extracted note. After shutdown
+the queue passed its integrity check and the receipts agreed with the jobs.
+
+| App source | Batches | Downloaded | Elapsed | Forced exits | Median retry |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `bdd23af` | 576 | 1,728 | 3 h 59 min 47 s | 52 | 2.997 s |
+| `966420c` | 576 | 1,728 | 3 h 59 min 44 s | 0 | 2.993 s |
+
+We started a batch every 25 seconds. The first run used a test harness
+under development and restarted after every eleventh batch. The second
+used the committed harness and one process. Both held 9–15 numeric file
+descriptors across 58 spot checks. The uninterrupted window averaged
+1.46% of one CPU core including all the waits. Across 28,384 samples its
+physical footprint peaked at 48.80 MiB. The first and last 30-second
+medians were 34.92 and 40.41 MiB. Sampling excludes separate decoder
+processes and can miss brief peaks.
+
+A third session put each of 355 direct layouts through the Lab build
+three times with different payloads. We sent one batch every ten seconds.
+All 1,065 files matched after shutdown. The run lasted 59 min 6 s in
+one process with a median retry of 2.981 s. It averaged 2.43% of one
+core including waits, with a peak sampled footprint of 51.78 MiB
+and 9–12 descriptors in 72 spot checks. The Lab build uses the
+candidate reader described below.
+
+These are checks of different source snapshots and pacing. They say
+nothing about provider limits or throughput on a live connection.
+
 ### Protected posts with Lamina
 
-The packaged preview uses the system libxml2 reader. A disposable build of
-`4e0483c` replaced that adapter with the private Lamina 0.1.0 package at
-`ff5eada`. The release and sanitizer test executables for the alternative
+The regular Moro preview uses the system libxml2 reader. The separate
+**Moro Lamina** preview uses `github:adamgrav/lamina@v0.1.0` at `b47fd32`.
+It has its own queue, Keychain service and application identifier. The default
+download folder is shared. The comparison build is ad hoc signed for local use.
+
+For the comparison below we built the same Snahp path from `4e0483c` with
+each reader in a disposable copy. The files under `packages` were unchanged
+through `d2c1d76`. We replayed the full suite with the original private
+candidate at `ff5eada` and again with the archive for the v0.1.0 tag.
+The release and sanitizer test executables for the alternative
 had no direct link to libxml2. They used the application's Snahp path against
 a loopback service. The production resolver, session and destination rules
 stayed the same.
@@ -269,16 +337,16 @@ We checked challenge image requests and form submissions on the server.
 Two pages needed a real challenge in the simulation. The revised path also
 passed 1,040 ordinary posts, 1,024 literal comparisons, 32 entity cases and
 48 image cases including 16 deliberate rejections. That is 2,371 expected
-outcomes. A fresh replay using the licensed source package also passed
-all 96 encrypted multipart workflows in the standard importer's timing
-matrix. The separate in-memory timings below used `00361c6`. All 18
-files under `packages/lamina/src` matched the packaged version byte for byte.
+outcomes. The final replay also passed 96 encrypted multipart workflows.
+These cover every ordering of four local response delays in release and
+AddressSanitizer builds, with split and conflicting filenames. The timings
+below use the tagged source, including the compact entity lookup.
 
 | In-memory read and filter | libxml2 | Lamina |
 | --- | ---: | ---: |
-| 20 links | 45.23 µs | 15.54 µs |
-| 200 links | 383.73 µs | 148.28 µs |
-| 1,000 links | 1.92 ms | 0.76 ms |
+| 20 links | 48.61 µs | 16.66 µs |
+| 200 links | 421.99 µs | 159.58 µs |
+| 1,000 links | 2.10 ms | 0.83 ms |
 
 The separate timing binary included both adapters. It checked the exact
 fields and destinations before each workload. Each of five processes ran
@@ -288,9 +356,103 @@ and validation. Network activity, user interaction and storage are excluded.
 This change affects reading protected posts and has no bearing on the
 speed of file transfers.
 
+The first run took place under heavy system load. The local proof archive
+retains that dataset and the quieter repeat above. Each has 1,560 pairs.
+The median libxml2 to Lamina ratios were 3.04× and 2.88× for 20 links,
+and 2.54× and 2.52× for 1,000. Ratios use the individual paired timings.
+The reader still needs testing on a wider range of real pages.
+
+### The next cell
+
+The larger comparison adds 94 cases with explicit closing tags and 94
+corresponding cases using omitted ends. A link or password prompt in a
+neighboring table cell or definition can otherwise be mistaken for part of
+the selected post. The expectations come from detached WebKit documents.
+The native runs check links and observe challenge requests on loopback.
+
+| Reader | Earlier 227 | Explicit ends | Omitted ends | Total correct | Outside link | Unexpected challenge |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| System libxml2 | 131 | 94 | 84 | 309 / 415 | 47 | 49 |
+| Tagged Lamina 0.1.0 | 227 | 94 | 26 | 347 / 415 | 27 | 14 |
+| Local Lamina 0.1.1 | 227 | 94 | 94 | 415 / 415 | 0 | 0 |
+
+All 28 intended challenges still occurred on 0.1.1. The patched reader
+also passed the ordinary, literal, entity and image cases above, for 2,559
+expected outcomes. The new comparison separately replayed all 96 combinations
+of delays, conflict behavior and build mode with the encrypted RAR fixture.
+
+The Lab build uses `app.moro.desktop.lab` and the Keychain service
+`app.moro.lab.queue`. Its default download directory is still shared.
+These results support trying the candidate with a disposable queue.
+The corpus deliberately concentrates on structural boundaries and cannot
+predict how frequently a real protected post will be affected.
+
+### All 415 layouts in one paste
+
+A native test in the Lab source tree gave every expected file a unique
+local address. We sent ⌘V, then ⇧⌘V on the same input before the first
+reply. The uninterrupted cases showed one review. Filtering for files
+behind a question selected 28 entries. Dismissing Review left the files
+in Stash without starting transfers.
+
+We repeated the paste in both directions in release and AddressSanitizer
+builds. In 12 of 16 trials we killed the test process after the first,
+fourteenth or last form submission, before the fixture replied. On
+relaunch it checked the pending posts from the beginning. No stale
+review opened. All 16 trials saved exactly 634 distinct files and
+32 failed posts. A final reopen read the saved sources without making
+a network request.
+
+We also tried the 32 empty posts separately. All stayed retryable after
+a second failure and another launch. On each row we removed the link,
+restored it with ⌘Z and retried after the fixture restored the file.
+Both builds recovered all 32 without downloading. A separate set of
+56 trials exercised every intended form with a known test response,
+including an image, folder selection and encrypted multipart extraction.
+The outside destinations pointed at local traps.
+
+### From ⌘V to a saved outline
+
+One synthetic post contained 20, 200, 1,000 or 5,000 unique file links.
+We used an empty Stash, a private pasteboard, a loopback server and a test
+key for each paste. The release host ran the normal AppKit wakeups in a
+hidden window. Timing started at the keyboard handler and ended after
+the last database tick and update to the outline controls. App startup,
+the next display frame and the checks after shutdown are outside the
+measurement. We verified every stored destination and checked that no
+downloads started.
+
+The three native recordings cover 648 measured pastes. We used all six
+reader orders three times per size in each recording. The two below let
+the window settle for half a second before timing. Each column gives
+the median of 18 tries in milliseconds.
+
+| Files | libxml2 | 0.1.0 | 0.1.1 | libxml2 repeat | 0.1.0 repeat | 0.1.1 repeat |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 60.5 | 64.6 | 57.9 | 52.9 | 53.5 | 53.6 |
+| 200 | 62.9 | 64.7 | 61.4 | 55.9 | 52.3 | 55.3 |
+| 1,000 | 69.5 | 69.6 | 72.3 | 62.7 | 62.0 | 59.6 |
+| 5,000 | 99.2 | 99.6 | 99.4 | 101.9 | 95.5 | 91.8 |
+
+At 5,000 files, the candidate finished earlier than libxml2 in 11 of
+18 trios and then 15 of 18. Subtracting elapsed times within each trio
+gave median savings of 5.9 and 12.3 ms. Differences at smaller sizes were
+usually a few milliseconds. Timing before launch events cleared added
+considerable delay. In that recording the candidate took 102.9 ms for
+20 links and 145.6 ms for 5,000. Polling controls also gave longer waits.
+Those controls were excluded from the three native recordings.
+
+These timings include fetching the page locally, finding links, sealing
+and storing them and preparing the UI. The parser-only measurements
+above cannot be used to predict a speedup for the whole application.
+
 ### Clean build
 
-The private package uses `4e0483c`. With a fresh home and compiler cache, a clean Git archive of that revision passed the tests and packaging again. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. This is a result for one pair of app builds. ZIP timestamps and ad hoc signatures can vary. The app has an ad hoc signature and has not been notarized.
+The original private package used `4e0483c`. With a fresh home and compiler cache, a clean Git archive of that revision passed the tests and packaging again. All 13 regular files inside the two app bundles matched byte for byte, including the executable and bundled helper. ZIP timestamps and ad hoc signatures can vary.
+
+The December 28 review builds use `0e4985c` for Moro and `cb841e7` for Moro Lamina. The optional Moro Lab recipe starts from the latter and uses the 0.1.1 source archive from `1837ec9`, a local dependency and a new identity. All three builds passed their native and encrypted archive suites. For each, the ZIP round trip matched the bundle, the ad hoc signature and bundle ID checked out, and the executable had the expected direct library links. None is notarized.
+
+Each of the three source snapshots passed the sanitizer, synthetic power and timeout tests, 100 mixed recovery trials with two forced kills apiece, and disposable APFS tests. The regular and tagged-reader builds also processed disposable profiles written by the old 0.5 test hosts. Starting Moro Lamina or Moro Lab normally creates or opens a separate profile. No personal data was migrated in these experiments.
 
 ## Repeat the checks
 
@@ -300,6 +462,7 @@ Use the [pinned development shell](../README.md#build) in a graphical macOS sess
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OFFLINE=1
 just test
 just test-rar
+just test-key-refusal
 just test-power
 just test-volumes
 just test-sanitizers
