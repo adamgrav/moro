@@ -269,3 +269,151 @@ fn check_unknown_part(path: str) needs { Library, Work } fails { Fault } {
     assert q.stash[1].token() != token && q.stash[2].token() == token
     assert q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
+
+// Resolve the same three direct MEGA sources through a freshly loaded journal.
+// The unavailable metadata has no filename until the last reply.
+fn check_partial_set(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-partial-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let one = "https://mega.nz/file/File0001#$key"
+    let two = "https://mega.nz/file/File0002#$key"
+    let three = "https://mega.nz/file/File0003#$key"
+    let a = Item { name: "Night.part01.rar", host: "mega.nz", source: Source { id: "File0001", key: key.clone() } }
+    let b = Item { name: "Night.part02.rar", host: "mega.nz", source: Source { id: "File0002", key: key.clone() } }
+    let c = Item { name: "Night.part03.rar", host: "mega.nz", source: Source { id: "File0003", key: key.clone() } }
+    s.inspect(bus, db, mut vault, one, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing saved part") }
+    s.scan_done(bus, db, mut vault, Batch { items: [a.clone()], errors: Vec.new() })
+    let token = s.q.stash[0].token()
+    s.q.organize(db, token, "A dive", "Ocean", true)?
+    let pair = mode == "pair" || mode == "duplicate" || mode == "other" || mode == "key"
+    let paste = if pair { "$one\n$two" } else { "$one\n$two\n$three" }
+    s.inspect(bus, db, mut vault, paste, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing repeat inspection") }
+    let reply = Batch { items: [a.clone()], errors: Vec.new() }
+    reply.miss(two, "Temporarily unavailable")
+    let twice = mode == "double" || mode == "competing"
+    if twice { reply.miss(three, "Second missing reply") }
+    else if !pair { reply.items.push(c.clone()) }
+    s.scan_done(bus, db, mut vault, move reply)
+    s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let missing = if pair || twice { 1u64 } else { 2u64 }
+    assert s.q.stash[missing].state == .Blocked
+    assert s.q.stash[missing].witnesses.len() == missing
+    if mode == "competing" {
+        // A genuine retry of part 2 must not release part 3's position
+        // to an unrecognized source in the very same paste.
+        let other = c.clone()
+        other.source.id = "Other003"
+        s.inspect(bus, db, mut vault, "$one\n$two\nhttps://mega.nz/file/Other003#$key", false, 0)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing mixed retry") }
+        s.scan_done(bus, db, mut vault, Batch { items: [a, b, other], errors: Vec.new() })
+        let q = db.load(path)?
+        assert q.jobs.is_empty() && q.stash.len() == 4 && q.stash[1].state == .Blocked
+        assert q.stash[3].token() != token && q.card(q.stash[0]).pinned
+        return
+    }
+    if mode == "again" {
+        s.retry_saved(bus, db, mut vault, missing)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing second attempt") }
+        let denied = Batch { items: Vec.new(), errors: Vec.new() }
+        denied.miss(two, "Still unavailable")
+        s.scan_done(bus, db, mut vault, move denied)
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+        assert s.q.stash[missing].witnesses.len() == missing
+    }
+    if mode == "undo" || mode == "restore" || mode == "replace" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[1].id)
+        s.unstash(bus, db, ids)?
+        if mode == "restore" { s.restore(db)? }
+        if mode == "replace" {
+            s.inspect(bus, db, mut vault, three, false, 0)?
+            let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing later third part") }
+            s.scan_done(bus, db, mut vault, Batch { items: [c.clone()], errors: Vec.new() })
+        }
+    }
+    if mode == "job" {
+        let item = s.q.stash[0].item(mut vault)?
+        assert s.q.add(db, mut vault, [item])? == 1
+        assert s.q.stash[0].token() == token
+    }
+    if mode == "alternate" {
+        let d = b.clone()
+        d.source.id = "Other002"
+        s.inspect(bus, db, mut vault, "$one\n$three\nhttps://mega.nz/file/Other002#$key", false, 0)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing alternate part") }
+        s.scan_done(bus, db, mut vault, Batch { items: [a.clone(), c.clone(), d], errors: Vec.new() })
+        assert s.q.stash.len() == 4 && s.q.stash[3].token() != token
+    }
+    if mode == "other" { b.name = "Elsewhere.part02.rar" }
+    if mode == "duplicate" { b.name = a.name.clone() }
+    if mode == "key" {
+        let changed = a.clone()
+        changed.source.key = "DifferentKeyOnlyForTests"
+        s.inspect(bus, db, mut vault, "https://mega.nz/file/File0001#DifferentKeyOnlyForTests", false, 0)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing key change") }
+        s.scan_done(bus, db, mut vault, Batch { items: [changed], errors: Vec.new() })
+        assert s.q.stash[0].listing == a.listing_key()
+        b.source.key = "DifferentKeyOnlyForTests"
+        s.inspect(bus, db, mut vault, "https://mega.nz/file/File0002#DifferentKeyOnlyForTests", false, 0)?
+    } else if mode == "repaste" { s.inspect(bus, db, mut vault, paste, true, 0)? }
+    else if mode == "alone" { s.inspect(bus, db, mut vault, two, true, 0)? }
+    else {
+        let index = for i in 0..s.q.stash.len() { if s.q.stash[i].state == .Blocked { break i } }
+            else { fail fault("Lost failed volume") }
+        s.retry_saved(bus, db, mut vault, index)?
+    }
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing retry") }
+    let result = Batch { items: [b.clone()], errors: Vec.new() }
+    if mode == "repaste" { result.items.push(a); result.items.push(c.clone()) }
+    if mode == "rollback" {
+        db.run(c"CREATE TRIGGER reject_overlap BEFORE INSERT ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+        let copy = Batch { items: [b.clone()], errors: Vec.new() }
+        s.scan_done(bus, db, mut vault, move copy)
+        let q = db.load(path)?
+        assert s.inspection_blocked && q.stash.len() == 4 && q.stash[missing].state == .Blocked
+        assert q.stash[missing].witnesses.len() == 2 && q.stash[0].known_parts == 2
+        db.run(c"DROP TRIGGER reject_overlap")?
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+        s.tick(bus, db, mut vault)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing restored retry") }
+    }
+    s.scan_done(bus, db, mut vault, move result)
+    if mode == "alone" || mode == "repaste" {
+        let .Some(sheet) = s.result else { fail fault("Missing recovery review") }
+        assert sheet.items.len() == (if mode == "alone" { 1u64 } else { 3u64 })
+    }
+    if mode == "undo" { s.restore(db)? }
+    if mode == "double" {
+        assert s.q.stash[2].token() == token && s.q.stash[1].state == .Blocked
+        s.retry_saved(bus, db, mut vault, 1)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing last volume") }
+        s.scan_done(bus, db, mut vault, Batch { items: [c], errors: Vec.new() })
+    }
+    let q = db.load(path)?
+    let join = mode != "undo" && mode != "job" && mode != "replace" && mode != "other" && mode != "duplicate" && mode != "key"
+    let received = for row in q.stash {
+        if row.state == .Ready && row.listing == b.listing_key() { break row }
+    } else { fail fault("Missing resolved file") }
+    assert (received.token() == token) == join
+    assert q.stash[0].token() == token && q.card(q.stash[0]).pinned
+    if join {
+        let total = if pair { 2u64 } else { 3u64 }
+        assert q.card(received).title == "A dive"
+        for e in q.stash {
+            if e.token() == token && e.known_parts != total { fail fault("Count after $mode was ${e.known_parts} instead of $total") }
+        }
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(received.id)
+        assert q.extras(ids).len() == total - 1
+    }
+    assert q.jobs.len() == (if mode == "job" { 1u64 } else { 0u64 })
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0
+}

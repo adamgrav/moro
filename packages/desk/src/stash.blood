@@ -26,6 +26,9 @@ struct Saved {
     // Exact input digests from a preceding, unfinished paste. Stored on
     // one pending row only. Never fetch these links a second time.
     overlap: Vec<str> = Vec.new()
+    // Exact companion identities for a failed direct multipart input.
+    witnesses: Vec<str> = Vec.new()
+    recovered_in: u64 = 0
     listing: str = ""
     // A folder listing can omit the root node. A direct MEGA file
     // also has a listing hash, but must keep its own identity.
@@ -62,7 +65,7 @@ fn Queue.keep_proposals(q: Queue, claimed: Set<str>, mut drop: Set<u64>, mut fre
 
 fn Saved.cost(e: Saved) -> u64 {
     e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
-        e.issue.len() + e.fingerprint.len() + e.listing.len() + e.overlap.len() * 48
+        e.issue.len() + e.fingerprint.len() + e.listing.len() + (e.overlap.len() + e.witnesses.len()) * 48
 }
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
@@ -369,6 +372,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let replacement: u64 = 0
     let provisional = false
     let overlap: Set<str> = Set.new()
+    let inputs: Set<str> = Set.new()
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
@@ -376,7 +380,11 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
             provisional = entry.provisional()
-            for input in entry.overlap { let _ = overlap.insert_str_view(input) }
+            if entry.replaces == 0 { let _ = inputs.insert_str_view(entry.fingerprint) }
+            for input in entry.overlap {
+                let _ = overlap.insert_str_view(input)
+                let _ = inputs.insert_str_view(input)
+            }
         } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
             if !entry.listing.is_empty() { let _ = past.insert_str_view(entry.listing) }
@@ -411,13 +419,17 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     }
     let received = batch.items.len()
     if !overlap.is_empty() { s.include_overlap(mut batch.items, overlap, mut vault)? }
+    let submitted = batch.items.len()
+    let scopes = s.retry_parts(mut batch.items, blocked, mut vault)?
+    let replayed = batch.items.len() > submitted
     batch.identify(s.scanning)
-    s.extend_sets(mut batch.items, known, blocked, listed)
+    s.extend_sets(mut batch.items, known, blocked, listed, scopes, replayed)
     if batch.items.len() > received {
         // Only a verified extension earns the prior selection in Review.
         let current = "${s.scanning}"
         batch.items.retain({ item => item.saved_id == 0 || item.collection != current })
-        summary.links += batch.items.len() - received
+        if replayed && batch.items.len() == submitted { batch.identify(s.scanning) }
+        if !replayed { summary.links += batch.items.len() - received }
     }
     let id = s.q.next()
     let missing: u64 = 0
@@ -441,12 +453,16 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if item.downloaded { downloaded += 1 }
         let _ = observed.insert_str_view(tag)
         let retry = if listing.is_empty() { blocked.lookup_str(tag) } else { blocked.lookup_str(listing) }
+        let recovered: u64 = 0
         if retry is .Some(i) {
             let failed = s.q.stash[i]
             let _ = drop.insert(failed.id)
+            if scopes.lookup_str(failed.fingerprint) is .Some(scope) && scope == item.collection {
+                recovered = failed.batch
+            }
             // Individual retries keep the original collection. A larger
             // paste has already been checked as a whole by extend_sets.
-            if item.source.folder.is_empty() && item.known_parts == 1 && failed.batch != 0 {
+            if item.source.folder.is_empty() && item.known_parts == 1 && failed.batch != 0 && failed.witnesses.is_empty() {
                 item.collection = "${failed.batch}"
             }
         }
@@ -465,8 +481,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if known.lookup_str(tag) is .Some(i) {
             let previous = s.q.stash[i]
             if existing_bookmark == 0 { existing_bookmark = previous.id }
-            if previous.state == .Ready { summary.duplicates += 1 }
-            else { summary.record(item.size) }
+            if previous.state == .Ready {
+                if !replayed || item.saved_id == 0 { summary.duplicates += 1 }
+            } else { summary.record(item.size) }
             if previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
                 // An exact repeated direct part may now have more siblings.
                 let larger = item.collection == previous.collection && item.known_parts > previous.known_parts
@@ -496,6 +513,9 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             // Refresh in place. The seal is bound to the stable row ID.
             target = previous.id
             original = previous.batch
+            if previous.listing == listing && previous.name == item.name && previous.collection == item.collection {
+                recovered = previous.recovered_in
+            }
             let _ = drop.insert(target)
         } else {
             added += 1
@@ -508,7 +528,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         fresh.push(Saved { id: target, state: .Ready, sealed: vault.seal(target, source)?, fingerprint: tag,
             name: moro.save_name(item.name, 0), group: item.path.clone(), ancestor: item.ancestor.clone(), host: item.host.clone(),
             size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original,
-            shared_root: item.path.is_empty() && !item.refresh.is_empty(), listing })
+            shared_root: item.path.is_empty() && !item.refresh.is_empty(), recovered_in: recovered, listing })
         item.saved_id = target
     }
     // Only a successful enumeration of the same scope can make a child
@@ -546,6 +566,16 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             fresh.push(move stale)
         }
     }
+    let earlier = s.unresolved_overlaps(overlap, blocked)
+    let parts = s.partial_parts(drop, fresh, inputs, batch.failed.len() + earlier.len())
+    if !parts.is_empty() {
+        for i in earlier {
+            let e = s.q.stash[i].clone()
+            if !drop.insert(e.id) { continue }
+            e.witnesses = parts.clone()
+            fresh.push(move e)
+        }
+    }
     for miss in batch.failed {
         let url = inspection_url(miss.link)
         let tag = digest(url)
@@ -560,9 +590,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if first_new == 0 { first_new = target }
         let failed = saved_link(mut vault, target, url, miss.reason)?
         failed.batch = original
+        if blocked.lookup_str(tag) is .Some(i) { failed.witnesses = s.q.stash[i].witnesses.clone() }
+        else if inputs.contains(tag) { failed.witnesses = parts.clone() }
         fresh.push(move failed)
         if target == id { id += 1 }
     }
+    if replayed { batch.items.truncate(submitted) }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
     s.q.edit_stash(db, drop, move fresh)?
     // Older, restored or background inspections may update the list, but

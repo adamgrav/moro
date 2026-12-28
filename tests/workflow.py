@@ -62,6 +62,10 @@ def direct_set(binary, extractor, corpus, case):
                     info["g"] = base + "/blob/" + key
                 else:
                     lookups[key] += 1
+                    if case == "initial" and key == "node0000" and lookups[key] == 1:
+                        info = -11
+                    if case == "interrupted" and key == "node0001" and lookups[key] == 1:
+                        info = -11
                     if case == "miss" and key == "node0000" and lookups[key] == 1:
                         info = -9
                 reply.append(info)
@@ -87,6 +91,11 @@ def direct_set(binary, extractor, corpus, case):
             complete = "\n".join(reversed(links))
             steps = [("overlap", complete)] if case == "overlap" else [
                 (case, links[0]), ("retry" if case == "miss" else "add", complete)]
+            recovering = case in ("interrupted", "initial")
+            if recovering:
+                steps = [(case, complete), ("restored", "")]
+            counts = {"node0000": 1 if case in ("overlap", "interrupted") else 2,
+                      "node0001": 2 if case == "interrupted" else 1, "node0002": 1}
             for mode, value in steps:
                 (root / "post").write_text(value)
                 p = subprocess.run([binary, str(root), base, extractor, "outline-parts-" + mode],
@@ -95,10 +104,13 @@ def direct_set(binary, extractor, corpus, case):
                 journal = b"".join(f.read_bytes() for f in root.glob("store*"))
                 for secret in ("test_password_1", *links, *(f.key for f in files.values())):
                     assert secret.encode() not in journal + p.stdout + p.stderr
+                if mode in ("interrupted", "initial"):
+                    assert lookups == counts
+                    assert not tickets and not gets and not list(root.glob("Film*"))
                 if mode in ("save", "miss"):
                     assert lookups == {"node0000": 1} and not tickets and not gets
                     assert not list(root.glob("Film*"))
-            assert lookups == {"node0000": (1 if case == "overlap" else 2), "node0001": 1, "node0002": 1}
+            assert lookups == counts
             assert tickets == gets == dict.fromkeys(files, 1)
             for name, data in parts.items():
                 assert (root / name).read_bytes() == data
@@ -107,7 +119,8 @@ def direct_set(binary, extractor, corpus, case):
         finally:
             server.shutdown()
             thread.join()
-    print(f"AppKit direct MEGA part ({case}) → repeat all parts → filtered selection → RAR5 passed")
+    flow = "retry → restart → Stash" if recovering else "repeat all parts → filtered selection"
+    print(f"AppKit direct MEGA part ({case}) → {flow} → RAR5 passed")
 
 
 def verify(binary, extractor, corpus, mode=""):
@@ -213,5 +226,5 @@ if __name__ == "__main__":
     for case in (("", "split", "conflict") if inputs else ("",)):
         verify(sys.argv[1], sys.argv[2], inputs, case)
     if inputs:
-        for case in ("save", "overlap", "miss"):
+        for case in ("save", "overlap", "miss", "interrupted", "initial"):
             direct_set(sys.argv[1], sys.argv[2], inputs, case)

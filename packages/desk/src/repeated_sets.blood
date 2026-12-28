@@ -18,13 +18,32 @@ fn Item.listing_key(item: Item) -> str needs { Crypto } {
 // A repeat must account for the entire old set, including any rows
 // held for Undo. Never reassign existing downloads or mix numbered
 // alternatives, folders, blocked inputs, or different prior collections.
-fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, blocked: Map<str, u64>, listed: Map<str, u64>) needs { Crypto } {
+fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, blocked: Map<str, u64>, listed: Map<str, u64>, scopes_by_link: Map<str, str>, replayed: bool) needs { Crypto } {
     if (known.is_empty() && blocked.is_empty()) || items.len() < 2 { return }
     let prior: Map<str, str> = Map.new()
     let conflict: Set<str> = Set.new()
     let numbers: Set<str> = Set.new()
     let repeated: Set<u64> = Set.new()
     let scopes: Set<str> = Set.new()
+    // A single retry supplies no new siblings. Only in that case can
+    // other unresolved members from the same paste wait their turn.
+    let released: u64 = 0
+    if replayed {
+        for input in scopes_by_link.keys_view() {
+            if blocked.lookup_str(input) is .Some(i) { released = s.q.stash[i].batch }
+        }
+    }
+    let pending: Set<str> = Set.new()
+    if !blocked.is_empty() {
+        for e in s.q.stash {
+            if e.state == .Blocked && e.batch != released && !scopes_by_link.contains(e.fingerprint) {
+                for stamp in e.witnesses { let _ = pending.insert_str_view(stamp) }
+            }
+        }
+    }
+    for e in s.undo {
+        for stamp in e.witnesses { let _ = pending.insert_str_view(stamp) }
+    }
     for item in items {
         let key = item.direct_set()
         if key.is_empty() { continue }
@@ -42,11 +61,17 @@ fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, b
         // A resolved MEGA fingerprint identifies a handle. Check the key
         // as well. A failed input still has its exact pasted URL digest.
         let scope = if old.state == .Blocked && ready.is_none() && retry.is_some() && old.batch != 0 {
-            "${old.batch}"
+            scopes_by_link.lookup_str(old.fingerprint) ?? (if old.witnesses.is_empty() { "${old.batch}" } else { "" })
         } else if old.state == .Ready && retry.is_none() && !old.shared() && old.group.is_empty() &&
             old.name == item.name && old.listing == listing && old.known_parts <= item.known_parts {
             old.collection.clone()
         } else { "" }
+        // Until the original missing link resolves, another source with
+        // the same name must not take its place, even during Undo.
+        if !pending.is_empty() && old.state == .Ready && pending.contains(old.witness(old.direct_input())) {
+            let _ = conflict.insert(move key)
+            continue
+        }
         if scope.is_empty() || (prior.lookup_str(key) is .Some(group) && group != scope) {
             let _ = conflict.insert(move key)
             continue
@@ -58,7 +83,7 @@ fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, b
     if prior.is_empty() { return }
     let unresolved: Set<str> = Set.new()
     for old in s.q.stash {
-        if repeated.contains(old.id) { continue }
+        if repeated.contains(old.id) || (old.state == .Blocked && released != 0 && released == old.batch) { continue }
         old.guard_import(mut unresolved, mut conflict, prior, scopes)
     }
     for old in s.undo { old.guard_import(mut unresolved, mut conflict, prior, scopes) }
@@ -106,4 +131,111 @@ fn Session.include_overlap(s: Session, mut items: Vec<Item>, overlap: Set<str>, 
             items.push(old.item(mut vault)?)
         }
     }
+}
+
+// Failed metadata does not tell us the part number, or even the archive.
+// Remember only the identity of direct parts explicitly submitted together.
+// Bind a witness to the row as well as the exact link, name and collection.
+// Removing and re-adding a link must not reassign the outstanding retry.
+fn Saved.direct_input(e: Saved) -> str {
+    if e.state != .Ready || e.shared() || !e.group.is_empty() || e.collection.is_empty() ||
+        volume_key("", "", e.name).is_empty() { return "" }
+    if e.listing.is_empty() { e.fingerprint.clone() } else { e.listing.clone() }
+}
+
+fn Saved.witness(e: Saved, input: str) -> str needs { Crypto } {
+    digest("${e.id}/${e.collection}/$input/${e.name}")
+}
+
+fn Session.partial_parts(s: Session, drop: Set<u64>, fresh: Vec<Saved>, inputs: Set<str>, failures: u64) -> Vec<str> needs { Crypto } {
+    let parts: Vec<str> = Vec.new()
+    if failures == 0 { return parts }
+    for i in 0..(s.q.stash.len() + fresh.len()) {
+        if i < s.q.stash.len() && drop.contains(s.q.stash[i].id) { continue }
+        let e = if i < s.q.stash.len() { s.q.stash[i] } else { fresh[i - s.q.stash.len()] }
+        let input = e.direct_input()
+        if input.is_empty() || !inputs.contains(input) { continue }
+        parts.push(e.witness(input))
+        // Bound all copies in this paste, even for thousands of misses.
+        if parts.len() > MAX_ROWS / failures { return Vec.new() }
+    }
+    parts
+}
+
+// A direct retry may replay the other *metadata* from Stash. Pass the
+// complete set through extend_sets again, including its Undo and job
+// guards. A new paste that contains several files must itself be complete.
+fn Session.retry_parts(s: Session, mut items: Vec<Item>, blocked: Map<str, u64>, mut vault: Vault) -> Map<str, str> needs { Crypto, Keys } fails { Fault } {
+    let scopes: Map<str, str> = Map.new()
+    if items.is_empty() || blocked.is_empty() { return scopes }
+    let live: Map<str, u64> = Map.new()
+    let lookups: Vec<u64> = Vec.new()
+    let single = items.len() == 1
+    for incoming in items {
+        if !incoming.source.folder.is_empty() || !incoming.path.is_empty() || !incoming.refresh.is_empty() { continue }
+        let family = volume_key("", "", incoming.name)
+        if family.is_empty() { continue }
+        let input = if incoming.source.id.is_empty() { fingerprint(incoming.source) } else { incoming.listing_key() }
+        let .Some(index) = blocked.lookup_str(input) else { continue }
+        let failed = s.q.stash[index]
+        if failed.witnesses.is_empty() { continue }
+        if live.is_empty() {
+            for i in 0..s.q.stash.len() {
+                let e = s.q.stash[i]
+                let source = e.direct_input()
+                if !source.is_empty() { live.insert(e.witness(source), i) }
+            }
+            if live.is_empty() { return scopes }
+        }
+        let scope = ""
+        let eligible = for stamp in failed.witnesses {
+            let .Some(i) = live.lookup_str(stamp) else { break false }
+            let e = s.q.stash[i]
+            if volume_key("", "", e.name) != family { continue }
+            if !scope.is_empty() && scope != e.collection { break false }
+            scope = e.collection.clone()
+            if single { lookups.push(i) }
+        } else { true }
+        if eligible && !scope.is_empty() {
+            // Other unavailable siblings from this exact paste may
+            // already have recovered. They too must still be in Stash.
+            if single {
+                for i in 0..s.q.stash.len() {
+                    let e = s.q.stash[i]
+                    if e.recovered_in == failed.batch && e.state == .Ready && e.collection == scope &&
+                        volume_key("", "", e.name) == family { lookups.push(i) }
+                }
+            }
+            scopes.insert(move input, move scope)
+        }
+    }
+    if single && !scopes.is_empty() && lookups.len() < MAX_ROWS {
+        for i in lookups { items.push(s.q.stash[i].item(mut vault)?) }
+    }
+    scopes
+}
+
+// The coalesced link can itself fail before the second paste resolves.
+// Only lend it this paste's evidence if it stood alone. The older paste
+// wins whenever it had its own siblings, downloads or held Undo rows.
+fn Session.unresolved_overlaps(s: Session, overlap: Set<str>, blocked: Map<str, u64>) -> Vec<u64> {
+    let rows: Vec<u64> = Vec.new()
+    if overlap.is_empty() || blocked.is_empty() { return rows }
+    let linked: Set<str> = Set.new()
+    let seen: Set<u64> = Set.new()
+    for e in s.q.stash {
+        if !seen.insert(e.batch) { let _ = linked.insert("${e.batch}") }
+        if !e.collection.is_empty() { let _ = linked.insert_str_view(e.collection) }
+    }
+    for e in s.undo {
+        let _ = linked.insert("${e.batch}")
+        let _ = linked.insert_str_view(e.collection)
+    }
+    for job in s.q.jobs { let _ = linked.insert_str_view(job.collection) }
+    for input in overlap.items_view() {
+        let .Some(i) = blocked.lookup_str(input) else { continue }
+        let e = s.q.stash[i]
+        if e.batch != 0 && e.witnesses.is_empty() && !linked.contains("${e.batch}") { rows.push(i) }
+    }
+    rows
 }

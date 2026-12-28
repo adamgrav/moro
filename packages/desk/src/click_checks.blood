@@ -345,7 +345,9 @@ fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault,
 fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
     let dir = s.q.prefs.destination.clone()
     let save = mode == "outline-parts-save" || mode == "outline-parts-miss"
-    let overlap = mode == "outline-parts-overlap"
+    let issue = mode == "outline-parts-interrupted" || mode == "outline-parts-initial"
+    let overlap = mode == "outline-parts-overlap" || issue
+    let restored = mode == "outline-parts-restored"
     let pinned = mode == "outline-parts-add"
     let first = std.sys.Fs.read_text("$dir/one") ?? fail fault("Missing first link")
     let links = std.sys.Fs.read_text("$dir/post") ?? fail fault("Missing direct links")
@@ -356,10 +358,26 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     ui.pasteboard = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
     defer act(ui.pasteboard, c"releaseGlobally")
     assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(if overlap { first } else { links }), ns("public.utf8-plain-text")) != 0
-    assert s.q.jobs.is_empty() && s.q.stash.len() == (if save || overlap { 0u64 } else { 1u64 })
+    assert s.q.jobs.is_empty() && s.q.stash.len() == (if save || overlap { 0u64 } else if restored { 3u64 } else { 1u64 })
     let token = if pinned { s.q.stash[0].token() } else { "" }
     let id = if pinned { s.q.stash[0].id } else { 0 }
-    if save || overlap {
+    if restored {
+        // Use the journal exactly as saved. No new paste can repair the
+        // grouping or trigger a second metadata request on this launch.
+        ui.click(mut s, bus, db, mut vault, STASH)?
+        let second = for i in 0..s.q.stash.len() {
+            if s.q.stash[i].name == "Film.part2.rar" { break i }
+        } else { fail fault("Missing recovered part") }
+        ui.list.pick(s.q, [second], false)
+        let extra = s.q.extras(ui.list.checked)
+        assert extra.len() == 2
+        for e in s.q.stash { assert e.known_parts == 3 && e.token() == s.q.stash[0].token() }
+        for other in extra { let _ = ui.list.checked.insert(other) }
+        s.changed = true
+        ui.show(mut s)
+        ui.click(mut s, bus, db, mut vault, START_SAVED)?
+        assert s.q.jobs.len() == 3
+    } else if save || overlap {
         assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
         ui.handle(mut s, bus, db, mut vault, PASTE)?
     } else { paste_fixture(ui) }
@@ -374,7 +392,9 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         assert s.q.stash.len() == 3 && s.result.is_none()
     }
     let pump = EventPump {}
-    let started = false
+    let started = restored
+    let retried = false
+    let answered = false
     loop {
         if std.sys.Clock.now() - begin > 20000000000 { fail fault("Direct set timed out") }
         if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
@@ -391,7 +411,31 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
             s.q.organize(db, key, "The film", "", true)?
             return
         }
-        if ui.sheet.mode == .Review {
+        if issue && ui.sheet.mode == .Review {
+            let .Some(batch) = s.result else { fail fault("Missing partial set review") }
+            assert batch.items.len() == 2 && !retried && s.q.stash.len() == 3
+            ui.click(mut s, bus, db, mut vault, DISMISS)?
+            ui.click(mut s, bus, db, mut vault, STASH)?
+            let row = for index in ui.list.tree.visible {
+                let r = ui.list.tree.rows[index]
+                if !r.section && !r.folder() && s.q.stash[r.index].state == .Blocked { break index }
+            } else { fail fault("Missing blocked part") }
+            ui.outline_action(mut s, bus, db, mut vault, row, RETRY_LINK)?
+            retried = true
+            continue
+        }
+        if retried && s.checking.is_empty() && s.scanning == 0 {
+            let q = db.load("")?
+            assert q.jobs.is_empty() && q.stash.len() == 3
+            for e in q.stash { assert e.state == .Ready }
+            return
+        }
+        if restored && ui.sheet.mode == .Password {
+            assert !answered
+            set(ui.sheet.input, c"setStringValue:", ns("test_password_1"))
+            ui.click(mut s, bus, db, mut vault, ACCEPT)?
+            answered = true
+        } else if ui.sheet.mode == .Review {
             let .Some(batch) = s.result else { fail fault("Missing direct set review") }
             assert !started && batch.items.len() == 3 && s.q.jobs.is_empty()
             assert s.q.stash.len() == 3
@@ -413,10 +457,11 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         if !started { continue }
         let done: u64 = 0
         for job in s.q.jobs {
-            if attention(job) { fail fault(job.issue) }
+            if attention(job) && !(restored && (answered || s.locked != 0)) { fail fault(job.issue) }
             if !job.extracted.is_empty() { done += 1 }
         }
         if done == 3 {
+            assert answered == restored
             let q = db.load("")?
             assert q.stash.len() == (if pinned { 3u64 } else { 0u64 }) && q.jobs.len() == 3
             for e in q.stash { assert e.token() == token && q.card(e).pinned }
