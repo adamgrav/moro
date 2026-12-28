@@ -23,6 +23,9 @@ struct Saved {
     replaces: u64 = 0
     // A second paste can ask to keep a proposed link in its own right.
     also_saved: bool = false
+    // Exact input digests from a preceding, unfinished paste. Stored on
+    // one pending row only. Never fetch these links a second time.
+    overlap: Vec<str> = Vec.new()
     listing: str = ""
     // A folder listing can omit the root node. A direct MEGA file
     // also has a listing hash, but must keep its own identity.
@@ -38,6 +41,7 @@ fn Saved.provisional(e: Saved) -> bool { e.replaces != 0 && !e.also_saved }
 fn Saved.detach(mut e: Saved) {
     e.replaces = 0
     e.also_saved = false
+    e.overlap.clear()
 }
 
 // Coalesce the request, never the intent to save. Keep the existing
@@ -58,7 +62,7 @@ fn Queue.keep_proposals(q: Queue, claimed: Set<str>, mut drop: Set<u64>, mut fre
 
 fn Saved.cost(e: Saved) -> u64 {
     e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
-        e.issue.len() + e.fingerprint.len() + e.listing.len()
+        e.issue.len() + e.fingerprint.len() + e.listing.len() + e.overlap.len() * 48
 }
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
@@ -268,12 +272,14 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     }
     let claimed: Set<str> = Set.new()
     let submitted: Set<str> = Set.new()
+    let overlap: Vec<str> = Vec.new()
     for raw in links {
         if raw.len() > 32768 { fail fault("A link is longer than 32 KB. Check the pasted text.") }
         let link = inspection_url(raw)
         let key = digest(link)
         if !submitted.insert_str_view(key) { continue }
         if pending.lookup_str(key) is .Some(i) {
+            if replaces == 0 && s.q.stash[i].replaces == 0 { overlap.push(key.clone()) }
             if replaces == 0 && s.q.stash[i].provisional() { let _ = claimed.insert_str_view(key) }
             if repeated > 0 && s.q.stash[duplicate].batch != s.q.stash[i].batch { mixed = true }
             duplicate = i
@@ -286,6 +292,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         fresh.push(move entry)
     }
     let only_pending = fresh.is_empty()
+    if !only_pending && !overlap.is_empty() { fresh[0].overlap = move overlap }
     let edits: Set<u64> = Set.new()
     s.q.keep_proposals(claimed, mut edits, mut fresh)
     if !fresh.is_empty() { s.q.edit_stash(db, edits, move fresh)? }
@@ -314,7 +321,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     if review { let _ = s.reviews.insert(batch) }
     s.feedback("", batch, true)
     if repeated > 0 {
-        let detail = if review { "Review includes only the new links" } else { "Checking the new links separately" }
+        let detail = if review { "Checking new links before review" } else { "Checking the new links separately" }
         s.toast = checking_toast(repeated, detail)
     }
     s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
@@ -356,12 +363,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()
     let blocked: Map<str, u64> = Map.new()
-    let retry_batches: Map<str, u64> = Map.new()
     let known: Map<str, u64> = Map.new()
     let past: Set<str> = Set.new()
     let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
     let provisional = false
+    let overlap: Set<str> = Set.new()
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
@@ -369,12 +376,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
             provisional = entry.provisional()
+            for input in entry.overlap { let _ = overlap.insert_str_view(input) }
         } else if entry.state == .Ready || !entry.listing.is_empty() {
             known.insert(entry.fingerprint.clone(), i)
             if !entry.listing.is_empty() { let _ = past.insert_str_view(entry.listing) }
         } else if entry.state == .Blocked {
-            blocked.insert(entry.fingerprint.clone(), entry.id)
-            if entry.batch != 0 { retry_batches.insert(entry.fingerprint.clone(), entry.batch) }
+            blocked.insert(entry.fingerprint.clone(), i)
         }
     }
     if drop.is_empty() { return }
@@ -400,10 +407,18 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     }
     let summary = ImportSummary { links: drop.len() }
     for link in batch.resolved_posts {
-        if blocked.lookup_str(digest(link)) is .Some(old) { let _ = drop.insert(old) }
+        if blocked.lookup_str(digest(link)) is .Some(i) { let _ = drop.insert(s.q.stash[i].id) }
     }
+    let received = batch.items.len()
+    if !overlap.is_empty() { s.include_overlap(mut batch.items, overlap, mut vault)? }
     batch.identify(s.scanning)
     s.extend_sets(mut batch.items, known, blocked, listed)
+    if batch.items.len() > received {
+        // Only a verified extension earns the prior selection in Review.
+        let current = "${s.scanning}"
+        batch.items.retain({ item => item.saved_id == 0 || item.collection != current })
+        summary.links += batch.items.len() - received
+    }
     let id = s.q.next()
     let missing: u64 = 0
     let downloaded: u64 = 0
@@ -425,15 +440,16 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         item.downloaded = s.q.history.contains(tag)
         if item.downloaded { downloaded += 1 }
         let _ = observed.insert_str_view(tag)
-        if blocked.lookup_str(tag) is .Some(old) {
-            let _ = drop.insert(old)
-            // Separately retried direct volumes still belong to their
-            // original paste. A replacement URL starts a new collection.
-            if item.source.folder.is_empty() && retry_batches.lookup_str(tag) is .Some(original_batch) {
-                item.collection = "$original_batch"
+        let retry = if listing.is_empty() { blocked.lookup_str(tag) } else { blocked.lookup_str(listing) }
+        if retry is .Some(i) {
+            let failed = s.q.stash[i]
+            let _ = drop.insert(failed.id)
+            // Individual retries keep the original collection. A larger
+            // paste has already been checked as a whole by extend_sets.
+            if item.source.folder.is_empty() && item.known_parts == 1 && failed.batch != 0 {
+                item.collection = "${failed.batch}"
             }
         }
-        if blocked.lookup_str(listing) is .Some(old) { let _ = drop.insert(old) }
         if listed.lookup_str(tag) is .Some(already) {
             if existing_job == 0 { existing_job = already }
             item.listed = true
@@ -534,11 +550,16 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         let url = inspection_url(miss.link)
         let tag = digest(url)
         if !seen.insert_str_view(tag) || listings.contains(tag) { continue }
-        if blocked.lookup_str(tag) is .Some(old) { let _ = drop.insert(old) }
-        let target = blocked.lookup_str(tag) ?? id
+        let target = id
+        let original = s.scanning
+        if blocked.lookup_str(tag) is .Some(i) {
+            target = s.q.stash[i].id
+            original = s.q.stash[i].batch
+            let _ = drop.insert(target)
+        }
         if first_new == 0 { first_new = target }
         let failed = saved_link(mut vault, target, url, miss.reason)?
-        failed.batch = s.scanning
+        failed.batch = original
         fresh.push(move failed)
         if target == id { id += 1 }
     }

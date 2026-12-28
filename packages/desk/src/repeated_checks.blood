@@ -122,3 +122,150 @@ fn check_overlap_boundary(path: str, mode: str) needs { Library, Work } fails { 
     assert sheet.items[0].known_parts == finish.stash[0].known_parts
     assert bus.jobs.len() == 0 && bus.tools.len() == 0
 }
+
+// Cancel a single direct inspection, or the second of two inspections
+// in the same paste. A different part 2 must never claim its place.
+fn check_failed_parts(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-failed-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let a = "https://example.net/set/Night.part01.rar"
+    let b = "https://example.net/set/Night.part02.rar"
+    let other = "https://example.net/other/Night.part02.rar"
+    let single = mode == "one"
+    s.inspect(bus, db, mut vault, if single { a } else { "$a\n$b" }, false, 0)?
+    let early = mock_listing(bus)?
+    if single { s.cancel_batch(bus, db)? }
+    else { s.retry_saved(bus, db, mut vault, 1)? }
+    s.scan_done(bus, db, mut vault, move early)
+    s.tick(bus, db, mut vault)?
+    if !single { s.scan_done(bus, db, mut vault, mock_listing(bus)?) }
+    assert s.q.stash[0].state == .Blocked
+    if mode == "held" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[0].id)
+        s.unstash(bus, db, ids)?
+    }
+    let join = single || mode == "retry"
+    let next = if join { b } else { other }
+    s.inspect(bus, db, mut vault, "$a\n$next", true, 0)?
+    s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    let .Some(sheet) = s.result else { fail fault("Missing retry review") }
+    assert sheet.items.len() == 2 && (sheet.items[0].collection == sheet.items[1].collection) == join
+    if mode == "held" { s.restore(db)? }
+    if !join {
+        s.result = .None
+        s.retry_saved(bus, db, mut vault, 0)?
+        s.scan_done(bus, db, mut vault, mock_listing(bus)?)
+    }
+    let q = db.load(path)?
+    assert q.stash.len() == (if join { 2u64 } else { 3u64 })
+    let token = q.stash[0].token()
+    assert q.stash[0].name == "Night.part01.rar"
+    assert (q.stash[1].token() == token) == join
+    if !join { assert q.stash[2].token() == token }
+    assert q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
+// The first lookup is still outstanding when the bigger paste arrives.
+// Only new inputs go to the worker. Any repeated member of a verified
+// archive may be shown in Review from its saved, exact source.
+fn check_pending_parts(path: str, mode: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-pending-$mode.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let a = "https://example.net/set/Night.part01.rar"
+    let b = "https://example.net/set/Night.part02.rar"
+    let c = "https://example.net/set/Night.part03.rar"
+    let pair = mode == "pair" || mode == "partial"
+    s.inspect(bus, db, mut vault, if pair { "$a\n$b" } else { a }, false, 0)?
+    let early = mock_listing(bus)?
+    let incoming = if mode == "pair" { "$c\n$b\n$a" } else if pair { "$a\n$c" } else { "$a\n$b" }
+    s.inspect(bus, db, mut vault, incoming, true, 0)?
+    assert bus.tools.len() == 0
+    if mode == "restart" {
+        s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+        s.tick(bus, db, mut vault)?
+        early = mock_listing(bus)?
+    }
+    if mode == "cancel" { s.cancel_batch(bus, db)? }
+    s.scan_done(bus, db, mut vault, move early)
+    s.tick(bus, db, mut vault)?
+    let late = mock_listing(bus)?
+    assert late.items.len() == 1 && late.items[0].source.url == (if pair { c } else { b })
+    if mode == "remove" {
+        let ids: Set<u64> = Set.new()
+        let _ = ids.insert(s.q.stash[1].id)
+        s.unstash(bus, db, ids)?
+    }
+    s.scan_done(bus, db, mut vault, move late)
+    let join = mode == "all" || mode == "restart" || mode == "pair"
+    let q = db.load(path)?
+    let total = if pair { 3u64 } else { 2u64 }
+    assert q.stash.len() == (if mode == "remove" { 1u64 } else { total })
+    if mode == "restart" { assert s.result.is_none() }
+    else {
+        let .Some(sheet) = s.result else { fail fault("Missing pending set review") }
+        assert sheet.items.len() == (if join { total } else { 1u64 })
+    }
+    if join {
+        for entry in q.stash {
+            assert entry.token() == q.stash[0].token() && entry.known_parts == total
+        }
+    } else if mode == "partial" { assert q.stash[0].token() != q.stash[2].token() }
+    if mode == "cancel" { assert q.stash[0].state == .Blocked }
+    assert q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
+// A failed MEGA lookup knows the pasted address but not the filename.
+// A retry, even after another failed paste, must retain the first scope.
+fn check_unknown_part(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/parts-unknown.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let one = "https://mega.nz/file/File0001#$key"
+    let two = "https://mega.nz/file/File0002#$key"
+    let other = "https://mega.nz/file/Other002#$key"
+    let first = Item { name: "Night.part01.rar", host: "mega.nz",
+        source: Source { id: "File0001", key: key.clone() } }
+    let second = Item { name: "Night.part02.rar", host: "mega.nz",
+        source: Source { id: "File0002", key: key.clone() } }
+    s.inspect(bus, db, mut vault, "$one\n$two", false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing initial inspection") }
+    let reply = Batch { items: [first.clone()], errors: Vec.new() }
+    reply.miss(two, "Temporarily unavailable")
+    s.scan_done(bus, db, mut vault, move reply)
+    assert s.q.stash[1].state == .Blocked
+    let token = s.q.stash[0].token()
+    s.inspect(bus, db, mut vault, two, false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing repeated inspection") }
+    let failed = Batch { items: Vec.new(), errors: Vec.new() }
+    failed.miss(two, "Still unavailable")
+    s.scan_done(bus, db, mut vault, move failed)
+    s.inspect(bus, db, mut vault, "$one\n$other", false, 0)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing alternate inspection") }
+    let alternate = second.clone()
+    alternate.source.id = "Other002"
+    s.scan_done(bus, db, mut vault, Batch { items: [first, alternate], errors: Vec.new() })
+    assert s.q.stash.len() == 3 && s.q.stash[2].token() != token
+    s.retry_saved(bus, db, mut vault, 1)?
+    let .Ok(_) = bus.tools.try_recv() else { fail fault("Missing retry") }
+    s.scan_done(bus, db, mut vault, Batch { items: [second], errors: Vec.new() })
+    let q = db.load(path)?
+    assert q.stash.len() == 3 && q.stash[0].token() == token
+    assert q.stash[1].token() != token && q.stash[2].token() == token
+    assert q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}

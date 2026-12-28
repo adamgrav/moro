@@ -342,8 +342,12 @@ fn challenge_checks(mut ui: Window, mut s: Session, db: Store, mut vault: Vault,
 // Start with an ordinary paste, close the window process, then paste
 // all three direct links in reverse order into the immediate review.
 // The original bookmark must remain the sole owner of the set.
-fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, save: bool) needs { Interface } fails { Fault } {
+fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bus, mode: str) needs { Interface } fails { Fault } {
     let dir = s.q.prefs.destination.clone()
+    let save = mode == "outline-parts-save" || mode == "outline-parts-miss"
+    let overlap = mode == "outline-parts-overlap"
+    let pinned = mode == "outline-parts-add"
+    let first = std.sys.Fs.read_text("$dir/one") ?? fail fault("Missing first link")
     let links = std.sys.Fs.read_text("$dir/post") ?? fail fault("Missing direct links")
     let begin = std.sys.Clock.now()
     set(ui.id, c"orderFront:", 0)
@@ -351,14 +355,24 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     set(ui.id, c"makeFirstResponder:", 0)
     ui.pasteboard = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
     defer act(ui.pasteboard, c"releaseGlobally")
-    assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(links), ns("public.utf8-plain-text")) != 0
-    assert s.q.jobs.is_empty() && s.q.stash.len() == (if save { 0u64 } else { 1u64 })
-    let token = if save { "" } else { s.q.stash[0].token() }
-    let id = if save { 0 } else { s.q.stash[0].id }
-    if save {
+    assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(if overlap { first } else { links }), ns("public.utf8-plain-text")) != 0
+    assert s.q.jobs.is_empty() && s.q.stash.len() == (if save || overlap { 0u64 } else { 1u64 })
+    let token = if pinned { s.q.stash[0].token() } else { "" }
+    let id = if pinned { s.q.stash[0].id } else { 0 }
+    if save || overlap {
         assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
         ui.handle(mut s, bus, db, mut vault, PASTE)?
     } else { paste_fixture(ui) }
+    if overlap {
+        // Both keys arrive before the first reply reaches the session.
+        // The metadata server should see each handle exactly once.
+        assert s.scanning != 0 && s.q.stash.len() == 1
+        let _ = get(ui.pasteboard, c"clearContents")
+        assert Mac.two(ui.pasteboard, Mac.sel(c"setString:forType:"), ns(links), ns("public.utf8-plain-text")) != 0
+        assert ui.keyboard(s, key_with_flags(ui.id, 9, 1048576 + 131072, false)) && pop_action() == QUICK
+        ui.handle(mut s, bus, db, mut vault, QUICK)?
+        assert s.q.stash.len() == 3 && s.result.is_none()
+    }
     let pump = EventPump {}
     let started = false
     loop {
@@ -367,7 +381,12 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         if save {
             assert s.result.is_none() && ui.sheet.mode == .Closed && s.q.jobs.is_empty()
             if !s.checking.is_empty() { continue }
-            assert s.q.stash.len() == 1 && s.q.stash[0].state == .Ready && ui.list.stash
+            assert s.q.stash.len() == 1 && ui.list.stash
+            if mode == "outline-parts-miss" {
+                assert s.q.stash[0].state == .Blocked
+                return
+            }
+            assert s.q.stash[0].state == .Ready
             let key = s.q.stash[0].token()
             s.q.organize(db, key, "The film", "", true)?
             return
@@ -375,8 +394,10 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         if ui.sheet.mode == .Review {
             let .Some(batch) = s.result else { fail fault("Missing direct set review") }
             assert !started && batch.items.len() == 3 && s.q.jobs.is_empty()
-            assert s.q.stash.len() == 3 && s.q.stash[0].id == id
-            for e in s.q.stash { assert e.token() == token && e.known_parts == 3 }
+            assert s.q.stash.len() == 3
+            if pinned { assert s.q.stash[0].id == id && s.q.stash[0].token() == token }
+            let key = s.q.stash[0].token()
+            for e in s.q.stash { assert e.token() == key && e.known_parts == 3 }
             ui.click(mut s, bus, db, mut vault, SELECT_NONE)?
             set(ui.sheet.input, c"setStringValue:", ns("part2"))
             ui.questions(mut s)
@@ -386,7 +407,7 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
             assert ui.sheet.extra.is_empty()
             set(ui.sheet.secret, c"setStringValue:", ns("test_password_1"))
             ui.click(mut s, bus, db, mut vault, ACCEPT)?
-            assert s.q.jobs.len() == 3 && s.q.stash.len() == 3
+            assert s.q.jobs.len() == 3 && s.q.stash.len() == (if pinned { 3u64 } else { 0u64 })
             started = true
         } else if ui.sheet.mode != .Closed { fail fault("Unexpected direct set prompt") }
         if !started { continue }
@@ -397,7 +418,7 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         }
         if done == 3 {
             let q = db.load("")?
-            assert q.stash.len() == 3 && q.jobs.len() == 3
+            assert q.stash.len() == (if pinned { 3u64 } else { 0u64 }) && q.jobs.len() == 3
             for e in q.stash { assert e.token() == token && q.card(e).pinned }
             for job in q.jobs { assert family(q.jobs[0], job) && job.known_parts == 3 }
             return
@@ -717,7 +738,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
             try idle_check(mut ui, mut s, bus, db, mut vault, if mode == "idle" { 36000000000 } else { 190000000000 })
         }
         else if mode.starts_with("outline-parts-") {
-            try check_direct_parts(mut ui, mut s, db, mut vault, bus, mode == "outline-parts-save")
+            try check_direct_parts(mut ui, mut s, db, mut vault, bus, mode)
         }
         else if mode.starts_with("outline-") { try outline_check(mut ui, mut s, db, mut vault, bus, mode) }
         else if s.decoder.bin.is_empty() { try ui_test(mut ui, mut s, db, mut vault, bus, origin) }

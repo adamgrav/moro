@@ -19,7 +19,7 @@ fn Item.listing_key(item: Item) -> str needs { Crypto } {
 // held for Undo. Never reassign existing downloads or mix numbered
 // alternatives, folders, blocked inputs, or different prior collections.
 fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, blocked: Map<str, u64>, listed: Map<str, u64>) needs { Crypto } {
-    if known.is_empty() || items.len() < 2 { return }
+    if (known.is_empty() && blocked.is_empty()) || items.len() < 2 { return }
     let prior: Map<str, str> = Map.new()
     let conflict: Set<str> = Set.new()
     let numbers: Set<str> = Set.new()
@@ -30,38 +30,43 @@ fn Session.extend_sets(s: Session, mut items: Vec<Item>, known: Map<str, u64>, b
         if key.is_empty() { continue }
         let .Some(v) = moro.volume(item.name) else { continue }
         let tag = fingerprint(item.source)
-        if !numbers.insert("${v.number}/$key") || blocked.contains(tag) || listed.contains(tag) {
+        if !numbers.insert("${v.number}/$key") || listed.contains(tag) {
             let _ = conflict.insert(move key)
             continue
         }
-        let .Some(i) = known.lookup_str(tag) else { continue }
+        let listing = item.listing_key()
+        let retry = if listing.is_empty() { blocked.lookup_str(tag) } else { blocked.lookup_str(listing) }
+        let ready = known.lookup_str(tag)
+        let .Some(i) = (if ready.is_some() { ready } else { retry }) else { continue }
         let old = s.q.stash[i]
-        // A direct MEGA fingerprint alone identifies a handle. Require
-        // the same canonical listing as well, including its key.
-        if old.state != .Ready || old.shared() || !old.group.is_empty() || old.collection.is_empty() ||
-            old.name != item.name || old.listing != item.listing_key() || old.known_parts > item.known_parts {
-            let _ = conflict.insert(move key)
-            continue
-        }
-        if prior.lookup_str(key) is .Some(group) && group != old.collection {
+        // A resolved MEGA fingerprint identifies a handle. Check the key
+        // as well. A failed input still has its exact pasted URL digest.
+        let scope = if old.state == .Blocked && ready.is_none() && retry.is_some() && old.batch != 0 {
+            "${old.batch}"
+        } else if old.state == .Ready && retry.is_none() && !old.shared() && old.group.is_empty() &&
+            old.name == item.name && old.listing == listing && old.known_parts <= item.known_parts {
+            old.collection.clone()
+        } else { "" }
+        if scope.is_empty() || (prior.lookup_str(key) is .Some(group) && group != scope) {
             let _ = conflict.insert(move key)
             continue
         }
         let _ = repeated.insert(old.id)
-        let _ = scopes.insert_str_view(old.collection)
-        prior.insert(move key, old.collection.clone())
+        let _ = scopes.insert_str_view(scope)
+        prior.insert(move key, move scope)
     }
     if prior.is_empty() { return }
+    let unresolved: Set<str> = Set.new()
     for old in s.q.stash {
         if repeated.contains(old.id) { continue }
-        guard_member(mut conflict, prior, scopes, old.collection, old.name)
+        old.guard_import(mut unresolved, mut conflict, prior, scopes)
     }
-    for old in s.undo { guard_member(mut conflict, prior, scopes, old.collection, old.name) }
+    for old in s.undo { old.guard_import(mut unresolved, mut conflict, prior, scopes) }
     for job in s.q.jobs { guard_member(mut conflict, prior, scopes, job.collection, job.name) }
     for item in mut items {
         let key = item.direct_set()
         if conflict.contains(key) { continue }
-        if prior.lookup_str(key) is .Some(group) { item.collection = group.clone() }
+        if prior.lookup_str(key) is .Some(group) && !unresolved.contains(group) { item.collection = group.clone() }
     }
 }
 
@@ -69,4 +74,36 @@ fn guard_member(mut conflict: Set<str>, prior: Map<str, str>, scopes: Set<str>, 
     if !scopes.contains(collection) { return }
     let key = volume_key("", "", name)
     if prior.lookup_str(key) is .Some(group) && group == collection { let _ = conflict.insert(move key) }
+}
+
+// A canceled or failed link may still be a sibling. A MEGA file name
+// may even be unknown. Require the exact input or a separate paste.
+fn Saved.guard_import(old: Saved, mut unresolved: Set<str>, mut conflict: Set<str>, prior: Map<str, str>, scopes: Set<str>) {
+    if old.collection.is_empty() && old.batch != 0 {
+        let _ = unresolved.insert("${old.batch}")
+    } else { guard_member(mut conflict, prior, scopes, old.collection, old.name) }
+}
+
+// A second paste may arrive while part one is still being inspected.
+// Reuse a ready copy only if its exact input was pasted again and this
+// reply contains a sibling. extend_sets still checks the complete set.
+fn Session.include_overlap(s: Session, mut items: Vec<Item>, overlap: Set<str>, mut vault: Vault) needs { Crypto, Keys } fails { Fault } {
+    if items.is_empty() || items.len() + overlap.len() > MAX_ROWS { return }
+    let families: Set<str> = Set.new()
+    let sources: Set<str> = Set.new()
+    for item in items {
+        if !item.path.is_empty() || !item.refresh.is_empty() || !item.source.folder.is_empty() { continue }
+        let key = volume_key("", "", item.name)
+        if key.is_empty() { continue }
+        let _ = families.insert(move key)
+        let _ = sources.insert(fingerprint(item.source))
+    }
+    if families.is_empty() { return }
+    for old in s.q.stash {
+        if old.state != .Ready || old.shared() || !old.group.is_empty() { continue }
+        let exact = if old.listing.is_empty() { overlap.contains(old.fingerprint) } else { overlap.contains(old.listing) }
+        if exact && families.contains(volume_key("", "", old.name)) && sources.insert_str_view(old.fingerprint) {
+            items.push(old.item(mut vault)?)
+        }
+    }
 }

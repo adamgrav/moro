@@ -919,6 +919,9 @@ fn check_waiting_set(path: str) needs { Library, Work } fails { Fault } {
 }
 
 fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
+    for mode in ["substitute", "held", "one", "retry"] { check_failed_parts(path, mode)? }
+    for mode in ["all", "pair", "partial", "restart", "remove", "cancel"] { check_pending_parts(path, mode)? }
+    check_unknown_part(path)?
     check_repeated_set(path, false)?
     check_repeated_set(path, true)?
     for mode in ["one", "two", "key", "undo", "job", "substitute", "double", "root", "all"] {
