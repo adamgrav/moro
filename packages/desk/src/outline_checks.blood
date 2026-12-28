@@ -100,7 +100,11 @@ fn check_stash_path(mut ui: Window, move q: Queue) needs { Interface } {
 // Undo after a repaste should check the same source, even though its
 // new row has a different ID. Neither a name nor a folder handle is
 // sufficient to identify the originally selected bookmark.
-fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault, bus: Bus) needs { Interface } fails { Fault } {
+fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault) needs { Interface } fails { Fault } {
+    // fixture_listing supplies its own reply. Sharing the live loopback
+    // worker's bus lets that worker consume the synthetic inspection first.
+    let bus = Bus.new()
+    defer Bus.free(move bus)
     let db = Store.open("$dir/selection.db")?
     defer Store.close(move db)
     let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
@@ -247,7 +251,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
         assert ui.list.collection == "Studio" && ui.list.indices.len() == 2 && ui.list.pinned.len() == 2
         if saving {
             check_stash_path(mut ui, db.load(dir)?)
-            check_repaste_selection(mut ui, dir, mut vault, bus)?
+            check_repaste_selection(mut ui, dir, mut vault)?
         }
         return
     }
