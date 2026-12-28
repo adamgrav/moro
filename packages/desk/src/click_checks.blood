@@ -401,6 +401,21 @@ fn workflow(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bus: Bu
             if !second || mode == "conflict" {
                 set(ui.sheet.secret, c"setStringValue:", ns(if second { "different" } else { "test_password_1" }))
             }
+            // Exercise the field editor too. The sheet's keyboard handler
+            // deliberately delegates an unmodified Return to AppKit.
+            if !second {
+                assert get(ui.sheet.submit, c"isEnabled") != 0
+                set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.secret)
+                let editor = get(ui.sheet.secret, c"currentEditor")
+                assert editor != 0 && pop_action() == 0
+                let enter = test_key(ui.sheet.window, 36, false, false)
+                if !ui.keyboard(s, enter) { set(ui.sheet.window, c"sendEvent:", enter) }
+                assert pop_action() == 0
+                assert ui.sheet.mode == .Review && get(ui.sheet.submit, c"isEnabled") != 0
+                assert label_value(ui.sheet.secret) == "test_password_1"
+                assert ui.keyboard(s, test_key(ui.sheet.window, 36, true, false))
+                assert pop_action() == ACCEPT && pop_action() == 0
+            }
             ui.click(mut s, bus, db, mut vault, ACCEPT)?
             if split && !second {
                 assert s.q.jobs.len() == 1 && s.q.jobs[0].known_parts == selected && s.passwords.len() == 1

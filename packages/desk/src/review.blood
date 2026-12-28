@@ -68,7 +68,8 @@ fn review_sheet(t: Theme, batch: Batch, path: str, remember: bool) -> Sheet need
         set(field, c"setBezelStyle:", 1)
         set(field, c"setUsesSingleLineMode:", 1)
         place(field, 26.0, 427.0, 288.0, 29.0)
-        connect(field, ACCEPT)
+        // The field's normal Return ends editing. The Download button
+        // and ⌘Return are the only ways to accept this review.
         add(p.pane, field)
         p.secret = field
         caption(p.pane, frame(328.0, 433.0, 299.0, 22.0), if remember { "Remember after successful extraction." } else { "For these archives only. Never saved." }, 12.0, 0.0, t.dim)
