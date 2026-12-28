@@ -88,10 +88,14 @@ fn Window.resize(mut ui: Window, t: Theme, w: f64, h: f64) needs { Mac } {
 }
 
 fn pill(parent: u64, r: Rect, tag: u64, title: str, t: Theme, emphasized: bool) needs { Mac } {
+    labeled_pill(parent, r, tag, title, title, t, emphasized)
+}
+
+fn labeled_pill(parent: u64, r: Rect, tag: u64, title: str, spoken: str, t: Theme, emphasized: bool) needs { Mac } {
     let bg = box(parent, r, if emphasized { t.primary } else { t.well }, 8.0)
     align(bg, frame(3.0, (r.h - 18.0) / 2.0, r.w - 6.0, 19.0), title, 12.5, 0.26,
         if emphasized { 0xffffff } else { t.ink }, 2)
-    hit(bg, frame(0.0, 0.0, r.w, r.h), tag, title)
+    hit(bg, frame(0.0, 0.0, r.w, r.h), tag, spoken)
 }
 
 fn tab(parent: u64, t: Theme, x: f64, width: f64, title: str, icon: str, tag: u64, count: u64, selected: bool) needs { Mac } {
@@ -208,7 +212,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         else { "Ready" }
     let meter = !s.offline() && !hint && !checking && !undo && s.banner.is_empty() && (busy > 0 || ui.graph_open || s.speeds.edge != 0) &&
         (busy > 0 || (s.unpacking == 0 && (!list.mega_waiting || s.q.prefs.mega_after <= now)))
-    let key = "${s.limit()}/${s.preset_ends}/${s.hold_starts}/$busy/$meter/$speed/${s.speeds.edge}/${s.speeds.corrections}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.hidden}/${list.picked_bytes}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
+    let key = "${s.limit()}/${s.preset_ends}/${s.hold_starts}/$busy/$meter/$speed/${s.speeds.edge}/${s.speeds.corrections}/$status/${s.locate_stash}/${list.stash}/${list.picked}/${list.picked_before}/${list.hidden}/${list.picked_bytes}/${list.unknown}/${list.save_to}/${list.suggested}/${s.q.prefs.destination}/$active/${list.counts[3] > 0}/${list.counts[4] > 0}/$undo"
     if key == ui.footer_key { return }
     ui.footer_key = move key
     erase(pane)
@@ -223,7 +227,15 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
     if list.stash && list.picked > 0 {
         let amount = size_label(list.picked_bytes, list.unknown)
         let hidden = if list.hidden > 0 { " · ${list.hidden} hidden" } else { "" }
-        caption(pane, frame(23.0, 19.0, w - 530.0, 20.0), "${list.picked} selected   ·   $amount$hidden", 13.0, 0.25, t.ink)
+        let title = "Download ${list.picked}"
+        let spoken = "$title, $amount$hidden"
+        let y = if list.picked_before > 0 { 9.0 } else { 19.0 }
+        caption(pane, frame(23.0, y, w - 530.0, 20.0), "${list.picked} selected   ·   $amount$hidden", 13.0, 0.25, t.ink)
+        if list.picked_before > 0 {
+            let note = "Includes ${files_text(list.picked_before)} downloaded before"
+            caption(pane, frame(23.0, 28.0, w - 530.0, 18.0), note, 12.0, 0.1, t.dim)
+            spoken.push(". $note")
+        }
         pill(pane, frame(w - 500.0, 12.0, 63.0, 31.0), RESET_PICK, "Clear", t, false)
         tool(pane, frame(w - 424.0, 11.0, 34.0, 32.0), DROP_SAVED, "trash", "Remove selection from Stash", t.red)
         let path = if !list.save_to.is_empty() { list.save_to.clone() }
@@ -233,7 +245,7 @@ fn Window.foot(mut ui: Window, s: Session, t: Theme) needs { Mac, Graphics, Time
         let label = label(pane, frame(w - 346.0, 19.0, 154.0, 19.0), name, 12.5, 0.1, t.dim)
         set(label, c"setToolTip:", ns(path))
         hit(pane, frame(w - 378.0, 10.0, 200.0, 34.0), SAVE_TO, "Save to $path. Change folder")
-        pill(pane, frame(w - 173.0, 10.0, 151.0, 34.0), START_SAVED, "Download ${list.picked}", t, true)
+        labeled_pill(pane, frame(w - 173.0, 10.0, 151.0, 34.0), START_SAVED, title, spoken, t, true)
         return
     }
     let show_pause = active || list.counts[3] > 0

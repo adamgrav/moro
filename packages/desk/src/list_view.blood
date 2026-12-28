@@ -64,6 +64,7 @@ struct List {
     checked: Set<u64> = Set.new()
     undo_checked: Set<u64> = Set.new()
     picked: u64 = 0
+    picked_before: u64 = 0
     picked_bytes: u64 = 0
     unknown: bool = false
     hidden: u64 = 0
@@ -256,6 +257,7 @@ fn List.saved(mut list: List, q: Queue) {
     let ready: Set<u64> = Set.new()
     list.issues = 0
     list.picked = 0
+    list.picked_before = 0
     list.picked_bytes = 0
     list.unknown = false
     let query = std.text.lower(list.query.trim())
@@ -294,6 +296,7 @@ fn List.saved(mut list: List, q: Queue) {
             else if path != list.suggested { list.suggested = "Per import" }
             let _ = ready.insert(entry.id)
             list.picked += 1
+            if previous { list.picked_before += 1 }
             if entry.size == 0 { list.unknown = true }
             list.picked_bytes += std.num.min(entry.size, std.u64.MAX - list.picked_bytes)
         }

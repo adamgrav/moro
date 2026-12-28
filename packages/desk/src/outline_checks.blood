@@ -95,6 +95,23 @@ fn check_stash_path(mut ui: Window, move q: Queue) needs { Interface } {
         let control = locate(ui.root, tag)
         assert control != 0 && string(get(control, c"accessibilityLabel")).contains(path)
     }
+    // The North selection survives the South filter. Clearing history
+    // changes the disclosure without changing the count, size or filter.
+    let n = s.q.stash.len()
+    ui.list.checked.clear()
+    ui.list.pick(s.q, [n - 2, n - 1], false)
+    s.q.history.insert("North", 1)
+    s.changed = true
+    ui.show(mut s)
+    assert ui.list.picked == 2 && ui.list.hidden == 1
+    let action = string(get(locate(ui.footer, START_SAVED), c"accessibilityLabel"))
+    assert action.contains("1 hidden") && action.contains("1 file downloaded before")
+    let _ = s.q.history.remove("North")
+    s.changed = true
+    ui.show(mut s)
+    let cleared = string(get(locate(ui.footer, START_SAVED), c"accessibilityLabel"))
+    assert cleared.contains("1 hidden") && !cleared.contains("downloaded before")
+    ui.list.checked.clear()
 }
 
 // A brief outage can be delivered in the same event as reconnection.
