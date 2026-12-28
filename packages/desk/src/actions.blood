@@ -317,8 +317,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             Mac.associate(desktop(), Mac.sel(c"moroDropText"), 0, 1)
             drop
         } else if action == PASTE || action == QUICK {
-            let board = if ui.pasteboard == 0 { get(Mac.cls(c"NSPasteboard"), c"generalPasteboard") } else { ui.pasteboard }
-            paste_text(board)
+            paste_text(ui.source_board())
         }
         else { "" }
         let review = action == ADD || action == QUICK

@@ -33,6 +33,11 @@ pub fn quitting(_obj: u64, _sel: u64, _app: u64) -> u64 needs { Mac } {
 @c_fn("moro_drag")
 pub fn dragged(_obj: u64, _sel: u64, _info: u64) -> u64 { 1 }
 
+fn Window.source_board(ui: Window) -> u64 needs { Mac } {
+    if ui.pasteboard != 0 { return ui.pasteboard }
+    get(Mac.cls(c"NSPasteboard"), c"generalPasteboard")
+}
+
 fn paste_text(board: u64) -> str needs { Mac } {
     let text = string(one(board, c"stringForType:", ns("public.utf8-plain-text")))
     if text.is_empty() { return string(one(board, c"stringForType:", ns("public.url"))) }

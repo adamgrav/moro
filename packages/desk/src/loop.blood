@@ -7,7 +7,18 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
     let repeated = get(event, c"isARepeat") != 0
     if cmd && repeated && (code == 9 || code == 45 || code == 13) { return true }
     if cmd && code == 12 { send_action(TERMINATE); return true }
+    let paste = cmd && code == 9 && flags & (262144 + 524288) == 0
+    let review = paste && flags & 131072 != 0
     if ui.sheet.mode != .Closed {
+        // The global File menu would take ⇧⌘V before the text editor.
+        // Keep it local to the field, without submitting another import.
+        if review {
+            let field = get(ui.sheet.window, c"firstResponder")
+            if one(field, c"isKindOfClass:", Mac.cls(c"NSTextView")) != 0 && get(field, c"isEditable") != 0 {
+                let _ = one(field, c"readSelectionFromPasteboard:", ui.source_board())
+            }
+            return true
+        }
         if code == 53 || (cmd && code == 13) { send_action(DISMISS); return true }
         if (code == 36 || code == 76) && (cmd || (ui.sheet.mode != .Paste && ui.sheet.mode != .Review)) {
             if !repeated && get(ui.sheet.submit, c"isEnabled") != 0 { send_action(ACCEPT) }
@@ -27,8 +38,8 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
     }
     // The main search field keeps ordinary editing shortcuts. Explicit
     // Paste and Review still works there. Modal editors own both gestures.
-    if cmd && code == 9 && flags & (262144 + 524288) == 0 && (!editor || flags & 131072 != 0) {
-        send_action(if flags & 131072 != 0 { QUICK } else { PASTE })
+    if paste && (!editor || review) {
+        send_action(if review { QUICK } else { PASTE })
         return true
     }
     if editor {

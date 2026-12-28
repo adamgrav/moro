@@ -40,6 +40,14 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     assert get(ui.sheet.submit, c"keyEquivalentModifierMask") & 1048576 != 0
     // A search or password edit cannot start an accidental transfer.
     set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.input)
+    let scratch = get(Mac.cls(c"NSPasteboard"), c"pasteboardWithUniqueName")
+    defer act(scratch, c"releaseGlobally")
+    assert Mac.two(scratch, Mac.sel(c"setString:forType:"), ns("bookmark"), ns("public.utf8-plain-text")) != 0
+    ui.pasteboard = scratch
+    assert ui.keyboard(s, key_with_flags(ui.sheet.window, 9, 1048576 + 131072, false))
+    assert label_value(ui.sheet.input) == "bookmark" && pop_action() == 0
+    ui.pasteboard = board
+    set(ui.sheet.input, c"setStringValue:", ns(""))
     assert !ui.keyboard(s, test_key(ui.id, 36, false, false)) && pop_action() == 0
     assert ui.keyboard(s, test_key(ui.id, 36, true, false)) && pop_action() == ACCEPT
     assert ui.keyboard(s, test_key(ui.id, 76, true, true)) && pop_action() == 0
@@ -58,6 +66,20 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     ui.handle(mut s, bus, db, mut vault, PASTE)?
     assert ui.sheet.mode == .Paste && !ui.sheet.review_after && s.checking.is_empty()
     assert string(get(ui.sheet.input, c"string")) == form
+    assert s.q.stash.len() == 4 && db.load("")?.stash.len() == 4
+    // A modal draft owns its own shortcuts. Exercise the private board
+    // only, without asking AppKit to paste from the user's clipboard.
+    set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.input)
+    assert get(ui.sheet.window, c"firstResponder") == ui.sheet.input
+    set(ui.sheet.input, c"setString:", ns("replace this"))
+    set(ui.sheet.input, c"selectAll:", 0)
+    assert !ui.keyboard(s, test_key(ui.sheet.window, 9, true, false))
+    let paste = key_with_flags(ui.sheet.window, 9, 1048576 + 131072, false)
+    assert ui.keyboard(s, paste)
+    assert string(get(ui.sheet.input, c"string")) == form && pop_action() == 0
+    assert ui.keyboard(s, key_with_flags(ui.sheet.window, 9, 1048576 + 131072, true))
+    assert string(get(ui.sheet.input, c"string")) == form && pop_action() == 0
+    assert ui.sheet.mode == .Paste && !ui.sheet.review_after && s.checking.is_empty()
     assert s.q.stash.len() == 4 && db.load("")?.stash.len() == 4
     db.run(c"DROP TRIGGER reject_draft")?
     ui.click(mut s, bus, db, mut vault, DISMISS)?
