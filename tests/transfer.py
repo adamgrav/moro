@@ -1,4 +1,5 @@
 """Black box checks. Only the probe executable accepts the synthetic partial."""
+import plistlib
 import subprocess
 import sys
 import tempfile
@@ -15,11 +16,21 @@ def run(binary, base, folder, endpoint, validator="", ok=True):
 
 
 def verify(binary):
-    with origin.serve() as base:
+    agents = []
+
+    class Capture(origin._Handler):
+        def do_GET(self):
+            agents.append(self.headers.get_all("User-Agent"))
+            super().do_GET()
+
+    with origin.serve(Capture) as base:
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             run(binary, base, folder, "/uneven")
             assert (folder / "file.bin").read_bytes() == origin.UNEVEN
+            plist = Path(__file__).resolve().parents[1] / "resources/Info.plist"
+            version = plistlib.loads(plist.read_bytes())["CFBundleShortVersionString"]
+            assert agents == [[f"Moro/{version} (macOS)"]], (version, agents)
         for path, tag in [
             ("/file", ""), ("/file", '"v1"'), ("/ignore", origin.ETAG),
             ("/wrong", origin.ETAG), ("/drop", ""), ("/redirect", ""),
