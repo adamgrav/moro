@@ -121,6 +121,63 @@ fn check_route_cancel(mut ui: Window, dir: str, mut vault: Vault) needs { Interf
     assert s.scanning == 0 && bus.tools.len() == 0 && bus.jobs.len() == 0
 }
 
+// A folder chosen for North must not split South's archive when the
+// checked North file has been cleared or hidden by a filter.
+fn check_parts_destination(mut ui: Window, dir: str, mut vault: Vault) needs { Interface } fails { Fault } {
+    let north = "$dir/North"
+    let south = "$dir/South"
+    io(try std.sys.Fs.create_dir(north))?
+    io(try std.sys.Fs.create_dir(south))?
+    for clear in [true, false] {
+        let bus = Bus.new()
+        defer Bus.free(move bus)
+        let db = Store.open("$dir/parts-$clear.db")?
+        defer Store.close(move db)
+        let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
+        for side in ["North", "South"] {
+            let folder = "${side}001"
+            let link = "https://mega.nz/folder/$folder#AAAAAAAAAAAAAAAAAAAAAA"
+            let parts: Vec<Item> = Vec.new()
+            for n in 1..=2 {
+                parts.push(Item { name: "Film.part0$n.rar", host: "mega.nz", path: "Set/Archive", size: 2,
+                    source: Source { id: "${side}00$n", folder: folder.clone(), key: "OldKeyOnlyForTests" } })
+            }
+            fixture_listing(mut s, bus, db, mut vault, link, move parts)?
+            s.q.organize(db, s.q.stash[s.q.stash.len() - 1].token(), side, side, true)?
+        }
+        let first = Set.new<u64>()
+        let _ = first.insert(s.q.stash[2].id)
+        assert s.q.extras(first).len() == 1 && s.q.extras(first)[0] == s.q.stash[3].id
+        s.start_saved(db, mut vault, first, south, Location.read(south)?)?
+        s.q = db.load(dir)?
+        ui.page(true)
+        ui.list.collection = "North"
+        set(ui.search, c"setStringValue:", ns("part01"))
+        ui.show(mut s)
+        ui.handle(mut s, bus, db, mut vault, PICK_MATCHES)?
+        ui.list.save_to = north.clone()
+        ui.list.root = Location.read(north)?
+        ui.show(mut s)
+        assert ui.list.picked == 1 && ui.list.checked.contains(s.q.stash[0].id)
+        if clear { ui.click(mut s, bus, db, mut vault, RESET_PICK)? }
+        ui.list.collection = "South"
+        set(ui.search, c"setStringValue:", ns("part02"))
+        ui.show(mut s)
+        assert ui.list.indices.len() == 1 && ui.list.indices[0] == 3
+        let row = for id in ui.list.tree.visible {
+            if ui.list.tree.rows[id].archive { break id }
+        } else { fail fault("Missing second part") }
+        ui.list.focus(s.q, row)
+        ui.handle(mut s, bus, db, mut vault, if clear { START_ROW } else { GET_NEW })?
+        ui.show(mut s)
+        let q = db.load(dir)?
+        assert q.jobs.len() == 2 && family(q.jobs[0], q.jobs[1]) && q.jobs[1].folder == south
+        assert q.card(q.stash[3]).destination == south && bus.jobs.len() == 0 && bus.tools.len() == 0
+        if clear { assert ui.list.save_to.is_empty() && ui.list.root.inode == 0 }
+        else { assert ui.list.save_to == north && ui.list.checked.contains(q.stash[0].id) }
+    }
+}
+
 // Undo after a repaste should check the same source, even though its
 // new row has a different ID. Neither a name nor a folder handle is
 // sufficient to identify the originally selected bookmark.
@@ -277,6 +334,7 @@ fn outline_check(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, bu
             check_stash_path(mut ui, db.load(dir)?)
             check_repaste_selection(mut ui, dir, mut vault)?
             check_route_cancel(mut ui, dir, mut vault)?
+            check_parts_destination(mut ui, dir, mut vault)?
         }
         return
     }

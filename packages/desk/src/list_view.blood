@@ -326,6 +326,10 @@ fn List.saved(mut list: List, q: Queue) {
         list.checked = move ready
         list.hidden = list.picked - shown
     }
+    if list.checked.is_empty() && !list.save_to.is_empty() {
+        list.save_to = ""
+        list.root = Location {}
+    }
 }
 
 fn List.refresh(mut list: List, q: Queue) {

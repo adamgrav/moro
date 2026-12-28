@@ -53,6 +53,15 @@ fn Window.restore_saved(mut ui: Window, mut s: Session, db: Store) needs { SQL, 
 
 fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, move chosen: Set<u64>) needs { Interface } fails { Fault } {
     if chosen.is_empty() { return }
+    // The footer destination belongs to the checked files. A row action
+    // can start an unrelated import while those checks are filtered out.
+    // Decide before expanding so approved siblings use the same folder.
+    let override = !ui.list.save_to.is_empty()
+    if override {
+        for id in chosen.items_view() {
+            if !ui.list.checked.contains(id) { override = false; break }
+        }
+    }
     let rest = s.q.extras(chosen)
     if !rest.is_empty() {
         let panel = make(c"NSAlert")
@@ -66,10 +75,9 @@ fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: 
         if decision == 1000 { for id in rest { let _ = chosen.insert(id) } }
         else if decision != 1001 { return }
     }
-    s.start_saved(db, mut vault, chosen, ui.list.save_to, ui.list.root)?
+    if override { s.start_saved(db, mut vault, chosen, ui.list.save_to, ui.list.root)? }
+    else { s.start_saved(db, mut vault, chosen, "", Location {})? }
     for id in chosen.items_view() { let _ = ui.list.checked.remove(id) }
-    ui.list.save_to = ""
-    ui.list.root = Location {}
     ui.page(false)
 }
 
