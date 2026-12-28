@@ -185,7 +185,9 @@ fn QueueSelection.jobs(pick: QueueSelection, q: Queue, resume: bool) -> Vec<u64>
         let j = q.jobs[i]
         if !pick.ids.contains(j.id) || j.removing { continue }
         if resume {
-            if j.phase != .Paused { continue }
+            // Session.control_as distinguishes a committed pause awaiting
+            // acknowledgement from a running or network-interrupted job.
+            if j.phase != .Paused && j.phase != .Busy { continue }
             if pick.owners.get_view(j.id) is .Some(scope) && held.contains(scope) {
                 if q.group_pauses.get_view(j.id) is .Some(owner) && owner == scope { jobs.push(i) }
                 continue

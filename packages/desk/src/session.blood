@@ -52,6 +52,8 @@ struct Session {
     wake: u64 = 0
     disconnected: bool = false
     sleeping: bool = false
+    // Stopping writers whose latest durable intent is to return to the queue.
+    // A route loss or explicit Resume can set it. A later Pause clears it.
     interrupted: Set<u64> = Set.new()
     request_alerts: bool = false
     awaiting_alerts: bool = false
@@ -172,7 +174,15 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
     errdefer { db.run(c"ROLLBACK") ?? () }
     for i in indices {
         let j = s.q.jobs[i].clone()
-        if (bus.stopped(j.id) && !(action == .Pause && s.interrupted.contains(j.id))) || !j.control(action) { continue }
+        if bus.stopped(j.id) {
+            // A writer stays Busy until it stops, even though its durable
+            // phase may already be Paused. A later choice wins in either
+            // direction without canceling the pending stop.
+            let returning = s.interrupted.contains(j.id)
+            if action == .Resume && !returning && j.phase == .Busy { j.phase = .Paused }
+            else if action != .Pause || !returning { continue }
+        }
+        if !j.control(action) { continue }
         if action == .Clear {
             if !s.clearable(j, held) { continue }
             db.write(j.id, "")?
@@ -194,11 +204,14 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
             let id = s.q.jobs[i].id
             if owners.get_view(id) is .Some(owner) { s.q.group_pauses.insert(id, owner.to_owned()) }
             else { let _ = s.q.group_pauses.remove(id) }
-            if action == .Pause && s.q.jobs[i].phase == .Busy {
-                let _ = s.interrupted.remove(s.q.jobs[i].id)
-                bus.interrupt(s.q.jobs[i].id)
+            if s.q.jobs[i].phase != .Busy { let _ = s.q.jobs[i].control(action) }
+            else if action == .Pause {
+                let _ = s.interrupted.remove(id)
+                bus.interrupt(id)
+            } else {
+                s.q.jobs[i].failures = 0
+                let _ = s.interrupted.insert(id)
             }
-            else { let _ = s.q.jobs[i].control(action) }
         }
     }
     s.schedule = true
@@ -214,7 +227,7 @@ fn Session.all(mut s: Session, bus: Bus, db: Store, pause: bool) needs { SQL } f
     for i in 0..s.q.jobs.len() {
         let phase = s.q.jobs[i].phase
         if (pause && s.q.jobs[i].can_hold()) ||
-            (!pause && phase == .Paused) { indices.push(i) }
+            (!pause && (phase == .Paused || phase == .Busy)) { indices.push(i) }
     }
     s.control(bus, db, indices, if pause { .Pause } else { .Resume })?
 }

@@ -73,7 +73,62 @@ fn check_interrupted_cancel(path: str) needs { Library } fails { Fault } {
     assert s.prompt.is_some() && bus.answers.len() == 0 && bus.tools.len() == 0 && bus.jobs.len() == 0
 }
 
+// A queued sibling makes Resume available while the writer is stopping.
+// Commit the newer intent now, but keep the lane until acknowledgement.
+fn check_resume_before_ack(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/resume-before-ack.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.q.prefs.parallel = 1
+    let pick = QueueSelection {}
+    for i in 0..2 {
+        let item = Item { name: "$i.bin", host: "example.net", source: Source { url: "https://example.net/resume/$i" } }
+        assert s.q.add(db, mut vault, [item])? == 1
+        let _ = pick.ids.insert(s.q.jobs[i].id)
+    }
+    let id = s.q.jobs[0].id
+    for all in [false, true] {
+        s.dispatch(bus, db, mut vault)?
+        let .Ok(task) = bus.jobs.try_recv() else { fail fault("Missing writer") }
+        assert task.id == id && bus.jobs.len() == 0
+        if all { s.all(bus, db, true)? }
+        else {
+            for j in s.q.jobs { pick.owners.insert(j.id, "parts") }
+            s.control_as(bus, db, pick.jobs(s.q, false), .Pause, pick.owners)?
+        }
+        assert db.load(path)?.jobs[0].phase == .Paused
+        pick.refresh(s.q, [0, 1])
+        assert pick.resume && s.q.jobs[0].phase == .Busy
+        if all {
+            s.all(bus, db, false)?
+            s.control(bus, db, [0], .Pause)?
+            assert !s.interrupted.contains(id) && db.load(path)?.jobs[0].phase == .Paused
+            s.all(bus, db, false)?
+        } else {
+            db.run(c"CREATE TRIGGER reject_resume BEFORE DELETE ON pause_groups BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+            assert (try s.control(bus, db, pick.jobs(s.q, true), .Resume)).is_err()
+            let restored = db.load(path)?
+            assert restored.jobs[0].phase == .Paused && restored.group_pauses.len() == 2
+            assert !s.interrupted.contains(id) && bus.stopped(id) && s.q.group_pauses.len() == 2
+            db.run(c"DROP TRIGGER reject_resume")?
+            s.control(bus, db, pick.jobs(s.q, true), .Resume)?
+            assert s.q.group_pauses.is_empty() && db.load(path)?.group_pauses.is_empty()
+        }
+        s.dispatch(bus, db, mut vault)?
+        assert bus.stopped(id) && s.writers.contains(id) && bus.jobs.len() == 0
+        assert db.load(path)?.jobs[0].phase == .Queued && s.q.jobs[1].phase == .Queued
+        s.apply(bus, db, mut vault, .Problem { id, issue: canceled() })?
+        assert s.q.jobs[0].phase == .Queued && !bus.stopped(id) && s.writers.is_empty()
+    }
+    s.q.jobs[0].stage.discard()
+}
+
 fn check_connections(path: str) needs { Library } fails { Fault } {
+    check_resume_before_ack(path)?
     check_late_remove(path)?
     check_interrupted_cancel(path)?
     let db = Store.open("$path/access.db")?
