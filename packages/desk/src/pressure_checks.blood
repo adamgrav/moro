@@ -91,6 +91,31 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     assert s.writers.is_empty() && s.wake == disk_deadline
     s.forget(bus, db, 1)?
 
+    // A worker can report a real server delay after SQLite freezes.
+    // Recovery may also discover a missing partial. Both facts have to
+    // survive reload, including the user's explicit Start Over choice.
+    assert s.q.add(db, mut vault, [items[1].clone()])? == 1
+    s.schedule = true
+    s.tick(bus, db, mut vault)?
+    let damaged = s.q.jobs[1].id
+    assert s.writers.contains(damaged)
+    s.freeze(bus, fault("Queue unavailable"))
+    s.q.jobs[1].stage.discard()
+    tell(bus.updates, .Problem { id: damaged, issue: Fault { message: "Later", wait: 1800, retry: true } })
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    let missing = db.load(path)?.jobs[1].clone()
+    assert missing.damaged() && missing.issue.contains("missing")
+    assert missing.after > seconds() + 1700
+    let retry = missing.clone()
+    assert retry.control(.Resume) && retry.phase == .Waiting && retry.after == missing.after
+    s.start_over(db, 1)?
+    let held = db.load(path)?.jobs[1].clone()
+    assert held.phase == .Waiting && held.wait_reason == .Provider && held.after == missing.after
+    s.tick(bus, db, mut vault)?
+    assert s.writers.is_empty() && s.wake == held.after
+    s.forget(bus, db, 1)?
+
     // Suspend storage after a successful manual pause but before the
     // worker's Retry-After reaches the queue. Restore both decisions.
     assert s.q.add(db, mut vault, [items[1].clone()])? == 1

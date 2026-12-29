@@ -65,9 +65,20 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
     restored.recover(db)?
     for j in mut restored.jobs {
         let paused = j.phase == .Paused
-        if !paused && j.phase != .Queued && j.phase != .Waiting { continue }
+        if j.phase == .Done || j.removing { continue }
         let .Some(i) = s.q.find(j.id) else { continue }
         let old = s.q.jobs[i]
+        // A changed file remains a manual recovery decision. Keep the
+        // provider deadline alongside that error, never auto-start it.
+        if j.phase == .Failed {
+            if old.wait_reason == .Provider && old.after > j.after {
+                j.after = old.after
+                if j.wait_reason != .Partial { j.wait_reason = .Provider }
+                db.save(j)?
+            }
+            continue
+        }
+        if !paused && j.phase != .Queued && j.phase != .Waiting { continue }
         if (old.wait_reason == .Provider || (!paused && old.local_wait())) && old.after > j.after {
             j.after = old.after
             j.issue = old.issue.clone()

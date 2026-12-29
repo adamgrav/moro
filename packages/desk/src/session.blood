@@ -119,6 +119,12 @@ fn Job.control(mut j: Job, action: Control) -> bool {
         j.phase = .Queued
         j.failures = 0
     }
+    // A failed partial can also carry a server delay recovered after a
+    // journal outage. Retry and Start Over must both observe it.
+    if j.wait_reason == .Partial && j.after != 0 {
+        j.wait_reason = .Provider
+        j.issue = "Waiting for the server"
+    }
     if j.wait_reason == .Provider && j.after != 0 {
         if action != .Pause { j.phase = .Waiting }
     } else {
