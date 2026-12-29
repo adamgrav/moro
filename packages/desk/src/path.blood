@@ -1,0 +1,101 @@
+namespace desk
+
+// Environment preserves 0.6 behavior on existing rows. The experiment
+// accepts only an explicit direct path or one unauthenticated local proxy.
+// It cannot store a URL, a password, or a list of alternative exits.
+@derive(std.Json, Copy, Eq)
+enum PathKind { Environment, Direct, Connect, Socks5h }
+
+@derive(std.Json, Copy, Eq)
+struct DownloadPath {
+    kind: PathKind = .Environment
+    port: u64 = 0
+}
+
+fn DownloadPath.required(path: DownloadPath) -> bool {
+    path.kind == .Connect || path.kind == .Socks5h
+}
+
+fn DownloadPath.valid(path: DownloadPath) -> bool {
+    if path.required() { path.port > 0 && path.port <= 65535 } else { path.port == 0 }
+}
+
+fn DownloadPath.parse(spec: str) -> Option<DownloadPath> {
+    if spec == "direct" { return .Some(DownloadPath { kind: .Direct }) }
+    let kind: PathKind = if spec.starts_with("connect:") { .Connect }
+        else if spec.starts_with("socks5h:") { .Socks5h }
+        else { return .None }
+    let port = std.num.parse_u64(spec[8..]) ?? return .None
+    if port == 0 || port > 65535 || spec[8..] != "$port" { return .None }
+    .Some(DownloadPath { kind, port })
+}
+
+fn DownloadPath.open_pool(path: DownloadPath) -> u64 needs { Curl } fails { Fault } {
+    if !path.valid() { fail missing_path() }
+    let mode: i32 = match path.kind {
+        .Environment => 0
+        .Direct => 1
+        .Connect => 2
+        .Socks5h => 3
+    }
+    let raw = Curl.open(mode, path.port)
+    if raw == 0 { fail fault("Couldn't open a network connection") }
+    raw
+}
+
+fn missing_path() -> Fault {
+    Fault { message: "This download needs its original proxy", reason: .Proxy }
+}
+
+fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
+    if count >= -1 { return }
+    let code = Curl.proxy_failure(w.raw)
+    if code == 0 { return }
+    let message = match code {
+        -1 => "Couldn't connect through the proxy"
+        407 => "Proxy authentication is required"
+        _ => "Proxy refused the connection (HTTP $code)"
+    }
+    fail Fault { message, retry: code < 0 || code == 408 || code >= 500, reason: .Proxy }
+}
+
+// Changes apply only to future additions. An already-running attempt
+// always keeps its snapshot. The independent generation invalidates hints
+// even when the user switches back to the same endpoint.
+fn Session.default_path(mut s: Session, path: DownloadPath) fails { Fault } {
+    if !path.valid() { fail missing_path() }
+    if path == s.q.path { return }
+    s.q.path = path
+    s.route += 1
+    s.stream_hint = moro.StreamHint {}
+    s.schedule = true
+}
+
+// Explicit test-host action only. Wait for worker acknowledgement before
+// changing a binding. Do not lose a partial, an ID or a provider deadline.
+fn Session.bind_path(mut s: Session, db: Store, i: u64, path: DownloadPath) needs { SQL } fails { Fault } {
+    let j = s.q.jobs[i].clone()
+    if !path.valid() || (path.required() && path != s.q.path) { fail missing_path() }
+    if s.writers.contains(j.id) || j.removing || j.phase == .Busy || j.phase == .Publishing || j.phase == .Done {
+        fail fault("Wait for this download to stop")
+    }
+    if j.path == path { return }
+    j.path = path
+    db.save(j)?
+    s.q.jobs[i] = move j
+    s.route += 1
+    s.stream_hint = moro.StreamHint {}
+    s.changed = true
+    s.schedule = true
+}
+
+// The isolated lab host reads a single short setting at launch. No URLs,
+// arbitrary addresses or credentials are accepted. The standard desktop
+// host never reads this file. Existing proxy-bound jobs still fail closed.
+fn lab_path(folder: str) -> DownloadPath needs { std.sys.Fs, Disk } fails { Fault } {
+    let path = "$folder/DownloadPath"
+    if absent(path) { return DownloadPath { kind: .Direct } }
+    let bytes = io(try std.sys.Fs.read_regular_bounded_nofollow(path, 32))?
+    let spec = bytes.to_str() ?? fail fault("Invalid lab route")
+    DownloadPath.parse(spec.trim()) ?? fail fault("Invalid lab route")
+}

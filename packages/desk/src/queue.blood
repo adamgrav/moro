@@ -123,7 +123,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         let collection = if !item.collection.is_empty() { item.collection.clone() }
             else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
-        fresh.push(Job { id, sealed, collection, cleanup: q.prefs.trash_archives, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
+        fresh.push(Job { id, sealed, collection, path: q.path, cleanup: q.prefs.trash_archives, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
             size: item.size, group: item.path.clone(), folder: path, root: place })
         id += 1
     }
@@ -323,7 +323,7 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     if problem.required != 0 { job.size = problem.required }
     job.phase = .Failed
     job.after = 0
-    job.wait_reason = if problem.reason == .Partial { .Partial } else { .Other }
+    job.wait_reason = if problem.reason == .Partial || problem.reason == .Proxy { problem.reason } else { .Other }
     if !problem.retry { return }
     // Keep an explicit server deadline even when automatic retries are
     // exhausted. A manual retry should still honor the response.

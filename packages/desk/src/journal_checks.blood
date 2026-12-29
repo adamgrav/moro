@@ -213,6 +213,7 @@ fn check_permissions() needs { Disk } fails { Fault } {
 
 fn journal_checks(path: str) needs { Library } fails { Fault } {
     check_permissions()?
+    check_path_queue(path)?
     check_busy_ranks(path)?
     for names in [["Foo.part1.rar", "Foo.r00"], ["Foo.zip", "Foo.zip.002"]] {
         let parts: Vec<Part> = Vec.new()

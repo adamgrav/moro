@@ -1,0 +1,174 @@
+namespace desk
+
+// Loopback only. No file names, URLs, credentials or arbitrary proxy
+// addresses on the command line. The key belongs to a generated fixture.
+fn check_path(base: str, folder: str, args: [str]) needs { Transfer, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    if args.len() < 5 { fail fault("Missing scenario path") }
+    let scenario = args[3]
+    let port = std.num.parse_u64(base["http://127.0.0.1:".len()..]) ?? fail fault("Invalid port")
+    if port == 0 || port > 65535 { fail fault("Invalid port") }
+    let url = if scenario == "name" { "http://media.moro.invalid:$port" }
+        else if scenario == "tls" { "https://127.0.0.1:$port" } else { base.clone() }
+    let cache = MegaConnections {}
+    defer MegaConnections.close(move cache)
+    let item = Source {}
+    if scenario.starts_with("mega") {
+        let path = std.sys.Fs.read_text("$folder/key") ?? fail bad_key()
+        let .Some(share) = moro.share(path) else { fail bad_key() }
+        item = Source { id: share.handle.clone(), key: share.key.clone() }
+    }
+    let retry = scenario.ends_with("-resume") || scenario.ends_with("-corrupt")
+    let runs = if retry { 1 } else { args.len() - 4 }
+    for i in 0..runs {
+        let stage = Stage.make(folder)?
+        defer stage.discard()
+        let attempts: u64 = if retry { 2 } else { 1 }
+        for attempt in 0..attempts {
+            let path = DownloadPath.parse(args[4 + i + attempt]) ?? fail missing_path()
+            let before = std.sys.Clock.now()
+            let limit = scenario == "cancel" || scenario == "mega-cancel"
+            let result = if scenario.starts_with("mega") {
+                let fetch = Fetch { id: i + 1, source: item.clone(), stage: stage.clone(), path, plan: RangePlan {} }
+                try cache.download(base, fetch, { _ => Permit { stopped: limit && std.sys.Clock.now() - before >= 160000000 } }, { _, _ => () })
+            } else {
+                try fetch_http("$url/file", stage, path, { _ => Permit { stopped: limit && std.sys.Clock.now() - before >= 160000000 } }, { _, _ => () })
+            }
+            match move result {
+                .Err(issue) => {
+                    let elapsed = (std.sys.Clock.now() - before) / 1000000
+                    if retry && attempt == 0 && issue.reason == .Transport && issue.retry {
+                        let prefix = io(try std.sys.Fs.lstat("${stage.dir}/partial"))?.len
+                        assert prefix > 0
+                        io(try std.sys.Stdio.write_out("kept $prefix\n"))?
+                        if scenario.ends_with("-corrupt") {
+                            let fd = stage.open()?
+                            defer std.sys.Fs.close_quiet(move fd)
+                            write_block(fd, 0, std.bytes.of_str("changed"))?
+                        }
+                        continue
+                    }
+                    if issue.quota { fail fault("Quota ${issue.wait}") }
+                    if issue.provider_wait() { fail fault("Retry ${issue.wait}") }
+                    if issue.reason == .Proxy { fail fault("Proxy ${issue.retry} ${issue.message}") }
+                    if issue.canceled { fail fault("Canceled $elapsed") }
+                    fail issue
+                }
+                .Ok(receipt) => {
+                    if retry && attempt == 0 { fail fault("Expected interruption") }
+                    if !stage.publish("$folder/test-$i.bin", receipt.size)? { fail fault("Name conflict") }
+                    break
+                }
+            }
+        }
+    }
+}
+
+// Exercise real workers, including hard interruption after checkpointing.
+// Python owns the disposable directory, test key, origins and kill boundary.
+fn exercise_path(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    s.default_path(lab_path(dir)?)?
+    if mode == "path-inspect" {
+        s.inspect(bus, db, mut vault, std.sys.Fs.read_text("$dir/links") ?? fail bad_key(), true, 0)?
+    } else if s.q.jobs.is_empty() {
+        let item = Item { name: "sample.bin", source: Source { url: "$base/file" }, host: "127.0.0.1" }
+        assert s.q.add(db, mut vault, [item])? == 1
+        s.schedule = true
+    } else {
+        assert s.q.jobs.len() == 1 && s.q.jobs[0].bytes >= 1048576 && s.q.jobs[0].path.required()
+        if mode == "path-recover" {
+            assert s.q.jobs[0].phase == .Failed && s.q.jobs[0].wait_reason == .Proxy
+            s.control(bus, db, [0], .Resume)?
+        }
+    }
+    let start = std.sys.Clock.now()
+    let removed = false
+    loop {
+        if std.sys.Clock.now() - start > 10000000000 { fail fault("Path exercise stalled") }
+        s.tick(bus, db, mut vault)?
+        if s.result is .Some(batch) {
+            assert mode == "path-inspect" && batch.errors.is_empty() && s.q.add(db, mut vault, batch.items)? == 1
+            s.schedule = true
+            s.result = .None
+        }
+        if removed && s.writers.is_empty() {
+            assert s.q.jobs.is_empty() && db.load(dir)?.jobs.is_empty()
+            s.tick(bus, db, mut vault)?
+            assert s.writers.is_empty() && bus.jobs.len() == 0
+            return
+        }
+        if !s.q.jobs.is_empty() {
+            let job = s.q.jobs[0]
+            if mode == "path-blocked" {
+                assert job.phase == .Failed && job.wait_reason == .Proxy && job.issue.contains("original proxy")
+                assert s.writers.is_empty() && db.load(dir)?.jobs[0].path == job.path
+                return
+            }
+            if job.phase == .Failed { fail fault(job.issue) }
+            if job.phase == .Done {
+                assert mode == "path-recover" || mode == "path-inspect"
+                assert db.load(dir)?.jobs[0].phase == .Done
+                return
+            }
+            if !removed && mode == "path-remove" && job.phase == .Busy &&
+                present("${job.stage.dir}/partial") is .Some(stat) && stat.len >= 1048576 {
+                let id = job.id
+                s.control(bus, db, [0], .Pause)?
+                s.control(bus, db, [0], .Resume)?
+                assert s.interrupted.contains(id) && s.writers.contains(id) && bus.stopped(id)
+                assert (try s.bind_path(db, 0, DownloadPath { kind: .Direct })).is_err()
+                s.remove_group(bus, db, [0])?
+                assert db.load(dir)?.jobs[0].removing
+                removed = true
+            }
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+fn check_path_queue(dir: str) needs { Library } fails { Fault } {
+    let db = Store.open("$dir/path.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
+    let proxy = DownloadPath { kind: .Connect, port: 3128 }
+    let direct = DownloadPath { kind: .Direct }
+    let sample = Item { source: Source { url: "https://example.net/path-old" }, host: "example.net", name: "old.bin" }
+    assert s.q.add(db, mut vault, [sample])? == 1
+    s.control(bus, db, [0], .Pause)?
+    db.run(c"UPDATE queue SET payload=json_remove(payload,'$.path') WHERE id>0")?
+    s.reload(db)?
+    assert s.q.jobs[0].phase == .Paused && s.q.jobs[0].path.kind == .Environment
+    let j = s.q.jobs[0].clone()
+    s.default_path(proxy)?
+    let newer = Item { source: Source { url: "https://example.net/path-new" }, host: "example.net", name: "new.bin" }
+    assert s.q.add(db, mut vault, [newer])? == 1
+    s.q.failed(db, 1, Fault { message: "Later", retry: true, wait: 1800 })?
+    let limit = s.q.jobs[1].after
+    let tag = s.q.jobs[1].fingerprint.clone()
+    let generation = s.route
+    s.stream_hint = moro.stream_hint("https://example.net", generation, 1, 20000000, 300000) ?? fail fault("Missing hint")
+    s.default_path(direct)?
+    assert s.route > generation && s.stream_hint.route == 0
+    s.reload(db)?
+    assert s.q.path == direct && s.q.jobs[1].path == proxy
+    assert s.q.jobs[0].id == j.id && s.q.jobs[0].phase == .Paused && s.q.jobs[0].path.kind == .Environment
+    assert s.q.jobs[0].sealed == j.sealed && s.q.jobs[0].folder == j.folder
+    assert s.q.jobs[1].after == limit && s.q.jobs[1].fingerprint == tag
+    db.run(c"CREATE TRIGGER reject_path BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    assert (try s.bind_path(db, 1, direct)).is_err()
+    assert s.q.jobs[1].path == proxy && db.load(dir)?.jobs[1].path == proxy
+    db.run(c"DROP TRIGGER reject_path")?
+    s.bind_path(db, 1, direct)?
+    s.control(bus, db, [1], .Resume)?
+    s.network(bus, Connection { changed_route: true })
+    s.dispatch(bus, db, mut vault)?
+    assert bus.jobs.len() == 0 && s.writers.is_empty()
+    assert db.load(dir)?.jobs[1].path == direct && s.q.jobs[1].after == limit
+    assert s.q.jobs[1].wait_reason == .Provider && s.wake == limit
+    db.run(c"UPDATE queue SET payload=json_set(payload,'$.path.port',65536) WHERE id>0")?
+    assert (try db.load(dir)).is_err()
+}

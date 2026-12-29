@@ -302,6 +302,12 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
             if s.q.jobs[i].phase == .Done && s.q.jobs[i].pending { s.pending.push(s.q.jobs[i].id) }
             if s.q.jobs[i].phase != .Queued { s.schedule = true; continue }
         }
+        let path = s.q.jobs[i].path
+        if path.required() && path != s.q.path {
+            s.failed(db, i, missing_path())?
+            s.schedule = true
+            continue
+        }
         let source = match move (try s.q.jobs[i].prepare(db, mut vault)) {
             .Ok(value) => value
             .Err(issue) => {
@@ -316,8 +322,8 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         if job.host == "mega.nz" && s.q.prefs.mega_after != 0 { s.q.quota_probe = job.id }
         let _ = s.writers.insert(job.id)
         let plan = RangePlan { files, route: s.route }
-        if !source.id.is_empty() { plan.hint = s.stream_hint.clone() }
-        let _ = bus.jobs.send(Fetch { id: job.id, source, stage: job.stage.clone(), plan })
+        if !source.id.is_empty() && path == s.q.path { plan.hint = s.stream_hint.clone() }
+        let _ = bus.jobs.send(Fetch { id: job.id, path, source, stage: job.stage.clone(), plan })
     }
     for job in s.q.jobs {
         if job.phase != .Queued && job.phase != .Waiting { continue }
@@ -354,18 +360,23 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 return
             }
             s.q.history.insert(s.q.jobs[i].fingerprint.clone(), s.q.jobs[i].finished)
-            if receipt.hint is .Some(hint) && hint.route == s.route { s.stream_hint = hint.clone() }
+            if receipt.hint is .Some(hint) && hint.route == s.route && s.q.jobs[i].path == s.q.path { s.stream_hint = hint.clone() }
             if s.q.jobs[i].pending { s.pending.push(id) }
             else if s.q.awaited(i) is .Some(waiting) { s.pending.push(waiting) }
             else { s.outcome(.Saved) }
         }
         .Problem { id, issue } => {
-            if s.q.find(id) is .Some(i) && s.q.jobs[i].host == "mega.nz" { s.stream_hint = moro.StreamHint {} }
+            // A late worker can still impose a provider wait. Only
+            // feedback from this path can affect its throughput estimate.
+            if (issue.generation ?? s.route) == s.route && s.q.find(id) is .Some(i) &&
+                s.q.jobs[i].host == "mega.nz" && s.q.jobs[i].path == s.q.path {
+                s.stream_hint = moro.StreamHint {}
+            }
             if issue.quota {
                 s.q.quota_probe = 0
                 s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)
             }
-            if !issue.canceled && issue.reason != .Transport { s.continue_result(bus, id) }
+            if !issue.canceled && issue.reason != .Transport && issue.reason != .Proxy { s.continue_result(bus, id) }
             // A reply already in flight can carry Retry-After even when
             // Pause or Remove has just been committed. Record the wait
             // before the acknowledgement saves the paused row.

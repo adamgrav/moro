@@ -52,6 +52,7 @@ fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, mega_api: bool, stopped: () -> b
     loop {
         if stopped() { fail canceled() }
         let count = w.next(mut buf)
+        w.check_proxy(count)?
         let code = w.status()
         if code >= 400 {
             if mega_api { fail mega_error(w, code) }
@@ -92,12 +93,13 @@ fn write_block(fd: std.os.Fd, offset: u64, block: [u8]) needs { Disk, std.sys.Fs
 }
 
 fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
-    fetch_http(url, stage, { _ => Permit { stopped: stopped() } }, progress)?
+    fetch_http(url, stage, DownloadPath {}, { _ => Permit { stopped: stopped() } }, progress)?
 }
 
 fn Wire.read_payload(w: Wire, mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
         let count = w.payload(mut buf, check)?
+        w.check_proxy(count)?
         // A terminal response is actionable before its optional error body.
         // Leave 416 to the validator-aware retry decision in fetch_http.
         let code = w.status()
@@ -107,7 +109,7 @@ fn Wire.read_payload(w: Wire, mut buf: std.bytes.Bytes, check: Claim -> Permit) 
     }
 }
 
-fn fetch_http(url: str, stage: Stage, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
+fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
     let fd = stage.open()?
     defer std.sys.Fs.close_quiet(move fd)
     let checkpoint = "${stage.dir}/validator"
@@ -116,7 +118,7 @@ fn fetch_http(url: str, stage: Stage, check: Claim -> Permit, progress: (u64, u6
     let crc = previous.checksum
     let bytes = previous.saved
     let validator = moro.strong_tag(previous.tag)
-    let wire = Wire.open()?
+    let wire = Wire.via(path)?
     defer Wire.close(move wire)
     let buf = std.bytes.Bytes.zeroed(WINDOW)
     let resume = bytes > 0 && !validator.is_empty()

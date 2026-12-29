@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -18,6 +19,8 @@ typedef struct {
     uint64_t deadline;
     int running;
     size_t read_limit;
+    int path;
+    char proxy[48];
 } Pool;
 
 static uint64_t now_ms(void) {
@@ -162,9 +165,21 @@ static Stream *make_stream(Pool *pool, size_t capacity) {
     return s;
 }
 
-Stream *moro_net_new(void) {
+// The choice belongs to the pool. A peer can never escape its parent
+// through a reset, a redirect or a cached connection. No account data or
+// caller-supplied URLs are accepted by the proxy adapter.
+enum { INHERIT, DIRECT, CONNECT, SOCKS5H };
+Stream *moro_net_new(int path, uint64_t port) {
+    if (path < INHERIT || path > SOCKS5H || port > 65535 ||
+        (path >= CONNECT) != (port != 0)) return NULL;
     Pool *pool = calloc(1, sizeof(*pool));
     if (!pool) return NULL;
+    pool->path = path;
+    if (path >= CONNECT) {
+        const char *scheme = path == CONNECT ? "http" : "socks5h";
+        int n = snprintf(pool->proxy, sizeof(pool->proxy), "%s://127.0.0.1:%u", scheme, (unsigned)port);
+        if (n <= 0 || (size_t)n >= sizeof(pool->proxy)) { free(pool); return NULL; }
+    }
     pool->multi = curl_multi_init();
     if (!pool->multi) { free(pool); return NULL; }
     // Separate connections for concurrent streams, even on HTTP/2 hosts.
@@ -193,6 +208,14 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
                    const char *post, int follow, int cookies, int secure) {
     detach(s);
     s->headers_complete = s->done = s->paused = s->used = s->head = 0;
+    if (s->pool->path == DIRECT) {
+        SET(PROXY, "");
+    } else if (s->pool->path >= CONNECT) {
+        SET(PROXY, s->pool->proxy);
+        SET(NOPROXY, "");
+        SET(PROXYTYPE, s->pool->path == CONNECT ? (long)CURLPROXY_HTTP : (long)CURLPROXY_SOCKS5_HOSTNAME);
+        if (s->pool->path == CONNECT) { SET(HTTPPROXYTUNNEL, 1L); }
+    }
     SET(URL, url);
     SET(PRIVATE, s);
     SET(PROTOCOLS_STR, secure ? "https" : "http,https");
@@ -280,6 +303,31 @@ const char *moro_net_endpoint(Stream *s) {
     char *url = NULL;
     if (curl_easy_getinfo(s->easy, CURLINFO_EFFECTIVE_URL, &url)) return NULL;
     return url;
+}
+
+// Origin and CONNECT codes are separate namespaces. A proxy-generated
+// 429 or 509 cannot impose a provider wait. Check only on a failed pump.
+long moro_net_proxy_failure(Stream *s) {
+    long reply = 0;
+    curl_easy_getinfo(s->easy, CURLINFO_HTTP_CONNECTCODE, &reply);
+    if (reply > 0 && (reply < 200 || reply >= 300)) return reply;
+    if (s->pool->path < CONNECT || s->done > -1000) return 0;
+    switch (-s->done - 1000) {
+        case CURLE_COULDNT_RESOLVE_PROXY:
+        case CURLE_COULDNT_CONNECT:
+        case CURLE_PROXY:
+            return -1;
+        case CURLE_RECV_ERROR:
+        case CURLE_SEND_ERROR:
+        case CURLE_GOT_NOTHING:
+        case CURLE_OPERATION_TIMEDOUT: {
+            curl_off_t ready = 0;
+            curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &ready);
+            if (!reply && !ready) return -1;
+            return 0;
+        }
+        default: return 0;
+    }
 }
 
 long moro_net_status(Stream *s) {

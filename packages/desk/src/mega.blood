@@ -136,7 +136,7 @@ fn transfer_mega(api: str, source: Source, stage: Stage, plan: RangePlan, stoppe
 // Only MEGA requests share this worker-local connection cache. Open a new
 // request handle and obtain a fresh ticket per file. No web or inspection
 // stream, cookie jar or queued request belongs to this pool.
-linear struct MegaConnections { root: u64 = 0, route: u64 = 0 }
+linear struct MegaConnections { root: u64 = 0, route: u64 = 0, path: DownloadPath = DownloadPath {} }
 
 fn MegaConnections.close(move c: MegaConnections) needs { Curl } {
     let MegaConnections { root, .. } = move c
@@ -149,11 +149,12 @@ fn MegaConnections.reset(mut c: MegaConnections) needs { Curl } {
 }
 
 fn MegaConnections.download(mut c: MegaConnections, api: str, job: Fetch, check: Claim -> Permit, progress: (u64, u64) -> ()) -> Receipt needs { Transfer } fails { Fault } {
-    if c.route != job.plan.route { c.reset(); c.route = job.plan.route }
-    if c.root == 0 {
-        c.root = Curl.open()
-        if c.root == 0 { fail fault("Couldn't open a network connection") }
+    if c.route != job.plan.route || c.path != job.path {
+        c.reset()
+        c.route = job.plan.route
+        c.path = job.path
     }
+    if c.root == 0 { c.root = job.path.open_pool()? }
     errdefer c.reset()
     let raw = Curl.peer(c.root, WINDOW)
     if raw == 0 { fail fault("Couldn't open another network stream") }

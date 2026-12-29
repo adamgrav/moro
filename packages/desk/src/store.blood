@@ -18,11 +18,12 @@ pub shareable extern service SQL {
 enum Phase { Queued, Busy, Paused, Waiting, Publishing, Done, Failed }
 
 @derive(std.Json, Copy, Eq)
-enum WaitReason { Other, Transport, Provider, Volume, Storage, Writer, Partial }
+enum WaitReason { Other, Transport, Provider, Volume, Storage, Writer, Partial, Proxy }
 
 @derive(std.Json)
 struct Job {
     id: u64
+    path: DownloadPath = DownloadPath {}
     name: str
     host: str
     group: str = ""
@@ -78,6 +79,7 @@ struct Prefs {
 }
 
 struct Queue {
+    path: DownloadPath = DownloadPath {}
     prefs: Prefs
     quota_probe: u64 = 0
     jobs: Vec<Job>
@@ -187,7 +189,7 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
             q.prefs.wait_stamp = .None
         } else {
             let record = std.json.decode<Job>(json) ?? fail bad
-            if id < 0 || record.id != id.to_u64() { fail bad }
+            if id < 0 || record.id != id.to_u64() || !record.path.valid() { fail bad }
             record.after = db.clock.restore(record.after, record.wait_stamp)
             record.wait_stamp = .None
             // A deferred extraction can still name a member removed from

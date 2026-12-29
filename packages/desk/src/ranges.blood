@@ -85,6 +85,7 @@ fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, check
             if !r.primed { r.prime(streams, 0)? }
             continue
         }
+        streams[r.current].check_proxy(result)?
         let count = read_result(result)?
         let status = streams[r.current].status()
         if status != 200 && status != 206 { fail mega_error(streams[r.current], status) }

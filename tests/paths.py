@@ -1,0 +1,392 @@
+"""Instrument the *same* local response behind three paths. No socket forwards traffic."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+from mega import File
+from origin import _Handler, ThreadingHTTPServer, UNEVEN, ETAG
+
+PREFIX = 195147
+MIB = 1024**2
+
+
+def take(sock, n):
+    result = b""
+    while len(result) < n:
+        part = sock.recv(n - len(result))
+        if not part:
+            raise ConnectionResetError
+        result += part
+    return result
+
+
+def handshake(sock, state, path):
+    # This fixture never connects to any requested host. It terminates a
+    # single tunnel in-process with either HTTP or a self-signed TLS test.
+    if path == "connect":
+        header = b""
+        while not header.endswith(b"\r\n\r\n"):
+            header += take(sock, 1)
+            assert len(header) < 4096
+        line = header.split(b"\r\n")[0]
+        assert line == f"CONNECT {state.host}:{state.port} HTTP/1.1".encode(), line
+        assert b"authorization:" not in header.lower() and b"if-range:" not in header.lower()
+        state.handshakes.append((path, state.host))
+        if state.mode == "stall-proxy":
+            state.release.wait(5)
+            return False
+        if state.refuse:
+            sock.sendall(f"HTTP/1.1 {state.refuse} No\r\nRetry-After: 9999\r\nContent-Length: 0\r\n\r\n".encode())
+            return False
+        sock.sendall(b"HTTP/1.1 200 Established\r\nRetry-After: 9999\r\n\r\n")
+    else:
+        version, length = take(sock, 2)
+        assert version == 5 and 0 in take(sock, length)
+        sock.sendall(b"\x05\x00")
+        assert take(sock, 3) == b"\x05\x01\x00"
+        addr_type = take(sock, 1)[0]
+        if addr_type == 3:
+            name = take(sock, take(sock, 1)[0]).decode("ascii")
+        else:
+            assert addr_type == 1
+            name = socket.inet_ntoa(take(sock, 4))
+        assert name == state.host and int.from_bytes(take(sock, 2), "big") == state.port
+        state.handshakes.append((path, name))
+        sock.sendall(bytes([5, int(bool(state.refuse)), 0, 1, 127, 0, 0, 1, 0, 0]))
+        if state.refuse:
+            return False
+    return True
+
+
+@contextlib.contextmanager
+def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1"):
+    state = SimpleNamespace(mode=mode, transfer=[], handshakes=[], failures=[], release=threading.Event(),
+                            host=host, refuse=refuse, seq=0, drop=False, transferred=0)
+    lock = threading.Lock()
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 24
+
+        def handle_error(self, request, client_address):
+            state.failures.append(str(sys.exc_info()[1]))
+
+    class Handler(_Handler):
+        def setup(self):
+            self.route = self.server.label
+            self.request.settimeout(6)
+            self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self.route != "direct" and not handshake(self.request, state, self.route):
+                raise ConnectionResetError
+            if tls:
+                self.request = tls.wrap_socket(self.request, server_side=True)
+            with lock:
+                state.seq += 1
+                self.sequence = state.seq
+            super().setup()
+
+        def __init__(self, *args):
+            with contextlib.suppress(ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ssl.SSLError):
+                super().__init__(*args)
+
+        def record(self, name):
+            assert not self.headers.get("Proxy-Authorization") and not self.headers.get("Authorization")
+            assert self.headers["Host"] == f"{state.host}:{state.port}"
+            state.transfer.append((self.route, name, self.sequence, self.headers.get("Range")))
+
+        def do_POST(self):
+            assert self.path.startswith("/cs?id=")
+            entry, = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if mode == "inspect" and "g" not in entry:
+                self.record("inspect")
+                data = [{"at": file.attr, "s": len(file.data)}]
+                return self._send(200, {}, json.dumps(data).encode())
+            assert entry["a"] == "g" and entry["g"] == 1 and entry["ssl"] == 2
+            assert not self.headers.get("Cookie")
+            self.record("ticket")
+            result = [{"at": file.attr, "s": len(file.data), "g": base + "/storage"}]
+            self._send(200, {"Set-Cookie": "synthetic=session; Path=/"}, json.dumps(result).encode())
+
+        def do_GET(self):
+            self.record(self.path)
+            if delay:
+                time.sleep(delay)
+            if mode == "stall":
+                state.release.wait(5)
+                return
+            if mode == "redirect" and self.path == "/file":
+                return self._send(302, {"Location": "/other", "Retry-After": "888"})
+            if mode.startswith("error-"):
+                return self._send(int(mode[6:]), {"Retry-After": "72", "X-MEGA-Time-Left": "115"})
+            if file:
+                assert self.path.startswith("/storage/")
+                assert not self.headers.get("Content-Type") and not self.headers.get("Cookie")
+                lo, hi = map(int, self.path.rsplit("/", 1)[1].split("-"))
+                assert 0 <= lo <= hi < len(file.data)
+                payload = file.content[lo:hi + 1]
+                if mode == "drop" and lo == 0:
+                    with lock:
+                        if not state.drop:
+                            state.drop = True
+                            return self.cut(payload, {})
+                return self._send(200, {}, payload)
+            assert self.path in ["/file", "/other"]
+            if mode == "checkpoint":
+                if self.headers.get("Range"):
+                    assert self.headers["If-Range"] == ETAG
+                    start = int(self.headers["Range"][6:-1])
+                    assert MIB <= start < len(UNEVEN)
+                    return self._send(206, {"ETag": ETAG, "Content-Range": f"bytes {start}-{len(UNEVEN)-1}/{len(UNEVEN)}"},
+                                      UNEVEN[start:])
+                self._send(200, {"ETag": ETAG}, UNEVEN[:MIB + 311139], length=len(UNEVEN))
+                state.release.wait(8)
+                return
+            if mode in ["drop", "reject-range", "changed"]:
+                if not state.drop:
+                    state.drop = True
+                    return self.cut(UNEVEN, {"ETag": ETAG})
+                if self.headers.get("Range"):
+                    assert self.headers.get("If-Range") == ETAG
+                    assert self.headers["Range"] == f"bytes={PREFIX}-"
+                    if mode == "reject-range":
+                        return self._send(416, {"Content-Range": f"bytes */{len(UNEVEN)}"})
+                    if mode == "changed":
+                        return self._send(200, {"ETag": '"next"'}, b"replacement")
+                    return self._send(206, {"ETag": ETAG, "Content-Range": f"bytes {PREFIX}-{len(UNEVEN)-1}/{len(UNEVEN)}"},
+                                      UNEVEN[PREFIX:])
+                assert mode == "reject-range"
+            self._send(200, {"ETag": ETAG}, UNEVEN)
+
+        def cut(self, data, headers):
+            self.close_connection = True
+            self._send(200, headers, data[:PREFIX], length=len(data))
+            self.connection.shutdown(socket.SHUT_WR)
+
+    with contextlib.ExitStack() as stack:
+        state.paths = {}
+        for label in ["direct", "connect", "socks5h"]:
+            server = stack.enter_context(Server(("127.0.0.1", 0), Handler))
+            server.label = label
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            if label == "direct":
+                state.port = server.server_port
+                base = f"http://127.0.0.1:{state.port}"
+                state.base = base
+                state.paths[label] = "direct"
+            else:
+                state.paths[label] = f"{label}:{server.server_port}"
+        try:
+            yield state
+        finally:
+            state.release.set()
+    assert not state.failures, state.failures
+
+
+def run(binary, s, kind, paths, *, err="", file=None, changed=False):
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        if file:
+            (folder / "key").write_text("/file/xxxxxxxx#" + file.key)
+        updates = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        # Hostile environment. Direct must ignore proxy variables, an
+        # explicit tunnel must ignore both bypass variables.
+        updates.update(http_proxy="http://127.0.0.1:1", https_proxy="http://127.0.0.1:1",
+                       ALL_PROXY="http://127.0.0.1:1")
+        if "direct" not in paths or paths[0] != "direct":
+            updates.update(NO_PROXY="*", no_proxy="*")
+        specs = [s.paths.get(v, v) for v in paths]
+        p = subprocess.run([binary, s.base, folder, "path", kind, *specs], env=updates, capture_output=True, timeout=12)
+        outputs = sorted(folder.glob("test-*.bin"))
+        assert not list(folder.glob(".moro-*")), (kind, paths, p)
+        assert not s.failures, s.failures
+        if err:
+            assert p.returncode == 1 and err.encode() in p.stderr and not outputs, (kind, paths, p)
+            if err == "Canceled":
+                elapsed = int(p.stderr.split()[1])
+                assert 155 <= elapsed < 480, elapsed
+                print("cancel total ms", elapsed, "after stop", elapsed-160)
+        else:
+            assert p.returncode == 0, (kind, paths, p, s.failures)
+            assert len(outputs) == (1 if kind.endswith("-resume") else len(paths)), p
+            expected = file.data if file else (b"replacement" if changed else UNEVEN)
+            for out in outputs:
+                assert out.read_bytes() == expected
+        if kind.endswith(("-resume", "-corrupt")):
+            assert p.stdout == f"kept {PREFIX}\n".encode(), p
+        assert b"127.0.0.1" not in p.stderr and b"http://" not in p.stderr
+        return s.transfer
+
+
+def verify(binary):
+    for path in ["direct", "connect", "socks5h"]:
+        with servers("redirect") as s:
+            events = run(binary, s, "web", [path])
+            assert [v[:2] for v in events] == [(path, "/file"), (path, "/other")]
+        with servers("error-429") as s:
+            events = run(binary, s, "web", [path], err="Retry 72")
+            assert len(events) == 1 and events[0][0] == path
+        with servers("stall") as s:
+            run(binary, s, "cancel", [path], err="Canceled")
+            assert len(s.transfer) == 1 and s.transfer[0][0] == path
+    for kind in ["socks5h", "connect"]:
+        with servers(host="media.moro.invalid") as s:
+            run(binary, s, "name", [kind])
+            assert s.handshakes == [(kind, s.host)] and s.transfer[0][0] == kind
+    for code in [407, 429, 503, 509]:
+        with servers(refuse=code) as s:
+            run(binary, s, "web", ["connect"], err="Proxy " + ("true" if code >= 500 else "false"))
+            assert not s.transfer and len(s.handshakes) == 1
+    with servers(refuse=1) as s:
+        run(binary, s, "web", ["socks5h"], err="Proxy true")
+        assert not s.transfer and len(s.handshakes) == 1
+    with servers("stall-proxy") as s:
+        run(binary, s, "cancel", ["connect"], err="Canceled")
+        assert not s.transfer
+    with servers() as s:
+        for spec in ["connect:0001", "socks5h:0", "connect:65536", "socks5h:127.0.0.1:7", "direct ", "http://bad"]:
+            run(binary, s, "web", [spec], err="needs its original proxy")
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            run(binary, s, "web", [f"connect:{closed.getsockname()[1]}"], err="Proxy true")
+        assert not s.transfer and not s.handshakes
+    print("Explicit paths, redirects, refusal, remote hostnames, cancellation and environment checks passed")
+    with tempfile.TemporaryDirectory() as d:
+        cert, key = Path(d) / "cert.pem", Path(d) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-keyout", key, "-out", cert], capture_output=True, check=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        for channel in ["direct", "connect", "socks5h"]:
+            with servers(tls=ctx) as s:
+                run(binary, s, "tls", [channel], err="certificate")
+                assert not s.transfer and len(s.handshakes) == (channel != "direct")
+    print("Untrusted origin certificates rejected on all three paths")
+    for mode in ["drop", "reject-range", "changed"]:
+        with servers(mode) as s:
+            events = run(binary, s, "web-resume", ["connect", "socks5h"], changed=mode == "changed")
+            assert [e[0] for e in events] == ["connect", "socks5h"] + ["socks5h"] * (mode == "reject-range")
+            assert events[1][3]
+            if mode == "reject-range":
+                assert events[-1][3] is None
+    print("Cross-path HTTP validator, 416 and changed-resource checks passed")
+    small = File(2*MIB + 63, "test.bin")
+    large = File(20*MIB + 1, "ranges.bin")
+    with servers(file=small) as s:
+        paths = ["direct", "connect", "connect", "socks5h", "direct"]
+        events = run(binary, s, "mega", paths, file=small)
+        assert [e[0] for e in events] == [path for path in paths for _ in range(2)]
+        assert len(set(e[2] for e in events)) == 4, events
+        assert sum(e[1] == "ticket" for e in events) == 5
+    with servers(file=large) as s:
+        events = run(binary, s, "mega", ["connect"], file=large)
+        assert all(e[0] == "connect" for e in events) and len(events) == 7, events
+        assert len(set(e[2] for e in events)) >= 2
+    for code in [429, 509]:
+        with servers(f"error-{code}", file=large) as s:
+            events = run(binary, s, "mega", ["socks5h"], file=large, err="Quota 115" if code == 509 else "Retry 72")
+            assert len(events) == 2 and all(e[0] == "socks5h" for e in events)
+    with servers(refuse=509, file=small) as s:
+        run(binary, s, "mega", ["connect"], file=small, err="Proxy true")
+        assert not s.transfer
+    with servers("stall", file=large) as s:
+        run(binary, s, "mega-cancel", ["socks5h"], file=large, err="Canceled")
+        assert len(s.transfer) == 2
+    for kind in ["mega-resume", "mega-corrupt"]:
+        with servers("drop", file=large) as s:
+            events = run(binary, s, kind, ["socks5h", "direct"], file=large,
+                         err="integrity check failed" if kind.endswith("corrupt") else "")
+            assert [e[0] for e in events if e[1] == "ticket"] == ["socks5h", "direct"]
+            ranges = [e for e in events if e[0] == "direct" and e[1].startswith("/storage/")]
+            assert min(int(e[1].split("/")[-1].split("-")[0]) for e in ranges) == PREFIX//16*16
+            assert len(set(e[2] for e in events)) >= 3
+    print("MEGA tickets, origin waits, cache separation, fresh retry, aligned resume and tamper rejection passed")
+
+
+
+def session(binary):
+    def trigger(mode):
+        result = subprocess.run([binary, s.base, root, "path-" + mode], env=env, capture_output=True, timeout=14)
+        assert not result.returncode, (mode, result)
+        return result
+
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    env["no_proxy"] = "*"  # deliberately hostile to proxy bindings
+    small = File(2*MIB + 33, "metadata.bin")
+    with servers("inspect", file=small) as s, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "test-key").write_bytes(os.urandom(32))
+        (root / "DownloadPath").write_text(s.paths["connect"] + "\n")
+        (root / "links").write_text("https://mega.nz/file/xxxxxxxx#" + small.key)
+        trigger("inspect")
+        assert [x[:2] for x in s.transfer][:2] == [("direct", "inspect"), ("connect", "ticket")], s.transfer
+        assert s.transfer[-1][0] == "connect" and len(s.transfer) == 3
+        assert (root / "metadata.bin").read_bytes() == small.data
+        assert all(small.key.encode() not in p.read_bytes() for p in root.glob("store*"))
+    print("Queue routes inspection separately from the transfer ticket and bytes")
+
+    for action in ["remove", "crash"]:
+        with servers("checkpoint") as s, tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test-key").write_bytes(os.urandom(32))
+            binding = root / "DownloadPath"
+            binding.symlink_to(root / "test-key")
+            refused = subprocess.run([binary, s.base, root, "path-" + action], env=env, capture_output=True, timeout=7)
+            assert refused.returncode == 1 and not s.transfer
+            binding.unlink()
+            binding.write_text(s.paths["connect"])
+            (root / "sentinel").write_bytes(b"untouched")
+            if action == "remove":
+                trigger("remove")
+                assert not (root / "sample.bin").exists() and len(s.transfer) == 1
+                print("Pause, Resume, Remove before acknowledgment sent exactly one GET")
+            else:
+                cmd = [binary, s.base, root, "path-crash"]
+                with subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+                    try:
+                        end = time.monotonic()+7
+                        while time.monotonic() < end:
+                            assert p.poll() is None, p.stderr.read()
+                            files = list(root.glob(".moro-*/validator"))
+                            if files and json.loads(files[0].read_bytes())["saved"] >= MIB:
+                                break
+                            time.sleep(.005)
+                        else:
+                            raise AssertionError("no durable prefix")
+                    finally:
+                        if p.poll() is None:
+                            p.kill()
+                        p.wait(timeout=5)
+                assert p.returncode == -9 and len(s.transfer) == 1
+                previous = files[0].read_bytes()
+                kept = json.loads(previous)["saved"]
+                part = files[0].with_name("partial")
+                before = part.read_bytes()
+                assert len(before) >= kept and UNEVEN.startswith(before)
+                binding.unlink()
+                trigger("blocked")
+                binding.write_text(s.paths["socks5h"])
+                trigger("blocked")
+                assert len(s.transfer) == 1 and files[0].read_bytes() == previous and part.read_bytes() == before
+                binding.write_text(s.paths["connect"])
+                trigger("recover")
+                assert [v[0] for v in s.transfer] == ["connect", "connect"] and s.transfer[-1][3] == f"bytes={kept}-"
+                assert (root / "sample.bin").read_bytes() == UNEVEN
+                print("Killed at", len(before), "bytes, preserved", kept, "discarded", len(before)-kept,
+                      "missing and changed proxies blocked, resumed exactly once")
+            assert (root / "sentinel").read_bytes() == b"untouched" and not list(root.glob(".moro-*"))
+
+
+if __name__ == "__main__":
+    session(sys.argv[1])
+    verify(sys.argv[1])
