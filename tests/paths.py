@@ -29,6 +29,12 @@ def take(sock, n):
     return result
 
 
+def authority(state):
+    if state.mode == "other-authority" and state.transfer:
+        return "mirror.moro.invalid"
+    return state.host
+
+
 def handshake(sock, state, path):
     # This fixture never connects to any requested host. It terminates a
     # single tunnel in-process with either HTTP or a self-signed TLS test.
@@ -38,9 +44,9 @@ def handshake(sock, state, path):
             header += take(sock, 1)
             assert len(header) < 4096
         line = header.split(b"\r\n")[0]
-        assert line == f"CONNECT {state.host}:{state.port} HTTP/1.1".encode(), line
+        assert line == f"CONNECT {authority(state)}:{state.port} HTTP/1.1".encode(), line
         assert b"authorization:" not in header.lower() and b"if-range:" not in header.lower()
-        state.handshakes.append((path, state.host))
+        state.handshakes.append((path, authority(state)))
         if state.mode == "stall-proxy":
             state.release.wait(5)
             return False
@@ -59,7 +65,7 @@ def handshake(sock, state, path):
         else:
             assert addr_type == 1
             name = socket.inet_ntoa(take(sock, 4))
-        assert name == state.host and int.from_bytes(take(sock, 2), "big") == state.port
+        assert name == authority(state) and int.from_bytes(take(sock, 2), "big") == state.port
         state.handshakes.append((path, name))
         sock.sendall(bytes([5, int(bool(state.refuse)), 0, 1, 127, 0, 0, 1, 0, 0]))
         if state.refuse:
@@ -99,7 +105,7 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
 
         def record(self, name):
             assert not self.headers.get("Proxy-Authorization") and not self.headers.get("Authorization")
-            assert self.headers["Host"] == f"{state.host}:{state.port}"
+            assert self.headers["Host"] == f"{authority(state)}:{state.port}"
             state.transfer.append((self.route, name, self.sequence, self.headers.get("Range")))
 
         def do_POST(self):
@@ -122,6 +128,11 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
             if mode == "stall":
                 state.release.wait(5)
                 return
+            if mode == "other-authority":
+                if self.path == "/file":
+                    return self._send(302, {"Location": f"http://mirror.moro.invalid:{state.port}/other",
+                                            "Set-Cookie": "synthetic=session; Path=/"})
+                assert self.path == "/other" and not self.headers.get("Cookie")
             if mode == "redirect" and self.path == "/file":
                 return self._send(302, {"Location": "/other", "Retry-After": "888"})
             if mode.startswith("error-"):
@@ -240,6 +251,10 @@ def verify(binary):
             run(binary, s, "cancel", [path], err="Canceled")
             assert len(s.transfer) == 1 and s.transfer[0][0] == path
     for kind in ["socks5h", "connect"]:
+        with servers("other-authority") as s:
+            events = run(binary, s, "web", [kind])
+            assert [v[:2] for v in events] == [(kind, "/file"), (kind, "/other")]
+            assert s.handshakes == [(kind, "127.0.0.1"), (kind, "mirror.moro.invalid")]
         with servers(host="media.moro.invalid") as s:
             run(binary, s, "name", [kind])
             assert s.handshakes == [(kind, s.host)] and s.transfer[0][0] == kind
@@ -302,6 +317,18 @@ def verify(binary):
     with servers("stall", file=large) as s:
         run(binary, s, "mega-cancel", ["socks5h"], file=large, err="Canceled")
         assert len(s.transfer) == 2
+    # The binding and worker stay the same here. A mid-body interruption
+    # still requires a new ticket and a fresh pool even if some sibling
+    # range connections were healthy when the transfer stopped.
+    for path in ["direct", "connect", "socks5h"]:
+        with servers("drop", file=large) as s:
+            events = run(binary, s, "mega-resume", [path, path], file=large)
+            at = [i for i, e in enumerate(events) if e[1] == "ticket"]
+            assert len(at) == 2 and at[0] == 0 and all(e[0] == path for e in events)
+            before, after = events[:at[1]], events[at[1]:]
+            assert {e[2] for e in before}.isdisjoint(e[2] for e in after)
+            assert min(int(e[1].split("/")[-1].split("-")[0]) for e in after[1:]) == PREFIX//16*16
+    print("Interrupted MEGA ranges reacquired their ticket and all sockets even on an unchanged path")
     for kind in ["mega-resume", "mega-corrupt"]:
         with servers("drop", file=large) as s:
             events = run(binary, s, kind, ["socks5h", "direct"], file=large,
@@ -311,7 +338,6 @@ def verify(binary):
             assert min(int(e[1].split("/")[-1].split("-")[0]) for e in ranges) == PREFIX//16*16
             assert len(set(e[2] for e in events)) >= 3
     print("MEGA tickets, origin waits, cache separation, fresh retry, aligned resume and tamper rejection passed")
-
 
 
 def session(binary):

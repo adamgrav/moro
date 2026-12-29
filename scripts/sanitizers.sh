@@ -11,6 +11,8 @@ for check in asan ubsan tsan; do
     python3 -B tests/session.py "$probe" "$MORO_7Z"
     python3 -B tests/soak_cases.py "$probe" "$MORO_7Z"
     python3 -B tests/mega_reuse.py "$probe" --close 7
+    python3 -B tests/paths.py "$probe"
+    python3 -B tests/error_headers.py "$probe"
     if [[ $check != tsan ]]; then
         python3 -B tests/mega.py "$probe"
     fi
