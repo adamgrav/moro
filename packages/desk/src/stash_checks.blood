@@ -619,6 +619,45 @@ fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert db.load(path)?.stash.len() == 1 && s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// A failed refresh has one owner. A temporary failure needs a retry row,
+// a confirmed removal is already represented by the disabled children.
+fn check_retry_owner(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/retry-owner.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let one = Item { name: "One.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let two = one.clone()
+    two.source.id = "File0002"
+    two.name = "Two.png"
+    fixture_listing(mut s, bus, db, mut vault, link, [one.clone(), two.clone()])?
+    let first = s.q.stash[0].id
+    let second = s.q.stash[1].id
+    for reason in ["Try again later", "MEGA link no longer available"] {
+        s.retry_saved(bus, db, mut vault, 0)?
+        let .Ok(_) = bus.tools.try_recv() else { fail fault("Expected listing") }
+        let failure = Batch { items: Vec.new(), errors: Vec.new() }
+        failure.miss(link, reason)
+        s.scan_done(bus, db, mut vault, move failure)
+        let q = db.load(path)?
+        if listing_failure(reason) {
+            assert q.stash.len() == 2 && q.stash[0].failed_share() && q.stash[1].failed_share()
+        } else {
+            assert q.stash.len() == 3 && q.stash[0].state == .Ready && q.stash[1].state == .Ready
+            assert q.stash[2].issue == reason && q.stash[2].fingerprint == digest(link)
+        }
+        assert q.stash[0].id == first && q.stash[1].id == second && q.jobs.is_empty()
+    }
+    fixture_listing(mut s, bus, db, mut vault, link, [one.clone(), two.clone()])?
+    assert s.q.stash.len() == 2 && s.q.stash[0].id == first && s.q.stash[1].id == second
+    assert s.q.stash[0].state == .Ready && s.q.stash[1].state == .Ready && bus.jobs.len() == 0
+}
+
 fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     let db = Store.open("$path/listings.db")?
     defer Store.close(move db)
@@ -947,6 +986,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_repeat_cancel(path)?
     check_remove_refresh(path)?
     check_share_refresh(path)?
+    check_retry_owner(path)?
     check_import_feedback(path)?
     let file = "$path/stash.db"
     let vault = Vault { temporary: true }

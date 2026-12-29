@@ -560,7 +560,11 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             stale.state = .Blocked
             stale.issue = reason.to_owned()
             let _ = drop.insert(stale.id)
-            let _ = seen.insert_str_view(stale.listing)
+            // The children now own the confirmed failure. Retire a prior
+            // temporary retry row for precisely this listing, if present.
+            if seen.insert_str_view(stale.listing) && blocked.lookup_str(stale.listing) is .Some(i) {
+                let _ = drop.insert(s.q.stash[i].id)
+            }
             if first_new == 0 { first_new = stale.id }
             fresh.push(move stale)
         }
