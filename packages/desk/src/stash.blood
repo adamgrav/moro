@@ -21,6 +21,8 @@ struct Saved {
     issue: str = ""
     batch: u64 = 0
     replaces: u64 = 0
+    // Nonzero only on a temporary check of an already saved listing.
+    recheck: u64 = 0
     // A second paste can ask to keep a proposed link in its own right.
     also_saved: bool = false
     // Exact input digests from a preceding, unfinished paste. Stored on
@@ -43,6 +45,7 @@ fn Saved.provisional(e: Saved) -> bool { e.replaces != 0 && !e.also_saved }
 
 fn Saved.detach(mut e: Saved) {
     e.replaces = 0
+    e.recheck = 0
     e.also_saved = false
     e.overlap.clear()
 }
@@ -340,13 +343,21 @@ fn Session.checks(s: Session, e: Saved) -> bool {
 
 // One inspection owns the answer channel. More pastes wait durably by batch.
 // Relaunch never reconstructs an ephemeral password or a review sheet.
-fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { Keys } fails { Fault } {
-    if s.offline() || !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked || !s.check_pending { return }
+fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { Keys, Timer } fails { Fault } {
+    if s.offline() || !s.checking.is_empty() || s.result.is_some() || s.inspection_blocked { return }
+    // A queued recheck waits behind provider deadlines. Skip it when looking
+    // for other work. Never spin over the entire library while waiting.
+    if !s.check_pending && !s.checks_held { return }
+    let limited = s.q.prefs.mega_after > seconds()
+    if !s.check_pending && limited { return }
+    s.checks_held = false
+    s.check_pending = true
     let links: Vec<str> = Vec.new()
     let sent: Set<u64> = Set.new()
     let batch: u64 = 0
     for entry in s.q.stash {
         if entry.state != .Checking { continue }
+        if entry.recheck != 0 && limited { s.checks_held = true; continue }
         if batch == 0 { batch = entry.batch }
         if batch != entry.batch { continue }
         let source = vault.open(entry.id, entry.sealed)?
@@ -685,7 +696,7 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
     let drop: Set<u64> = Set.new()
     let interrupt = false
     let keep: Vec<Saved> = Vec.new()
-    let gone = if s.check_pending { s.q.removed_listings(ids) } else { Set.new() }
+    let gone = if s.check_pending || s.checks_held { s.q.removed_listings(ids) } else { Set.new() }
     for entry in s.q.stash {
         // Retire a refresh with the last bookmark in the same commit.
         // A separately pasted link survives removal of its old owner.
@@ -804,8 +815,9 @@ fn Session.cancel_batch(mut s: Session, bus: Bus, db: Store) needs { SQL, Timer 
     let drop: Set<u64> = Set.new()
     let fresh: Vec<Saved> = Vec.new()
     let saved = s.q.saved_sources()
+    let group = for e in s.q.stash { if s.checks(e) { break e.recheck } } else { 0 }
     for entry in s.q.stash {
-        if !s.checks(entry) { continue }
+        if !s.checks(entry) && (group == 0 || entry.recheck != group) { continue }
         let _ = drop.insert(entry.id)
         if entry.provisional() || !saved.insert_str_view(entry.fingerprint) { continue }
         let deferred = entry.clone()
@@ -860,12 +872,8 @@ fn Session.retry_saved(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i:
         s.feedback("Inspection stopped · Kept in Stash", 0, true)
         return
     }
-    let source = vault.open(entry.id, entry.sealed)?
-    if source.url.is_empty() && !source.id.is_empty() && source.folder.is_empty() {
-        source.url = "https://mega.nz/file/${source.id}#${source.key}"
-    }
-    if source.url.is_empty() { fail fault("Paste the original share link to refresh it.") }
-    s.inspect(bus, db, mut vault, source.url, false, if entry.state == .Blocked && entry.listing.is_empty() { entry.id } else { 0 })?
+    let url = entry.reference(mut vault)?
+    s.inspect(bus, db, mut vault, url, false, if entry.state == .Blocked && entry.listing.is_empty() { entry.id } else { 0 })?
 }
 
 fn Queue.extras(q: Queue, selected: Set<u64>) -> Vec<u64> {

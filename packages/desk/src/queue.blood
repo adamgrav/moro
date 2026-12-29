@@ -129,6 +129,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
     }
     let count = fresh.len()
     if count == 0 { return 0 }
+    q.retire_rechecks(mut moved)
     // A one-shot link is forgotten completely when it leaves Stash.
     let kept: Set<str> = Set.new()
     if !updates.is_empty() {

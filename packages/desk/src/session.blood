@@ -30,6 +30,7 @@ struct Session {
     reviews: Set<u64> = Set.new()
     inspection_blocked: bool = false
     check_pending: bool = true
+    checks_held: bool = false
     undo: Vec<Saved> = Vec.new()
     undo_cards: Map<str, Card> = Map.new()
     undo_until: u64 = 0

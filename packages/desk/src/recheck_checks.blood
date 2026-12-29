@@ -1,0 +1,125 @@
+namespace desk
+
+fn next_reference(bus: Bus) -> str fails { Fault } {
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected saved inspection") }
+    let .Inspect { links } = task else { fail fault("Unexpected task") }
+    assert links.len() == 1
+    links[0].clone()
+}
+
+fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/recheck.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let root = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let subtree = "$root/folder/Branch01"
+    let one = Item { name: "One.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let two = one.clone()
+    two.source.id = "File0002"
+    two.name = "Two.png"
+    let third = one.clone()
+    third.source.id = "File0003"
+    third.name = "Three.png"
+    third.path = "Prints/Branch"
+    fixture_listing(mut s, bus, db, mut vault, root, [one.clone(), two.clone()])?
+    fixture_listing(mut s, bus, db, mut vault, subtree, [third.clone()])?
+    let web = "https://example.net/art.png"
+    s.inspect(bus, db, mut vault, web, false, 0)?
+    assert next_reference(bus)? == web
+    let direct = Item { name: "art.png", host: "example.net", source: Source { url: web.clone() } }
+    s.scan_done(bus, db, mut vault, Batch { items: [direct.clone()], errors: Vec.new() })
+    let first = s.q.stash[0].id
+    let second = s.q.stash[1].id
+    let nested = s.q.stash[2].id
+    let ids: Set<u64> = Set.new()
+    for e in s.q.stash { let _ = ids.insert(e.id) }
+    s.q.organize(db, s.q.stash[0].token(), "Prints", "Art", true)?
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    list.refresh(s.q)
+    list.pick(s.q, [0, 1, 2], false)
+
+    // Fail the second INSERT. No ownership or plaintext link may escape.
+    db.run(c"CREATE TRIGGER reject_second BEFORE INSERT ON stash WHEN (SELECT count(*) FROM stash) >= 5 BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    assert (try s.recheck(bus, db, mut vault, ids)).is_err()
+    assert s.q.stash.len() == 4 && db.load(path)?.stash.len() == 4 && bus.tools.len() == 0
+    db.run(c"DROP TRIGGER reject_second")?
+    let report = s.recheck(bus, db, mut vault, ids)?
+    assert report.queued == 2 && report.group != 0 && report.skipped == 1 && report.pending == 0
+    let other = s.recheck(bus, db, mut vault, ids)?
+    assert other.queued == 0 && other.pending == 2 && bus.tools.len() == 1 && db.load(path)?.stash.len() == 6
+    assert next_reference(bus)? == root
+    one.refresh = root.clone()
+    one.name = "Renamed.png"
+    one.path = "Prints/Proofs"
+    s.scan_done(bus, db, mut vault, Batch { items: [one.clone()], errors: Vec.new() })
+    list.refresh(s.q)
+    assert list.checked.len() == 2 && list.checked.contains(first) && list.checked.contains(nested)
+    assert s.q.stash[1].state == .Blocked && s.q.stash[2].state == .Ready
+    assert s.q.stash[0].id == first && s.q.stash[0].name == one.name
+    assert s.q.card(s.q.stash[0]).pinned && s.q.card(s.q.stash[0]).category == "Art"
+
+    // Reopen between scopes. A timeout does not condemn saved children.
+    s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.next_inspection(bus, mut vault)?
+    assert next_reference(bus)? == subtree
+    let failure = Batch { items: Vec.new(), errors: Vec.new() }
+    failure.miss(subtree, "Try again later")
+    s.scan_done(bus, db, mut vault, move failure)
+    assert s.q.stash.len() == 5 && s.q.stash[2].state == .Ready && s.q.stash[4].state == .Blocked
+    let retry = s.recheck(bus, db, mut vault, ids)?
+    assert retry.queued == 2 && next_reference(bus)? == root
+    two.refresh = root.clone()
+    s.scan_done(bus, db, mut vault, Batch { items: [one.clone(), two.clone()], errors: Vec.new() })
+    s.next_inspection(bus, mut vault)?
+    assert next_reference(bus)? == subtree
+    third.refresh = subtree.clone()
+    s.scan_done(bus, db, mut vault, Batch { items: [third.clone()], errors: Vec.new() })
+    list.refresh(s.q)
+    assert s.q.stash.len() == 4 && s.q.stash[1].state == .Ready && s.q.stash[1].id == second
+    assert !list.checked.contains(second) && list.checked.len() == 2 && list.checked.contains(nested)
+    assert db.load(path)?.stash.len() == 4 && bus.jobs.len() == 0 && bus.tools.len() == 0
+    assert s.result.is_none() && s.q.jobs.is_empty() && s.notice.is_empty() && !s.inspection_blocked
+
+    // Cancel a whole group. Even a discarded reply can impose a deadline.
+    let _ = s.recheck(bus, db, mut vault, ids)?
+    assert next_reference(bus)? == root
+    s.cancel_batch(bus, db)?
+    let cutoff = seconds() + 1800
+    s.scan_done(bus, db, mut vault, Batch { items: [one.clone()], errors: Vec.new(), mega_after: cutoff })
+    assert db.load(path)?.stash.len() == 4 && s.q.stash[1].state == .Ready
+    let _ = s.recheck(bus, db, mut vault, ids)?
+    assert bus.tools.len() == 0 && s.checks_held
+    s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    s.next_inspection(bus, mut vault)?
+    assert bus.tools.len() == 0 && s.checks_held && s.q.prefs.mega_after == cutoff
+    s.inspect(bus, db, mut vault, web, false, 0)?
+    assert next_reference(bus)? == web
+    s.scan_done(bus, db, mut vault, Batch { items: [direct.clone()], errors: Vec.new() })
+    // Delete the last bookmark in the waiting subtree, then simulate expiry.
+    let remove: Set<u64> = Set.new()
+    let _ = remove.insert(nested)
+    s.unstash(bus, db, remove)?
+    assert s.q.stash.len() == 4 && db.load(path)?.stash.len() == 4
+    s.q.prefs.mega_after = seconds()
+    s.next_inspection(bus, mut vault)?
+    assert next_reference(bus)? == root
+    s.scan_done(bus, db, mut vault, Batch { items: [one.clone(), two.clone()], errors: Vec.new() })
+    s.next_inspection(bus, mut vault)?
+    assert bus.tools.len() == 0 && s.q.stash.len() == 3 && !s.checks_held && s.q.jobs.is_empty()
+    s.restore(db)?
+    assert s.q.stash.len() == 4 && s.q.stash[2].id == nested
+    let _ = s.recheck(bus, db, mut vault, remove)?
+    assert next_reference(bus)? == subtree
+    // An explicit move consumes the last unpinned bookmark. A late reply
+    // containing a new sibling must not resurrect the import.
+    s.start_saved(db, mut vault, remove, "", Location {})?
+    assert s.q.jobs.len() == 1 && s.q.stash.len() == 3
+    third.source.id = "File0004"
+    s.scan_done(bus, db, mut vault, Batch { items: [third], errors: Vec.new() })
+    assert s.q.stash.len() == 3 && db.load(path)?.stash.len() == 3 && bus.jobs.len() == 0
+}

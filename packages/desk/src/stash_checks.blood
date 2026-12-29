@@ -987,6 +987,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_remove_refresh(path)?
     check_share_refresh(path)?
     check_retry_owner(path)?
+    check_recheck(path)?
     check_import_feedback(path)?
     let file = "$path/stash.db"
     let vault = Vault { temporary: true }

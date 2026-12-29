@@ -1,0 +1,74 @@
+namespace desk
+
+// A check selects exact already resolved listings. Selecting any child means
+// its whole saved share, including hidden siblings. Web links are not fetched
+// as an availability test. An unresolved post may require interaction and
+// remains a separate explicit Retry. No selection is ever admitted to Jobs.
+@derive(Copy)
+struct Recheck {
+    group: u64 = 0
+    queued: u64 = 0
+    pending: u64 = 0
+    skipped: u64 = 0
+}
+
+fn Saved.reference(e: Saved, mut vault: Vault) -> str needs { Keys } fails { Fault } {
+    let source = vault.open(e.id, e.sealed)?
+    if source.url.is_empty() && !source.id.is_empty() && source.folder.is_empty() {
+        return "https://mega.nz/file/${source.id}#${source.key}"
+    }
+    if source.url.is_empty() { fail fault("Paste the original share link to refresh it.") }
+    source.url.clone()
+}
+
+// The UI can request one group. Reuse the normal inspection lane, seals,
+// per-listing failure handling, removal and restart. Dispatch one listing
+// per batch so a root and a subtree cannot hide each other's missing files.
+fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: Set<u64>) -> Recheck needs { Library } fails { Fault } {
+    let report = Recheck {}
+    let queued: Set<str> = Set.new()
+    for e in s.q.stash {
+        if e.state == .Checking { let _ = queued.insert_str_view(e.fingerprint) }
+    }
+    let fresh: Vec<Saved> = Vec.new()
+    let scoped: Set<str> = Set.new()
+    let next = s.q.next()
+    for e in s.q.stash {
+        if !ids.contains(e.id) { continue }
+        if e.listing.is_empty() { report.skipped += 1; continue }
+        if !scoped.insert_str_view(e.listing) { continue }
+        if queued.contains(e.listing) { report.pending += 1; continue }
+        let url = inspection_url(e.reference(mut vault)?)
+        if digest(url) != e.listing { fail fault("This bookmark changed. Paste the original share link.") }
+        let .Some(addr) = moro.address(url) else { fail bad_key() }
+        if addr.provider != .Mega || moro.share(addr.path).is_none() { fail bad_key() }
+        let check = saved_link(mut vault, next + fresh.len(), url, "")?
+        check.batch = check.id
+        check.recheck = next
+        fresh.push(move check)
+    }
+    if fresh.is_empty() { return report }
+    report.group = next
+    report.queued = fresh.len()
+    s.q.edit_stash(db, Set.new(), move fresh)?
+    s.check_pending = true
+    s.changed = true
+    s.next_inspection(bus, mut vault) catch { Fault { message, .. } => {
+        s.inspection_blocked = true
+        s.notice = message.clone()
+    } }
+    report
+}
+
+// Move an ordinary bookmark to Downloads while it is being checked.
+// The last owner takes its pending check with it. An in-flight result
+// cannot put the consumed import back, or admit any of its new siblings.
+fn Queue.retire_rechecks(q: Queue, mut moved: Set<u64>) {
+    if moved.is_empty() { return }
+    let checking = for e in q.stash { if e.recheck != 0 { break true } } else { false }
+    if !checking { return }
+    let gone = q.removed_listings(moved)
+    for e in q.stash {
+        if e.recheck != 0 && gone.contains(e.fingerprint) { let _ = moved.insert(e.id) }
+    }
+}
