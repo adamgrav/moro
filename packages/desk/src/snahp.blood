@@ -49,7 +49,7 @@ fn visit(w: Wire, start: str, post: str, stopped: () -> bool) -> PageReply needs
     let form = post.clone()
     for _ in 0..6 {
         w.start(Request { url: url.clone(), post: form.clone(), cookies: true })?
-        let body = w.body(4194304, stopped)?
+        let body = w.body(4194304, false, stopped)?
         let code = w.status()
         if code == 200 { return PageReply { url, body } }
         if code == 301 || code == 302 || code == 303 || code == 307 || code == 308 {

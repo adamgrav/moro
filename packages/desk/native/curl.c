@@ -94,7 +94,7 @@ typedef struct {
     Pool *pool;
     struct curl_slist *headers;
     size_t used, head, capacity;
-    int paused, attached, done;
+    int paused, attached, done, headers_complete;
     unsigned char *target;
     unsigned char data[];
 } Stream;
@@ -112,6 +112,18 @@ static size_t receive(char *bytes, size_t size, size_t count, void *ctx) {
     }
     memcpy(s->target + s->used, bytes, count);
     s->used += count;
+    return count;
+}
+
+// The status line can precede Retry-After by several packets. Signal a
+// complete header block even when the server stalls or drops its error body.
+// libcurl supplies complete lines, including interim and redirect responses.
+static size_t headers(char *line, size_t size, size_t count, void *ctx) {
+    Stream *s = ctx;
+    if (size != 1) return 0;
+    if (count >= 5 && !memcmp(line, "HTTP/", 5)) s->headers_complete = 0;
+    if ((count == 2 && !memcmp(line, "\r\n", 2)) || (count == 1 && line[0] == '\n'))
+        s->headers_complete = 1;
     return count;
 }
 
@@ -180,7 +192,7 @@ Stream *moro_net_peer(Stream *parent, size_t capacity) {
 int moro_net_begin(Stream *s, const char *url, const char *range, const char *header,
                    const char *post, int follow, int cookies, int secure) {
     detach(s);
-    s->done = s->paused = s->used = s->head = 0;
+    s->headers_complete = s->done = s->paused = s->used = s->head = 0;
     SET(URL, url);
     SET(PRIVATE, s);
     SET(PROTOCOLS_STR, secure ? "https" : "http,https");
@@ -194,6 +206,9 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     SET(LOW_SPEED_LIMIT, 1L);
     SET(LOW_SPEED_TIME, 45L);
     SET(BUFFERSIZE, 128L * 1024);
+    SET(SUPPRESS_CONNECT_HEADERS, 1L);
+    SET(HEADERFUNCTION, headers);
+    SET(HEADERDATA, s);
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, s);
     if (cookies) { SET(COOKIEFILE, ""); }
@@ -268,6 +283,7 @@ const char *moro_net_endpoint(Stream *s) {
 }
 
 long moro_net_status(Stream *s) {
+    if (!s->headers_complete && !s->done) return 0;
     long status = 0;
     curl_easy_getinfo(s->easy, CURLINFO_RESPONSE_CODE, &status);
     return status;

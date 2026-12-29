@@ -68,9 +68,19 @@ fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, check
         let result = streams[r.current].payload(mut buf, check)?
         // Every poll drives all peers. A quota response on a later range
         // takes precedence, even if the head is silent or disconnects.
+        let problem: Option<Fault> = .None
         for w in streams {
-            if w.status() == 509 { fail mega_error(w, 509) }
+            let code = w.status()
+            if code >= 400 {
+                let issue = mega_error(w, code)
+                if problem is .Some(old) {
+                    if old.quota && !issue.quota { continue }
+                    if old.quota == issue.quota && old.wait >= issue.wait { continue }
+                }
+                problem = .Some(move issue)
+            }
         }
+        if move problem is .Some(issue) { fail issue }
         if result == 0 {
             if !r.primed { r.prime(streams, 0)? }
             continue

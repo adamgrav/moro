@@ -86,6 +86,7 @@ pub fn probe() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Ran
             let receipt = loop {
                 let ready = mega(args[0], source, stage, { => false }, { _, _ => () }) catch {
                     Fault { quota: true, wait, .. } => fail fault("Quota $wait")
+                    Fault { retry: true, wait, reason: .Other, .. } if wait > 0 => fail fault("Retry $wait")
                     Fault { retry: true, .. } if retries > 0 => { retries -= 1; continue }
                     _ => ?
                 }

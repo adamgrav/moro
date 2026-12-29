@@ -37,11 +37,11 @@ struct Ticket {
     origin: str = ""
 }
 
-fn Wire.body(w: Wire, limit: u64, stopped: () -> bool) -> std.bytes.Bytes needs { Curl } fails { Fault } {
+fn Wire.body(w: Wire, limit: u64, mega_api: bool, stopped: () -> bool) -> std.bytes.Bytes needs { Curl } fails { Fault } {
     let buf = std.bytes.Bytes.zeroed(WINDOW)
     let out = std.bytes.Bytes.new()
     loop {
-        let n = w.read(mut buf, stopped)?
+        let n = w.read(mut buf, mega_api, stopped)?
         if n == 0 { return out }
         if n > limit - out.len() { fail fault("Server response is too large") }
         out.push_bytes(buf.view_range(0, n))
@@ -88,7 +88,7 @@ fn command(w: Wire, api: str, folder: str, post: str, stopped: () -> bool) -> st
     let url = "$api/cs?id=${std.sys.Clock.now()}"
     if !folder.is_empty() { url.push("&n=$folder") }
     w.start(Request { url, post: post.clone(), header: "Content-Type: application/json" })?
-    let body = w.body(33554432, stopped)?
+    let body = w.body(33554432, true, stopped)?
     if w.status() != 200 { fail mega_error(w, w.status()) }
     body
 }

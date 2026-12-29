@@ -48,10 +48,15 @@ fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
     }, retry, wait: std.num.min(delay, 86400) }
 }
 
-fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
+fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, mega_api: bool, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
     loop {
         if stopped() { fail canceled() }
         let count = w.next(mut buf)
+        let code = w.status()
+        if code >= 400 {
+            if mega_api { fail mega_error(w, code) }
+            fail server_error(w, code)
+        }
         if count != 0 { return read_result(count)? }
     }
 }
@@ -93,6 +98,11 @@ fn direct(url: str, stage: Stage, stopped: () -> bool, progress: (u64, u64) -> (
 fn Wire.read_payload(w: Wire, mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
         let count = w.payload(mut buf, check)?
+        // A terminal response is actionable before its optional error body.
+        // Leave 416 to the validator-aware retry decision in fetch_http.
+        let code = w.status()
+        if code == 416 { return 0 }
+        if code >= 400 { fail server_error(w, code) }
         if count != 0 { return read_result(count)? }
     }
 }
