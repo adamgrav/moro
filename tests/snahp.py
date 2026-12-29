@@ -14,6 +14,8 @@ def verify(binary):
     secret = "s + à&="
     encoded = base64.b64encode(b"https://example.net/archive.zip").decode()
 
+    twice = base64.b64encode(base64.b64encode(b"https://example.net/another.zip")).decode()
+
     class Handler(_Handler):
         def do_GET(self):
             visits.append(self.path)
@@ -72,6 +74,7 @@ def verify(binary):
                       <nav>https://example.com/nav</nav>
                       <a href='https://example.com/a?x=3&amp;y=4'>here</a>
                       <p>https://mega.nz/file/id#fragment</p>
+                      <div>{twice}</div>
                       <div>{encoded}</div>
                       <a href='https://lnk.snahp.eu/second'>Other</a>
                     </div>
@@ -100,7 +103,7 @@ def verify(binary):
                     assert result.returncode == 0, result
                     assert result.stdout.decode().splitlines() == [
                         "https://example.com/a?x=3&y=4", "https://mega.nz/file/id#fragment",
-                        "https://example.net/archive.zip"], result
+                        "https://example.net/another.zip", "https://example.net/archive.zip"], result
                     assert visits == ["/start", "/done/page", "/done/CaptchaSecurityImages.php?q=1&b=3"]
         finally:
             server.shutdown()

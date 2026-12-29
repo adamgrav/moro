@@ -24,7 +24,9 @@ def check(extractor):
         imports = subprocess.check_output(["/usr/bin/nm", "-u", binary])
         if b"_SecItem" in imports:
             raise RuntimeError("The refusal host still imports Keychain item operations")
-        exercise([(binary, step) for step in ("save", "start", "done")], extractor, refuse_key=True)
+        for encoded in (False, True):
+            exercise([(binary, step) for step in ("save", "start", "done")], extractor,
+                     refuse_key=True, encoded=encoded)
     print("Both shortcuts preserved an editable draft after key refusal. Retry and relaunch passed.")
 
 

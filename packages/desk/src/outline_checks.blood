@@ -8,7 +8,10 @@ fn check_quick_review(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
     assert !completion_time(1700000000).is_empty()
     let previous = s.q.stash[0].id
     let direct = s.q.stash[1].item(mut vault)?.source.url.clone()
-    let form = "private-post-text\n$direct\nhttps://example.net/bookmark-later?sig=private-query"
+    let bookmark = "https://example.net/bookmark-later?sig=private-query"
+    let once = std.enc.base64_str(std.bytes.of_str(bookmark).view_of(), .Standard)
+    let twice = std.enc.base64_str(std.bytes.of_str(once).view_of(), .UrlNoPad)
+    let form = "private-post-text\n$direct\n($twice)"
     let _ = ui.list.checked.insert(previous)
     assert Mac.two(board, Mac.sel(c"setString:forType:"), ns(form), ns("public.utf8-plain-text")) != 0
     assert ui.keyboard(s, key_with_flags(ui.id, 9, 1048576 + 131072, false))

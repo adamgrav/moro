@@ -1,4 +1,5 @@
 """Exercise ordinary paste across real launches of the private AppKit host."""
+import base64
 from contextlib import closing
 import json
 from pathlib import Path
@@ -11,14 +12,19 @@ import tempfile
 from mega import File, SHARE, b64, serve
 
 
-def exercise(stages, extractor, *, refuse_key=False):
+def exercise(stages, extractor, *, refuse_key=False, encoded=False):
     sample = File(450111, "Frames.bin")
     link = "https://mega.nz/folder/zzzzzzzz#" + b64(SHARE)
     with serve(sample) as (base, offsets, calls), tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         (root / "test-key").write_bytes(secrets.token_bytes(32))
-        (root / "post").write_text(f"private-post-text\n{link}\n{link}\n"
-                                   f"{base}/unrequested?sig=private-query\n"
+        once = base64.b64encode(link.encode()).decode()
+        twice = base64.urlsafe_b64encode(once.encode()).decode().rstrip("=")
+        pasted = twice if encoded else link
+        other = f"{base}/unrequested?sig=private-query"
+        if encoded:
+            other = base64.b64encode(other.encode()).decode()
+        (root / "post").write_text(f"private-post-text\n{pasted}\n{pasted}\n{other}\n"
                                    "https://mega.nz/folder/missing-key")
         subdir = root / "Vault/_Shell"
         subdir.mkdir(parents=True)
@@ -35,7 +41,7 @@ def exercise(stages, extractor, *, refuse_key=False):
                                     capture_output=True, timeout=25)
             assert result.returncode == 0, (stage, result.returncode, result.stderr[-1000:])
             journal = b"".join(p.read_bytes() for p in root.glob("store*"))
-            for secret in (link, b64(SHARE), sample.key, "private-post-text",
+            for secret in (link, once, twice, other, b64(SHARE), sample.key, "private-post-text",
                            "private-query", "mega.nz/folder/missing-key", "mega.nz/folder/invalid"):
                 assert secret.encode() not in journal + result.stdout + result.stderr
             if stage in ("save", "upgrade"):
@@ -57,7 +63,8 @@ def check(binary, extractor, previous=None):
         exercise([(previous, "save"), (previous, "start"), (binary, "done")], extractor)
         print("Stash upgrade before and after transfer, preferences, opt-in defaults and history passed")
         return
-    exercise([(binary, step) for step in ("save", "start", "done")], extractor)
+    for encoded in (False, True):
+        exercise([(binary, step) for step in ("save", "start", "done")], extractor, encoded=encoded)
     print("Native Stash, paste and review, failed replacement, draft recovery, three launches, undo and selective download passed")
 
 

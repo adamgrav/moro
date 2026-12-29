@@ -258,8 +258,7 @@ priv fn checking_toast(repeated: u64, detail: str) -> ImportToast needs { std.sy
 
 fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64) needs { Library } fails { Fault } {
     if text.len() > 4194304 { fail fault("Paste up to 4 MB of text at once") }
-    let encoded = moro.decoded_text(text)
-    let links = moro.links("$text\n$encoded")
+    let links = moro.links(text)
     if links.is_empty() { fail fault("Paste one or more HTTP, MEGA or Snahp links") }
     if replaces != 0 && links.len() != 1 { fail fault("Choose one replacement link") }
     if links.len() > MAX_ROWS { fail fault("Paste up to 20,000 links at once") }

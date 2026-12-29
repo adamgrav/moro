@@ -15,32 +15,30 @@ priv fn wrapper_byte(b: u8) -> bool {
     std.text.find_byte_in(marks, 0, marks.len(), b) < marks.len()
 }
 
-/// Finds base64-encoded tokens that decode to text containing an HTTP(S) link.
-pub fn decoded_text(text: str) -> str {
-    let out = ""
-    for original in std.text.words_views(text) {
-        let start: u64 = 0
-        let end = original.len()
-        while start < end && wrapper_byte(original.byte(start)) { start += 1 }
-        while end > start && wrapper_byte(original.byte(end - 1)) { end -= 1 }
-        let token = original[start..end]
-        if token.len() < 4 || token.len() > 65536 || token.len() % 4 == 1 {
-            continue
-        }
-        let raw = std.bytes.of_str(token)
-        for alphabet in [std.enc.Base64.Standard, .StandardNoPad, .Url, .UrlNoPad] {
-            let .Some(decoded) = decode(raw.view_of(), alphabet) else {
-                continue
-            }
-            let lower = std.text.ascii_lower_str(decoded)
-            if lower.contains("http://") || lower.contains("https://") {
-                if !out.is_empty() {
-                    out.push("\n")
-                }
-                out.push(decoded)
-            }
-            break
-        }
+// Only decode whole words. A MEGA key, query value or path segment
+// inside an ordinary URL must never become another input.
+fn decoded_word(original: str) -> Option<str> {
+    let start: u64 = 0
+    let end = original.len()
+    while start < end && wrapper_byte(original.byte(start)) { start += 1 }
+    while end > start && wrapper_byte(original.byte(end - 1)) { end -= 1 }
+    let token = original[start..end]
+    // The shortest possible link is http://x (11 unpadded characters).
+    if token.len() < 11 || token.len() > 65536 || token.len() % 4 == 1 || token.contains(":") {
+        return .None
     }
-    out
+    let url = token.contains("-") || token.contains("_")
+    let padded = token.ends_with("=")
+    let alphabet: std.enc.Base64 = if url {
+        if padded { .Url } else { .UrlNoPad }
+    } else {
+        if padded { .Standard } else { .StandardNoPad }
+    }
+    let raw = std.bytes.of_str(token)
+    let .Some(decoded) = decode(raw.view_of(), alphabet) else { return .None }
+    for i in 0..decoded.len() {
+        let b = decoded.byte(i)
+        if b == 127 || (b < 32 && b != 9 && b != 10 && b != 13) { return .None }
+    }
+    .Some(move decoded)
 }

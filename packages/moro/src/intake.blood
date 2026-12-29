@@ -131,13 +131,30 @@ priv fn valid_authority(text: str, scheme_start: u64, scheme_len: u64, end: u64)
     host_end > auth_start
 }
 
-/// Extract http/https URLs from mixed text, unique by exact URL, in encounter order.
-pub fn links(text: str) -> Vec<str> {
+// Return one extra link so callers can reject the entire oversized paste.
+const LINK_OVERFLOW: u64 = 20001
+
+// Share order and exact deduplication across all layers.
+struct LinkScan {
+    seen: Set<str> = Set.new()
+    out: Vec<str> = Vec.new()
+}
+
+fn LinkScan.collect(mut scan: LinkScan, text: str, layers: u64) {
+    for word in std.text.words_views(text) {
+        if scan.out.len() >= LINK_OVERFLOW { return }
+        if layers > 0 {
+            if decoded_word(word) is .Some(inner) {
+                scan.collect(inner, layers - 1)
+                continue
+            }
+        }
+        scan.plain(word)
+    }
+}
+
+fn LinkScan.plain(mut scan: LinkScan, text: str) {
     let n = text.len()
-    // Include a sentinel so callers can reject oversized pastes atomically.
-    let limit: u64 = 20001
-    let seen: Set<str> = Set.new()
-    let out: Vec<str> = Vec.new()
     loop (i: u64 = 0) {
         if i >= n { break }
         let slen = scheme_len_at(text, i)
@@ -153,11 +170,17 @@ pub fn links(text: str) -> Vec<str> {
             continue(raw_end)
         }
         let view_url: view str = text[i..end]
-        if seen.insert_str_view(view_url) {
-            out.push(view_url.to_owned())
-            if out.len() >= limit { break }
+        if scan.seen.insert_str_view(view_url) {
+            scan.out.push(view_url.to_owned())
+            if scan.out.len() >= LINK_OVERFLOW { break }
         }
         continue(raw_end)
     }
-    out
+}
+
+/// Extract plain and encoded HTTP(S) links in encounter order.
+pub fn links(text: str) -> Vec<str> {
+    let scan = LinkScan {}
+    scan.collect(text, 2)
+    scan.out
 }

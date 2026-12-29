@@ -1,50 +1,73 @@
 namespace moro.tests
 
+priv fn first_link(text: str) -> str {
+    let found = moro.links(text)
+    assert(found.len() == 1)
+    found[0].clone()
+}
+
+priv fn encode(text: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard)
+}
+
 test "decodes standard and url alphabets padded or not" {
     let std_padded = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg/cT0xJnI9Mg=="
     let std_plain = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg/cT0xJnI9Mg"
     let url_padded = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg_cT0xJnI9Mg=="
     let url_plain = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg_cT0xJnI9Mg"
-    let want = "??https://example.com/path?q=1&r=2"
-    assert(moro.decoded_text(std_padded) == want)
-    assert(moro.decoded_text(std_plain) == want)
-    assert(moro.decoded_text(url_padded) == want)
-    assert(moro.decoded_text(url_plain) == want)
+    let want = "https://example.com/path?q=1&r=2"
+    assert(first_link(std_padded) == want)
+    assert(first_link(std_plain) == want)
+    assert(first_link(url_padded) == want)
+    assert(first_link(url_plain) == want)
 }
 
-test "filters tokens, joins decoded results with newlines" {
-    let pasted = "look Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg/cT0xJnI9Mg== SFRUUDovL0V4YW1wbGUuQ09NL0E= not-base64!"
-    assert(moro.decoded_text(pasted) == "??https://example.com/path?q=1&r=2\nHTTP://Example.COM/A")
-    assert(moro.decoded_text("aHR0cDovLw==") == "http://")
-    assert(moro.decoded_text("just words") == "")
+test "plain and encoded links share order, validation and deduplication" {
+    let a = "https://mega.nz/file/zzzzzzzz#some-Key_here"
+    let b = "HTTP://Example.COM/A"
+    let c = "https://lnk.snahp.eu/example"
+    let inner = encode(b)
+    let mixed = encode("$a\r\n$inner\t$c")
+    let twice = encode(encode(a))
+    let links = moro.links("post ($twice). $b $mixed $a $inner")
+    assert(links.len() == 3)
+    assert(links[0] == a && links[1] == b && links[2] == c)
+    assert(first_link(encode("see $inner")) == b)
+    let direct = "https://example.com/$inner?q=$inner#$inner"
+    assert(first_link(direct) == direct)
+    assert(moro.links(encode(twice)).len() == 0)
+    assert(moro.links(encode("https://user:pw@host.test ftp://host http://")).len() == 0)
+}
+
+test "decoded batches share the paste limit with plain links" {
+    let text = ""
+    for i in 0..19999 { text.push("https://a.test/$i\n") }
+    text.push(encode(encode("https://a.test/0 https://b.test/1 https://b.test/2 https://b.test/3")))
+    let found = moro.links(text)
+    assert(found.len() == 20001 && found[20000] == "https://b.test/2")
 }
 
 test "discovers tokens inside wrappers and sentence punctuation" {
     let token = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg/cT0xJnI9Mg=="
-    let want = "??https://example.com/path?q=1&r=2"
-    assert(moro.decoded_text("($token).") == want)
-    assert(moro.decoded_text("[$token]") == want)
-    assert(moro.decoded_text("{$token}") == want)
-    assert(moro.decoded_text("<$token>") == want)
-    assert(moro.decoded_text("\"$token\"") == want)
-    assert(moro.decoded_text("'$token'") == want)
-    assert(moro.decoded_text("`$token`") == want)
-    assert(moro.decoded_text("see $token.") == want)
-    assert(moro.decoded_text("$token,") == want)
+    let want = "https://example.com/path?q=1&r=2"
+    assert(first_link("($token).") == want)
+    assert(first_link("[$token]") == want)
+    assert(first_link("{$token}") == want)
+    assert(first_link("<$token>") == want)
+    assert(first_link("\"$token\"") == want)
+    assert(first_link("'$token'") == want)
+    assert(first_link("`$token`") == want)
+    assert(first_link("see $token.") == want)
+    assert(first_link("$token,") == want)
     let url_token = "Pz9odHRwczovL2V4YW1wbGUuY29tL3BhdGg_cT0xJnI9Mg=="
-    assert(moro.decoded_text("($url_token).") == want)
+    assert(first_link("($url_token).") == want)
 }
 
-test "skips non-UTF8, implausible, oversized, and nested encodings" {
-    let bad_utf8 = "aHR0cDovL/8="
-    assert(moro.decoded_text(bad_utf8) == "")
-    assert(moro.decoded_text("a") == "")
+test "skips binary, corrupt, implausible and oversized words" {
+    assert(moro.links("aHR0cDovL/8= aHR0cDovL3gA aHR0cDovL3g=== just words").len() == 0)
     let big = "https://example.com/"
     big.push("a".repeat(60000))
-    let huge = std.enc.base64_str(std.bytes.of_str(big).view_of(), .Standard)
+    let huge = encode(big)
     assert(huge.len() > 65536)
-    assert(moro.decoded_text(huge) == "")
-    let inner = "aHR0cHM6Ly9leGFtcGxlLmNvbS9maWxl"
-    let outer = std.enc.base64_str(std.bytes.of_str(inner).view_of(), .Standard)
-    assert(moro.decoded_text(outer) == "")
+    assert(moro.links(huge).len() == 0)
 }
