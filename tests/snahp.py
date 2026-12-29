@@ -25,6 +25,10 @@ def verify(binary):
                                   b'<img src="/done/CaptchaSecurityImages.php?q=1&amp;b=3"></div>')
             if self.path == "/jump":
                 return self._send(302, {"Location": "https://example.com/refuse"})
+            if self.path == "/cell":
+                # Both the unwanted link and the challenge belong to the next cell.
+                return self._send(200, {}, f'<table><tr><td id=content>{twice}'
+                                  '<td>https://example.net/outside<input name=Pass1></table>'.encode())
             if self.path == "/spaced":
                 return self._send(200, {}, b'<div id=content>'
                                   b'<a href="  https://example.net/a?x=3&amp;y=4   ">One</a>'
@@ -85,9 +89,12 @@ def verify(binary):
         thread.start()
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                for path in ("/start", "/jump", "/image", "/both", "/spaced"):
+                for path in ("/start", "/jump", "/image", "/both", "/spaced", "/cell"):
                     url = f"http://127.0.0.1:{server.server_port}" + path
                     result = subprocess.run([binary, url, tmp, "snahp"], capture_output=True, timeout=5)
+                    if path == "/cell":
+                        assert result.returncode == 0 and result.stdout == b"https://example.net/another.zip", result
+                        continue
                     if path == "/spaced":
                         assert result.returncode == 0, result
                         assert result.stdout.splitlines() == [

@@ -1,3 +1,12 @@
 Lock {
-  deps: []
+  deps: [
+    LockedDep {
+      name: "lamina"
+      url: "https://github.com/adamgrav/lamina.git"
+      version: "0.1.1"
+      commit: "1837ec9bfee43d855d8722b9ebd314ee991e9604"
+      hash: "blake3:173f989e782e090fd29c484f3889ddef53d85019152125f09e550ed06a6262b3"
+      path: "packages/lamina"
+    }
+  ]
 }

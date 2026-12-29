@@ -127,10 +127,13 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 ## Build
 
+The first build needs Git read access to the private `adamgrav/lamina` repository. Fetch the locked revision once before setting `BLOOD_OFFLINE=1`.
+
 Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and a RAR-capable 7-Zip. No package manager is required to run the built app.
 
 ```sh
 nix develop
+blood pkg fetch
 just test
 just package
 open target/Moro.app
@@ -160,10 +163,11 @@ open target/Moro.app
 | `just bench-idle` | Sample macOS counters with an empty private queue and invisible window |
 | `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
 | `just endurance-window` | Run the same day-long workload through a private, transparent AppKit window |
+| `just endurance-posts` | Exercise 15 synthetic protected posts through AppKit with two forced restarts |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
 
 ## Under the hood
 
-Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. The desktop app uses macOS SQLite for persistence and libxml2 for reading protected posts. Public MEGA downloads run without the MEGA SDK. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer, local time, Finder Trash and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
+Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. The desktop app uses macOS SQLite for persistence and [Lamina](https://github.com/adamgrav/lamina/tree/1837ec9bfee43d855d8722b9ebd314ee991e9604/packages/lamina) for reading protected posts. Public MEGA downloads run without the MEGA SDK. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer, local time, Finder Trash and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
 
 Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive answers stay in memory unless you opt in to encrypted storage for a specific archive. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.

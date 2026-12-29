@@ -13,6 +13,11 @@ def check(app):
     decoder = resources / "bin/7zz"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     assert info["CFBundleExecutable"] == main.name
+    assert info["CFBundleIdentifier"] == "app.moro.desktop"
+    assert b"app.moro.queue" in main.read_bytes()
+    for name in ("LICENSE", "NOTICE.md", "licenses/PYTHON.txt", "licenses/WHATWG.txt"):
+        expected = (Path("resources/Lamina") / name).read_bytes()
+        assert expected and (resources / "Notices" / "Lamina" / name).read_bytes() == expected
     assert (resources / info["CFBundleIconFile"]).is_file()
     assert (resources / "extract.sb").read_bytes() == Path("resources/extract.sb").read_bytes()
     for path in ["NOTICE.txt", "7-Zip/License.txt", "7-Zip/copying.txt", "7-Zip/unRarLicense.txt",
@@ -21,6 +26,7 @@ def check(app):
     assert not any(p.is_symlink() or p.name.startswith(".") for p in app.rglob("*"))
     for binary in (main, decoder):
         output = subprocess.check_output(["/usr/bin/otool", "-L", binary], text=True)
+        assert "libxml2." not in output
         for link in output.splitlines()[1:]:
             assert link.strip().startswith(("/System/Library/", "/usr/lib/")), link
         arch = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()

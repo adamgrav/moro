@@ -11,6 +11,14 @@ The AppKit thread owns the queue, database and in-memory key for saved links. Wo
 5. The queue owner saves publication intent to SQLite. [Staging](../packages/desk/src/stage.blood) checks file identity, marks it quarantined, syncs and renames exclusively. A collision increments the suffix before the extension. A final path or a matching length alone never establishes ownership.
 6. If automatic extraction is on, a separate helper takes over a complete set. Extraction status and Finder actions stay on its original rows. Automatic work survives a restart. Paused downloads stay paused.
 
+## Link intake and protected posts
+
+Both shortcuts, the paste editor and [Snahp](../packages/desk/src/snahp.blood) use the same link scanner. It reads whitespace-separated words in order. A whole word wrapped in punctuation can contain [Base64](../packages/moro/src/encoded.blood) in either alphabet, with or without padding. Each decoding must produce UTF-8 text. It stops after two layers and skips encoded words over 65,536 bytes. It never decodes part of a URL. Plain and decoded links share URL validation, exact deduplication and the 20,001st link that signals overflow. A paste still has a 4 MiB limit. Only the resulting links enter the normal inspection flow.
+
+[Lamina](https://github.com/adamgrav/lamina/tree/1837ec9bfee43d855d8722b9ebd314ee991e9604/packages/lamina) reads the selected content, links and challenge fields in a post. The app supplies the selectors and handles prompts, cookies and same-origin requests. There is no second parser on failure. Pages must fit within 4 MiB and decode as UTF-8. Malformed markup can produce different selections from a browser. See the [boundary checks](preview-06.md#the-next-cell).
+
+The [desktop manifest](../packages/desk/package.blood) pins the 0.1.1 candidate to an exact Git commit on the private `adamgrav/lamina` repository. [The lockfile](../package.lock) records its content hash. After `blood pkg fetch`, a build can use `BLOOD_OFFLINE=1`. When updating, change the revision, regenerate the lockfile, copy the package’s LICENSE, NOTICE.md and licenses directory to [resources/Lamina](../resources/Lamina), and check the version in `resources/NOTICE.txt`. Run `just test`, `just endurance-posts` and `just package`.
+
 ## Outline and selection
 
 [Outline](../packages/moro/src/outline.blood) groups Stash files by source and relative path. Downloads groups by destination and sanitized path. Loose files have no fabricated package. A destination is a section heading. Files with the same visible name keep distinct IDs. When a file finishes, its actual target supplies the visible name. An HTTP response can change the name supplied at intake.

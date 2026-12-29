@@ -5,5 +5,9 @@ The source is available from https://www.7-zip.org/ and
 https://github.com/ip7z/7zip. For the pinned build and patches, see the
 7zz package in the nixpkgs version pinned in flake.lock.
 
+Moro uses Lamina 0.1.1 by Countermatter for reading HTML.
+Its MIT license, character table notice and Python and WHATWG terms
+are in the Lamina subfolder.
+
 Blood compiler and runtime notices are provided in the Blood subfolder.
 Apple system frameworks and libraries are supplied by macOS.

@@ -38,11 +38,29 @@ def sample(process, rows):
         log("resource_sample_skipped", rows, type(ex).__name__)
 
 
+def posts_for(n, base, sources):
+    """Supply one Snahp-shaped document per source using the smoke host's loopback overrides."""
+    pages = {}
+    sibling = f'<a href="{base}/unexpected-{n}">Unrelated</a><input name="Pass1">'
+    skip = f'<aside id="nav">{sibling}</aside>'
+    for index, source in enumerate(sources):
+        encoded = source.replace("#", "&#35;").replace("Part-", "Part&#45;")
+        anchor = f'<a href="{encoded}">Résumé &amp; notes</a>'
+        content = [f'<div id=content>{skip}{anchor}</div>{sibling}',
+                   f'<p id=content>{anchor}<p>{sibling}',
+                   f'<ul><li id=content>{anchor}<li>{sibling}</ul>',
+                   f'<section id=CONTENT>{source}</section>{sibling}',
+                   f'<article id=content><!--omit-->{anchor}{anchor}{skip}</article>']
+        pages[f"/reader/{n}/{index}"] = content[(n + index) % len(content)].encode("utf-8")
+    return pages
+
+
 def exercise(args, folder):
     (folder / "test-key").write_bytes(secrets.token_bytes(32))
     drops = []
     quota = []
     results = {}
+    posts = {}
     seen = []
     deaths = 0
 
@@ -62,6 +80,9 @@ def exercise(args, folder):
             self._send(200, {}, json.dumps(reply).encode())
 
         def do_GET(self):
+            if self.path.startswith("/reader/"):
+                assert self.path in posts
+                return self._send(200, {"Content-Type": "text/html; charset=utf-8"}, posts.pop(self.path))
             if self.path.startswith("/content/"):
                 assert self.path == f"/content/0-{len(file.data)-1}"
                 if not n % 2 and not quota:
@@ -115,6 +136,9 @@ def exercise(args, folder):
                     store.writestr("Notes/readme.txt", message)
                 key = f"file{n:04d}"
                 bundle = f"https://mega.nz/file/{key}#{file.key}\n{base}/Part-{n}.bin\n{base}/Kit-{n}.zip"
+                if args.posts:
+                    posts = posts_for(n, base, bundle.splitlines())
+                    bundle = "\n".join(f"https://lnk.snahp.eu{path}" for path in posts)
                 drops.clear()
                 quota.clear()
                 (folder / "next").write_text(bundle)
@@ -128,6 +152,7 @@ def exercise(args, folder):
                     (folder / f"batch-{n}").unlink()
                     process = launch()
                 wait_for(lambda: (folder / f"done-{n}").is_file())
+                assert not posts, (n, "unread post")
                 assert drops == [0, 65713], drops
                 assert len(quota) == 2 and quota[1] - quota[0] >= 2, quota
                 expected = {f"Part-{n}.bin": raw, file.name: file.data, f"Kit-{n}.zip": archive.getvalue(),
@@ -171,6 +196,8 @@ def exercise(args, folder):
     assert all(not job.get("sealed") and job.get("finished") and not job.get("issue") for job in rows)
     assert {Path(job["target"]).name for job in rows} == {name for name in results if "/" not in name}
     assert all(hashlib.sha256((folder / name).read_bytes()).digest() == digest for name, digest in results.items())
+    if args.posts:
+        log("post documents read", 3 * len(seen))
     log("PASS", len(rows), "jobs", deaths, "forced restarts", round(time.time()-start), "seconds")
 
 
@@ -179,12 +206,15 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("extractor")
     parser.add_argument("--window", action="store_true", help="use desk.smoke with an invisible AppKit window")
+    parser.add_argument("--posts", action="store_true", help="pass every link through a local protected post")
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--interval", type=float, default=0, help="seconds between batch starts")
     parser.add_argument("--crash-every", type=int, default=2)
     parser.add_argument("--observe-every", type=int, default=0, help="sample RSS and descriptor counts every N batches")
     parser.add_argument("--until", type=float, help="optional Unix time limit")
     options = parser.parse_args()
+    if options.posts and not options.window:
+        parser.error("--posts needs the window host and its local post server")
     assert 0 < options.cycles <= 6000 and options.interval >= 0
     with tempfile.TemporaryDirectory() as temp:
         exercise(options, Path(temp).resolve())

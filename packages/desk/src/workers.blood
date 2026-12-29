@@ -1,6 +1,6 @@
 namespace desk
 
-bundle Work = { Transfer, Extraction, Timer, HTML, Wake }
+bundle Work = { Transfer, Extraction, Timer, Wake }
 
 pub shareable extern service Wake {
     fn ready() = "moro_activity_ready";

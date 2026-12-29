@@ -1,7 +1,7 @@
 namespace desk
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, Timer, Wake, Mac, Graphics, Curl, Disk, HTML, Crypto, Extract, SQL, Keys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, Timer, Wake, Mac, Graphics, Curl, Disk, Crypto, Extract, SQL, Keys, std.tasks.PoolTasks } {
         if std.sys.Env.arg(0) == .Some("--check-mega") { return check_mega() }
         let pool = Mac.pool()
         defer Mac.pop(pool)

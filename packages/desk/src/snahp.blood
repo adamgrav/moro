@@ -1,21 +1,5 @@
 namespace desk
 
-// Walk a recovered HTML tree with the system reader. No web view, scripts,
-// resource loading, network access or external entity substitution.
-pub shareable extern service HTML {
-    fn parse(@ptr data: [u8], length: i32, url: u64, charset: std.ffi.CStr, flags: i32) -> u64 = "htmlReadMemory";
-    fn destroy(doc: u64) = "xmlFreeDoc";
-    fn walk(doc: u64) -> u64 = "xmlReaderWalker";
-    fn close(reader: u64) = "xmlFreeTextReader";
-    fn next(reader: u64) -> i32 = "xmlTextReaderRead";
-    fn depth(reader: u64) -> i32 = "xmlTextReaderDepth";
-    fn kind(reader: u64) -> i32 = "xmlTextReaderNodeType";
-    fn name(reader: u64) -> Option<str> = "xmlTextReaderConstName";
-    fn value(reader: u64) -> Option<str> = "xmlTextReaderConstValue";
-    fn attribute(reader: u64, name: std.ffi.CStr) -> i32 = "xmlTextReaderMoveToAttribute";
-    fn element(reader: u64) -> i32 = "xmlTextReaderMoveToElement";
-}
-
 struct Page {
     password: bool = false
     captcha: bool = false
@@ -23,66 +7,22 @@ struct Page {
     text: str = ""
 }
 
-fn attribute(reader: u64, name: std.ffi.CStr) -> str needs { HTML } {
-    if HTML.attribute(reader, name) != 1 { return "" }
-    let value = (HTML.value(reader) ?? "").clone()
-    let _ = HTML.element(reader)
-    value
-}
-
-fn read_page(bytes: [u8]) -> Page needs { HTML } fails { Fault } {
+fn read_page(bytes: std.bytes.Bytes) -> Page fails { Fault } {
     let bad = fault("Couldn't read the Snahp page")
     if bytes.len() == 0 || bytes.len() > 4194304 { fail bad }
-    // RECOVER | NOERROR | NOWARNING | NONET
-    let doc = HTML.parse(bytes, bytes.len().to_i32(), 0, c"UTF-8", 2145)
-    if doc == 0 { fail bad }
-    defer HTML.destroy(doc)
-    let r = HTML.walk(doc)
-    if r == 0 { fail bad }
-    defer HTML.close(r)
-    let page = Page {}
-    let inside: i32 = -1
-    let skip: i32 = -1
-    let found = false
-    loop {
-        let next = HTML.next(r)
-        if next == 0 { break }
-        if next < 0 { fail bad }
-        let depth = HTML.depth(r)
-        if depth <= skip { skip = -1 }
-        if depth <= inside { inside = -1 }
-        if skip >= 0 { continue }
-        if HTML.kind(r) == 1 {
-            let tag = (HTML.name(r) ?? "").clone()
-            let id = std.text.ascii_lower_str(attribute(r, c"id"))
-            if tag == "script" || tag == "style" || tag == "noscript" || tag == "nav" || id == "nav" {
-                skip = depth
-                continue
-            }
-            if id == "content" && !found {
-                page = Page {}
-                found = true
-                inside = depth
-            }
-            if found && inside < 0 { continue }
-            if tag == "input" {
-                let name = std.text.ascii_lower_str(attribute(r, c"name"))
-                if name == "pass1" || std.text.ascii_lower_str(attribute(r, c"type")) == "password" { page.password = true }
-                if name == "security_code" { page.captcha = true }
-            } else if tag == "img" {
-                let src = attribute(r, c"src")
-                if page.image.is_empty() || std.text.ascii_lower_str(src).contains("captchasecurityimages") {
-                    page.image = move src
-                }
-            } else if tag == "a" {
-                let href = attribute(r, c"href").trim()
-                if href.starts_with("//") { page.text.push("\nhttps:$href") }
-                else if moro.address(href).is_some() { page.text.push("\n$href") }
-            }
-        } else if HTML.kind(r) == 3 && (!found || inside >= 0) {
-            page.text.push("\n")
-            page.text.push(HTML.value(r) ?? "")
-        }
+    let source = bytes.to_str() ?? fail bad
+    let fields = lamina.select(source, lamina.Selectors {
+        content_id: "content", skip_id: "nav", password_name: "pass1",
+        code_name: "security_code", preferred_image: "captchasecurityimages", last_preferred: true
+    }) ?? fail bad
+    let page = Page {
+        password: fields.password, captcha: fields.code, image: fields.image.clone()
+    }
+    for field in fields.items {
+        let v = field.value
+        if field.source == .Text { page.text.push("\n$v") }
+        else if v.starts_with("//") { page.text.push("\nhttps:$v") }
+        else if moro.address(v).is_some() { page.text.push("\n$v") }
     }
     page
 }
@@ -131,7 +71,7 @@ struct Challenge {
     count: u64 = 1
 }
 
-fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<str> needs { Curl, HTML } fails { Fault } {
+fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<str> needs { Curl } fails { Fault } {
     let w = Wire.open()?
     defer Wire.close(move w)
     let page_url = url.clone()
@@ -140,7 +80,7 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
     let tried_code = false
     for _ in 0..12 {
         let response = visit(w, page_url, post, stopped)?
-        let page = read_page(response.body.view_of())?
+        let page = read_page(response.body)?
         page_url = response.url
         if page.password || page.captcha {
             // Challenges can be staged or share a form. Collect each answer

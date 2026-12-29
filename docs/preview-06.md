@@ -305,7 +305,9 @@ nothing about provider limits or throughput on a live connection.
 
 ### Protected posts with Lamina
 
-The regular Moro preview uses the system libxml2 reader. The separate
+Regular Moro now uses the [same Lamina reader as Moro Lab](design.md#link-intake-and-protected-posts) with the regular Moro queue and Keychain service. It does not import the Lab profile. The December 29 run of the regular app’s inspection worker matched all 415 expected results below, including all 28 intended challenges, with no outside links or unexpected prompts.
+
+The December 28 regular preview used the system libxml2 reader. The separate
 **Moro Lamina** preview uses `github:adamgrav/lamina@v0.1.0` at `b47fd32`.
 It has its own queue, Keychain service and application identifier. The default
 download folder is shared. The comparison build is ad hoc signed for local use.
@@ -463,6 +465,7 @@ export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OFFLINE=1
 just test
 just test-rar
 just test-key-refusal
+just endurance-posts
 just test-power
 just test-volumes
 just test-sanitizers
@@ -492,4 +495,4 @@ python3 -B tests/outline.py .work/smoke "$MORO_7Z" "$OLD/.work/old-smoke"
 2. Try one ordinary share and one permitted encrypted multipart archive. Keep automatic Trash and password storage off initially. Check the original names, the selected files, the extracted folder and a pause across a relaunch.
 3. Try a short daily window. Close the window with menu bar mode enabled and reopen it. Test sleep and wake with the actual network and drive before leaving an important queue unattended.
 
-The isolated runs do not validate login Keychain prompts, real macOS Trash moves, notification delivery to a user, physical sleep or a live quota reset. The HTML reader in this app is still libxml2. Fixture parity with an alternate reader is insufficient evidence about arbitrary pages.
+The isolated runs do not validate login Keychain prompts, real macOS Trash moves, notification delivery to a user, physical sleep or a live quota reset. Results on synthetic posts do not guarantee that arbitrary sites will parse the same way.

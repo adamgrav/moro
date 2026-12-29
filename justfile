@@ -51,6 +51,13 @@ endurance-window cycles="576" interval="150": native
     blood build desk.smoke.main --release -o .work/endurance-window
     python3 -Bu tests/endurance.py .work/endurance-window "$MORO_7Z" --window --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Resolve each source from a synthetic protected post before importing it.
+# Five batches cover each layout with each file type.
+endurance-posts cycles="5" interval="0" crash_every="2": native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/endurance-posts
+    python3 -Bu tests/endurance.py .work/endurance-posts "$MORO_7Z" --window --posts --cycles {{cycles}} --interval {{interval}} --crash-every {{crash_every}}
+
 # Silent loopback connections exercise the full 45-second inactivity timeout.
 test-timeouts: native
     mkdir -p .work
