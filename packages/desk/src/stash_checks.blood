@@ -563,6 +563,42 @@ fn check_replace_root(path: str) needs { Library } fails { Fault } {
     assert saved.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// Removing one child leaves a card on its sibling. After successful
+// replacement the card belongs to the new import alone, even after Undo.
+fn check_card_transfer(path: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/transfer-card.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let one = Item { name: "One.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let two = one.clone()
+    two.source.id = "File0002"
+    two.name = "Two.png"
+    fixture_listing(mut s, bus, db, mut vault, link, [one, two])?
+    let old = s.q.stash[0].token()
+    let owner = s.q.stash[0].id
+    s.q.organize(db, old, "My prints", "Art", true)?
+    let removed = Set.new<u64>()
+    let _ = removed.insert(s.q.stash[1].id)
+    s.unstash(bus, db, removed)?
+    assert s.q.stash.len() == 1 && s.undo_cards.contains(old)
+    let new = "https://example.net/replacement.png"
+    s.inspect(bus, db, mut vault, new, false, owner)?
+    assert next_reference(bus)? == new
+    let file = Item { name: "replacement.png", host: "example.net", source: Source { url: new.clone() } }
+    s.scan_done(bus, db, mut vault, Batch { items: [file], errors: Vec.new() })
+    assert s.q.stash.len() == 1 && s.q.card(s.q.stash[0]).pinned && !s.q.cards.contains(old)
+    s.restore(db)?
+    let saved = db.load(path)?
+    assert saved.stash.len() == 2 && saved.cards.len() == 1 && !saved.cards.contains(old)
+    assert saved.jobs.is_empty() && bus.jobs.len() == 0
+}
+
 // A failed refresh can give a missing child a retry time. Replacing the
 // child must not remove other bookmarks or their organizer preferences.
 fn check_replace_member(path: str) needs { Library } fails { Fault } {
@@ -1096,6 +1132,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_inspection_edits(path)?
     check_repeat_cancel(path)?
     check_replace_member(path)?
+    check_card_transfer(path)?
     check_replace_root(path)?
     check_remove_refresh(path)?
     check_share_refresh(path)?

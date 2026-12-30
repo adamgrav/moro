@@ -807,7 +807,17 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         // A link already consumed by Downloads supplied no new bookmark.
         let _ = drop.remove(replacement)
     }
+    let transferred = if inherit.is_empty() || s.undo_cards.is_empty() { "" } else {
+        for entry in s.q.stash {
+            if entry.id == replacement { break entry.token() }
+        } else { "" }
+    }
     s.q.edit_library(db, drop, move fresh, inherit, volumes)?
+    // Restoring an earlier sibling cannot duplicate the organizer
+    // settings that just followed a successful one-to-one replacement.
+    if !transferred.is_empty() && !s.q.cards.contains(transferred) {
+        let _ = s.undo_cards.remove(transferred)
+    }
     if rechecking {
         for key in returned.items_view() { let _ = s.availability.returned.insert(key) }
         s.availability.finished += inputs.len()

@@ -241,7 +241,7 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault) needs { I
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     s.q.organize(db, s.q.stash[0].token(), "Plates", "", true)?
     ui.show(mut s)
-    let cases = [link.clone(), link.clone(), link.clone(), "$link/folder/Child001"]
+    let cases = [link.clone(), link.clone(), link.clone(), link.clone(), link.clone(), "$link/folder/Child001"]
     for scenario in 0..cases.len() {
         let same = cases[scenario]
         let old = s.q.stash[0].id
@@ -266,6 +266,26 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault) needs { I
             if scenario == 1 { ui.list.pick(s.q, [0], false) }
             else { ui.handle(mut s, bus, db, mut vault, RESET_PICK)? }
             assert !ui.list.checked.contains(current)
+        }
+        if scenario == 3 {
+            // The re-pasted child vanishes, then returns before Undo.
+            ui.list.pick(s.q, [0], false)
+            s.changed = true
+            ui.show(mut s)
+            assert ui.list.picked == 1
+            fixture_listing(mut s, bus, db, mut vault, same, [second.clone()])?
+            ui.show(mut s)
+            assert ui.list.picked == 0
+            fixture_listing(mut s, bus, db, mut vault, same, [first.clone(), second.clone()])?
+            ui.show(mut s)
+            assert ui.list.picked == 0
+        } else if scenario == 4 {
+            // Only the other file is currently checked. Explicit Clear
+            // also applies to the matching old selection for the first.
+            ui.list.pick(s.q, [1], false)
+            s.changed = true
+            ui.show(mut s)
+            ui.handle(mut s, bus, db, mut vault, RESET_PICK)?
         }
         ui.handle(mut s, bus, db, mut vault, UNDO_DROP)?
         ui.show(mut s)

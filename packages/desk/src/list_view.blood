@@ -328,6 +328,9 @@ fn List.saved(mut list: List, q: Queue) {
                 "${entry.scope()}/${entry.group[..end]}"
             }
         if gap || entry.state == .Blocked {
+            // Do this even on the Downloads tab. An unavailable file
+            // may return before the next visible Stash update.
+            if !list.undo_checked.is_empty() { list.forget_pick(entry) }
             let _ = affected.insert_str_view(token)
             if (!gap && !entry.failed_share()) || failed_shares.insert_str_view(token) { list.issues += 1 }
         }
@@ -592,7 +595,11 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
 // A newer explicit uncheck beats an older checkbox in the Undo snapshot,
 // even if repasting the same bookmark assigned a different row ID.
 fn List.unpick(mut list: List, e: Saved) {
-    if !list.checked.remove(e.id) || list.undo_checked.is_empty() { return }
+    let _ = list.checked.remove(e.id)
+    if !list.undo_checked.is_empty() { list.forget_pick(e) }
+}
+
+fn List.forget_pick(mut list: List, e: Saved) {
     if list.undo_checked.lookup_str(e.fingerprint) is .Some(listing) && listing == e.listing {
         let _ = list.undo_checked.remove(e.fingerprint)
     }
