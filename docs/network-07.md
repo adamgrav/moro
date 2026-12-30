@@ -1,0 +1,74 @@
+# Transfer paths and saved-link checks
+
+This branch is a private 0.7 experiment. It extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. The path editor, a per-file connection change and a bulk-check action have no desktop controls in this branch.
+
+## Connection ownership
+
+[DownloadPath](../packages/desk/src/path.blood) is a kind and a port. A job takes its binding when it enters Downloads. The queue stores that binding with its other state. A saved bookmark still has no transfer path.
+
+| Binding | Effect |
+| --- | --- |
+| Environment | Preserve the behavior of older queue rows and the ordinary desktop host. |
+| Direct | Disable proxy selection for this transfer, including environment defaults. |
+| CONNECT | Use one HTTP tunnel through the configured loopback port. |
+| SOCKS5h | Use one local SOCKS5 proxy and ask it to resolve the target name. |
+
+Explicit proxy modes accept only a canonical decimal port from 1 through 65535 on IPv4 loopback. No passwords, remote proxy addresses, alternative exits or automatic switching. The native adapter applies the selected policy to each request, including redirects. See libcurl’s [proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html), [exclusion rules](https://curl.se/libcurl/c/CURLOPT_NOPROXY.html) and [tunneling](https://curl.se/libcurl/c/CURLOPT_HTTPPROXYTUNNEL.html).
+
+* A download uses the selected path for web requests, MEGA download tickets and storage ranges. Link inspection, folder metadata and protected forms keep their ordinary environment behavior. A download setting does not make all app traffic private. The proxy can observe destinations. A connection to an HTTP origin is still plaintext.
+* A choice is a snapshot for an attempt. A later default applies to new jobs. If a job requires a different proxy, dispatch stops before opening the source. It never silently falls back to direct.
+* [The MEGA connection cache](../packages/desk/src/mega.blood) is worker-local. A failure, path change or network generation change invalidates the pool. A late outcome can still impose a server wait but cannot train a new path's speed estimate.
+* `Session.bind_path` is for the test host. It checks writer ownership and commits the new binding before changing the in-memory job. No edit of an active writer, removal, publication or completed result. Any future UI should limit an explicit change to a stopped row and ask for confirmation before retrying. Changing a default alone never edits a queued binding.
+* The isolated review host can call `lab_path` on startup. A missing setting means direct. A malformed setting is an error. The standard desktop entry point never reads the file.
+
+## Error ownership and time
+
+The [native adapter](../packages/desk/native/curl.c) tracks complete response headers separately from the end of the body. An error response can therefore stop a download without waiting for an absent body. A denied tunnel has its own [CONNECT response code](https://curl.se/libcurl/c/CURLINFO_HTTP_CONNECTCODE.html). Its delay comes from the CONNECT block via [curl_easy_header](https://curl.se/libcurl/c/curl_easy_header.html), never from an origin trailer.
+
+| Event | Consequence |
+| --- | --- |
+| HTTP 408, 429 or 5xx from a web origin | Retry the affected operation. Preserve an explicit server delay even if automatic attempts run out. |
+| CONNECT 407 | Stop with a proxy authentication message. The experiment has no authentication flow. |
+| Retryable proxy refusal | Keep a per-job delay distinct from the MEGA limit. |
+| MEGA quota from a download | Keep the latest shared deadline across jobs. Admit unrelated web transfers. |
+| MEGA quota from metadata | Hold both further metadata requests and new MEGA transfers. |
+| Metadata-only retry delay | Hold new MEGA lookups until the lookup deadline. A mixed paste can still keep independent web links. |
+| Interrupted or stale path | Reacquire the ticket on retry. Never reuse an earlier connection pool to change a binding. |
+
+The queue stores absolute deadlines at second precision and rounds explicit server delays up. The existing caps are one day for ordinary retry delays and seven days for a MEGA quota. A missing quota duration defaults to one hour. These internal limits do not predict a live provider's reset time.
+
+A single poll can advance multiple [ranges](../packages/desk/src/ranges.blood). Inspect every completed refusal before acting on the current reader's end of stream. Keep the longest job delay and the longest provider wait independently. For example, a 45-second MEGA wait and a 1,800-second refusal on a different tunnel affect the rest of the queue for different lengths of time. A successful body from an earlier worker cannot release a newer quota. Only one eligible MEGA job probes after expiry. Its first payload confirms admission. A ticket alone is insufficient.
+
+The [journal guard](../packages/desk/src/journal_guard.blood) drains late results after a write failure. A live server deadline survives reload, a missing volume, a missing partial and a subsequent user decision to start over. A disk fault still requires its own recovery step. An HTTP resume validates identity and prefix before appending. A MEGA resume rereads the prefix, aligns to a 16-byte boundary and verifies the whole result before publication.
+
+## Checking saved listings
+
+[Session.recheck](../packages/desk/src/recheck.blood) accepts exact saved IDs. Selecting one child rechecks its whole saved share. It deduplicates identical listing references and keeps a root and a selected subtree distinct. It skips generic web URLs and unresolved interactive posts. Use the existing explicit Retry or Replace Link flow for those. A check never queues a transfer.
+
+A group can wait behind a provider deadline, another inspection or an offline connection. Folder listings stay separate. Adjacent single-file lookups in the same original collection can share one normal bounded metadata request, up to 32 files. Collection boundaries matter when two posts contain archives with the same part names. Group cancellation removes outstanding work while preserving unrelated imports.
+
+An authoritative listing can mark a missing child unavailable. A timeout keeps the last good listing. A returning child is available but unchecked. A consumed bookmark cannot be recreated by a late success or failure. The [Stash transaction](../packages/desk/src/stash.blood) also retires an obsolete failure row when an authoritative response confirms removal.
+
+## Check the changes
+
+Run in `nix develop` on Apple Silicon. The portable core also runs on Linux. See the [validation record](validation.md) for what the fixtures cannot prove.
+
+| Command | Coverage |
+| --- | --- |
+| `just test-core` | Portable provider parsing and range decisions. |
+| `just test` | Native flows, real workers, [headers](../tests/error_headers.py), [connection paths](../tests/paths.py), [lookup deadlines](../tests/lookup_delay.py), [bulk checks](../tests/recheck_files.py) and [HTTP restart](../tests/web_restart.py). |
+| `just test-sanitizers` | The instrumented adapter and worker fixtures under the address, undefined-behavior and thread sanitizers. |
+| `just test-key-refusal` and `just test-timeouts` | Recoverable paste drafts and the full inactivity timer. |
+| `just test-restarts 100` and `just endurance-posts 17 0 3` | Forced quits, archive work, protected posts, quota admission and collision handling. |
+| `just test-volumes` and `just test-power` | Disposable APFS volumes and process sleep assertions. |
+| `just package` and `just preview` | Local package round trip and native views in both appearances. |
+| `just bench-wake 4` | Compare silent and active workers with a hidden AppKit window at different delivery cadences. |
+
+For a routed smoke run, run `just native` and `mkdir -p .work`, build `blood build desk.smoke.main --release -o .work/route-smoke`, then run the following. Substitute `socks5h` or `direct` for `connect` to change the synthetic path. All servers and proxies use loopback.
+
+```sh
+python3 -Bu tests/endurance.py .work/route-smoke "$MORO_7Z" \
+  --route connect --window --posts --cycles 8 --interval 0 --crash-every 3 --observe-every 2
+```
+
+These fixtures exercise explicit routing in test hosts. They do not prove compatibility with a particular proxy product, Keychain prompt behavior, physical sleep or a live quota reset. The proposed desktop controls still need design review.
