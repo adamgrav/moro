@@ -19,10 +19,15 @@ def log(*args):
     print(datetime.now(timezone.utc).isoformat(timespec="seconds"), *args, flush=True)
 
 
-def verify(binary, extended):
+def verify(binary, extended, full):
     sample = File(111)
-    files = [f"File{1000+i}" for i in range(270)]
-    records = {name: {"s": 111, "at": attr(name + ".dat", bytes(range(16)))} for name in files}
+    total = 20000 if full else 270
+    files = [f"Fil{10000+i}" if full else f"File{1000+i}" for i in range(total)]
+    # Reuse 270 encrypted titles in the full fixture, so the 20,000
+    # independent imports also exercise bulk renames and repeated names.
+    titles = [f"File{1000+i}.dat" for i in range(270)]
+    encoded = [attr(name, bytes(range(16))) for name in titles]
+    records = {name: {"s": 111, "at": encoded[i % len(titles)]} for i, name in enumerate(files)}
     counts = Counter()
     seen = defaultdict(list)
     calls = []
@@ -55,7 +60,8 @@ def verify(binary, extended):
                     answer.append(-9)  # unavailable once, then back but no longer checked
                 else:
                     answer.append(records[name])
-            log("request", len(calls), "entries", len(batch), "first", batch[0], "total", counts.total())
+            if not full or len(calls) == 1 or len(calls) % 25 == 0:
+                log("request", len(calls), "entries", len(batch), "first", batch[0], "total", counts.total())
             self._send(200, {}, json.dumps(answer).encode())
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server, tempfile.TemporaryDirectory() as work:
@@ -63,6 +69,8 @@ def verify(binary, extended):
         thread.start()
         folder = Path(work)
         try:
+            if full:
+                (folder / "full").touch()
             (folder / "test-key").write_bytes(secrets.token_bytes(32))
             (folder / "sample-key").write_text(sample.key)
             url = f"http://127.0.0.1:{server.server_port}"
@@ -73,11 +81,12 @@ def verify(binary, extended):
                     while not goal():
                         assert proc.poll() is None and not errors, (proc.returncode, errors)
                         assert time.monotonic() - start < seconds, (len(calls), counts.total())
-                        time.sleep(.25 if seconds < 180 else 5)
-                wait_for(lambda: counts.total() >= 270, 90)
-                assert [len(c) for c in calls] == [32] * 8 + [14]
+                        time.sleep(5 if seconds > 600 else .25)
+                wait_for(lambda: counts.total() >= total, 210 if full else 90)
+                assert [len(c) for c in calls] == [min(32, total-i) for i in range(0, total, 32)]
                 assert calls[0][0] == files[-1] and counts == Counter(files)
-                log("First pass", len(calls), "metadata requests, visible row first")
+                log("First pass", len(calls), "metadata requests, visible row first in",
+                    round(time.monotonic() - start, 2), "seconds")
                 if extended:
                     # Three ordinary six-hour refreshes. The longest transient
                     # case settles at about 7h19m and is checked again at 13h19m.
@@ -94,10 +103,10 @@ def verify(binary, extended):
                 assert db.execute("SELECT COUNT(*) FROM queue WHERE id>0").fetchone() == (0,)
                 assert db.execute("SELECT COUNT(*) FROM history").fetchone() == (0,)
                 items = [json.loads(row[0]) for row in db.execute("SELECT payload FROM stash ORDER BY id")]
-            assert len(items) == 270
+            assert len(items) == total
             assert not list(folder.glob(".moro-*")) and not list(folder.glob("*.dat"))
-            assert [v["id"] for v in items] == list(range(1, 271))
-            assert len({v["collection"] for v in items}) == 270
+            assert [v["id"] for v in items] == list(range(1, total+1))
+            assert len({v["collection"] for v in items}) == total
             assert sample.key.encode() not in (folder / "store").read_bytes()
             if extended:
                 for name in files:
@@ -112,6 +121,9 @@ def verify(binary, extended):
             else:
                 assert [v["misses"] for v in items[:4]] == [1, 1, 1, 1]
                 assert items[5]["issue"] and all(v["checked_at"] for v in items[4:])
+                for i, item in enumerate(items):
+                    if i >= 4 and i != 5:
+                        assert item["name"] == titles[i % len(titles)]
             log("PASS", counts.total(), "observations,", len(calls), "metadata requests, zero transfers")
         finally:
             server.shutdown()
@@ -121,6 +133,8 @@ def verify(binary, extended):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
-    parser.add_argument("--extended", action="store_true", help="keep the window open through three six-hour refreshes")
+    size = parser.add_mutually_exclusive_group()
+    size.add_argument("--full", action="store_true", help="use all 20,000 saved rows for one pass")
+    size.add_argument("--extended", action="store_true", help="keep the window open through three six-hour refreshes")
     args = parser.parse_args()
-    verify(args.binary, args.extended)
+    verify(args.binary, args.extended, args.full)

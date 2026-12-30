@@ -128,7 +128,7 @@ fn Session.connection_failure(mut s: Session, db: Store, i: u64, issue: Fault) -
     let stopped = issue.reason == .Proxy && issue.loss == .Unreachable && issue.disconnected()
     if !change && !stopped { return false }
     let job = j.clone()
-    if present("${job.stage.dir}/partial") is .Some(file) && job.stage.same(file) { job.bytes = file.len }
+    let _ = job.record_partial()
     if change {
         let .Some(backup) = job.backup else { return false }
         job.path = backup

@@ -311,8 +311,7 @@ fn Session.finish_worker(mut s: Session, bus: Bus, db: Store, id: u64, save_limi
     if save_limit { db.settings(s.q.prefs)? }
     let .Some(i) = found else { return .None }
     s.q.jobs[i].phase = if resume { .Queued } else { .Paused }
-    let path = "${s.q.jobs[i].stage.dir}/partial"
-    if present(path) is .Some(stat) && s.q.jobs[i].stage.same(stat) { s.q.jobs[i].bytes = stat.len }
+    let _ = s.q.jobs[i].record_partial()
     if s.q.jobs[i].removing {
         s.forget(bus, db, i)?
     } else { db.save(s.q.jobs[i])? }
@@ -428,7 +427,10 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.q.jobs[i].honor_wait(issue, seconds() + 1)
             }
             if s.finish_worker(bus, db, id, issue.quota_wait != 0)? is .Some(i) {
-                if !s.connection_failure(db, i, issue)? { s.failed(db, i, issue)? }
+                if !s.connection_failure(db, i, issue)? {
+                    let _ = s.q.jobs[i].record_partial()
+                    s.failed(db, i, issue)?
+                }
             }
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)

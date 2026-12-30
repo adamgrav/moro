@@ -142,6 +142,18 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     pump.environment(mut s, bus, db, 4)?
     s.dispatch(bus, db, mut vault)?
     assert s.q.jobs[0].phase == .Busy && bus.jobs.len() == 1 && s.q.jobs[0].bytes == 13
+    // A worker can stop before the next speed sample. Neither the persisted
+    // count nor the decision to keep retrying should depend on its cadence.
+    let .Ok(retry) = bus.jobs.try_recv() else { fail fault("Missing slow retry") }
+    assert retry.id == id
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 13, std.bytes.of_str("tail"))?
+    }
+    s.apply(bus, db, mut vault, .Problem { id, issue: absent })?
+    let pending = db.load(path)?.jobs[0]
+    assert pending.phase == .Waiting && pending.failures == 5 && pending.bytes == 17
     s.q.jobs[0].stage.discard()
 }
 

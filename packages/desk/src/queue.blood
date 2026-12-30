@@ -298,9 +298,7 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
         job.issue = ""
         job.after = 0
         job.wait_reason = .Other
-        if job.stage.owned() && present("${job.stage.dir}/partial") is .Some(stat) && job.stage.same(stat) {
-            job.bytes = stat.len
-        } else {
+        if !job.record_partial() {
             job.phase = .Failed
             job.issue = "The partial file is missing or changed"
             job.wait_reason = .Partial
@@ -308,6 +306,17 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
         db.save(job)?
     }
     q.jobs[i] = move job
+}
+
+// The worker has closed the file. The last speed sample can predate an
+// entire short response or the truncation of a superseded representation.
+// Observe only the file we still own. Resume validates its contents separately.
+fn Job.record_partial(mut job: Job) -> bool needs { std.sys.Fs } {
+    if !job.stage.owned() { return false }
+    let stat = present("${job.stage.dir}/partial") ?? return false
+    if !job.stage.same(stat) { return false }
+    job.bytes = stat.len
+    true
 }
 
 fn Job.server_wait(j: Job) -> bool {

@@ -55,11 +55,23 @@ endurance-stash: native
     blood build desk.smoke.main --release -o .work/endurance-stash
     python3 -Bu tests/availability.py .work/endurance-stash --extended
 
+# One real AppKit refresh of all 20,000 saved rows, including bulk renames.
+test-full-stash: native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/full-stash
+    python3 -Bu tests/availability.py .work/full-stash --full
+
 # Read and verify high HTTP offsets with a sparse 50 GB logical file.
 test-large-resume: native
     mkdir -p .work
     blood build desk.rig.main --release -o .work/large-resume
     python3 -Bu tests/large_resume.py .work/large-resume
+
+# Leave one origin unreachable for multiple five-minute waits and a relaunch.
+test-outage periods="2": native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/outage
+    python3 -Bu tests/outage.py .work/outage "$MORO_7Z" --periods {{quote(periods)}}
 
 # Force a one-time switch for every new job. Only the backup is reachable.
 endurance-failover cycles="5" interval="0": native
