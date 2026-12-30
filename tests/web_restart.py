@@ -14,13 +14,18 @@ import zlib
 from origin import _Handler, ThreadingHTTPServer
 
 
-def verify(binary, parent=None, pressure=None):
+def verify(binary, parent=None, pressure=None, *, finish_chunked=False):
     chunk = 1024 * 1024
     data = b"".join(bytes([n]) * chunk for n in range(24))
     seen = []
     replacement_size = 1 << 60 if pressure is None else 20 * chunk
     reject_range = threading.Event()
     replace = threading.Event()
+    chunked = threading.Event()
+    finish = threading.Event()
+    holding = threading.Event()
+    end_stream = threading.Event()
+    next_data = data[::-1] + b"end"
     reject_reset = threading.Event()
     release = threading.Event()
 
@@ -34,6 +39,25 @@ def verify(binary, parent=None, pressure=None):
                 assert self.headers["If-Range"] == '"v1"'
                 if reject_range.is_set():
                     return self._send(416, {"Content-Range": "bytes */3"})
+                if chunked.is_set():
+                    self.send_response(200)
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.send_header("ETag", '"v3"')
+                    self.end_headers()
+                    # A stream can end with an error *after* transferring
+                    # enough bytes for multiple durable checkpoints.
+                    payload = next_data if finish.is_set() else next_data[:3 * chunk]
+                    try:
+                        self.wfile.write(f"{len(payload):x}\r\n".encode())
+                        self.wfile.write(payload)
+                        if holding.is_set():
+                            end_stream.wait(10)
+                        if finish.is_set():
+                            self.wfile.write(b"\r\n0\r\n\r\n")
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    self.close_connection = True
+                    return
                 if replace.is_set():
                     # The origin ignores the range and starts a full
                     # replacement. Space must be checked before either reset.
@@ -101,11 +125,18 @@ def verify(binary, parent=None, pressure=None):
                 replace.set()
                 with (pressure if pressure is not None else nullcontext()):
                     full = subprocess.run(cmd, capture_output=True, timeout=8)
-                assert full.returncode and b"disk space" in full.stderr and seen == [0, saved], full
-                assert partial.read_bytes() == data[:21*chunk], "insufficient space for replacement lost saved bytes"
+                    assert full.returncode and b"disk space" in full.stderr and seen == [0, saved], full
+                    assert partial.read_bytes() == data[:21*chunk], "a known-length reset discarded the prefix"
+                    replace.clear()
+                    chunked.set()
+                    short = subprocess.run(cmd, capture_output=True, timeout=8)
+                    assert short.returncode and seen == [0, saved, saved], short
+                    if pressure is not None:
+                        assert b"disk space" in short.stderr, short
+                assert partial.read_bytes() == data[:21*chunk], "unfinished chunked replacement lost saved bytes"
                 assert json.loads(partial.with_name("validator").read_bytes()) == checkpoint
-                replace.clear()
-                tried = [0, saved]
+                chunked.clear()
+                tried = [0, saved, saved]
                 if pressure is None:
                     # An unsatisfied suffix must lead to one unconditional GET.
                     # Reject an oversized replacement before resetting the old
@@ -126,10 +157,35 @@ def verify(binary, parent=None, pressure=None):
                 current.rmdir()
                 partial.with_name("original-record").rename(current)
                 reject_reset.clear()
+                if finish_chunked:
+                    chunked.set()
+                    finish.set()
+                if pressure is None and not finish_chunked:
+                    # Kill the process with a complete original prefix
+                    # followed by an uncommitted replacement suffix.
+                    chunked.set()
+                    holding.set()
+                    child = subprocess.Popen(cmd, stderr=subprocess.PIPE)
+                    try:
+                        deadline = time.monotonic() + 8
+                        while partial.stat().st_size != initial.st_size + 3 * chunk:
+                            if child.poll() is not None or time.monotonic() > deadline:
+                                raise AssertionError("Replacement suffix was not staged")
+                            time.sleep(.005)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                        child.wait(timeout=5)
+                        end_stream.set()
+                    holding.clear()
+                    chunked.clear()
+                    assert partial.read_bytes()[:initial.st_size] == data[:21*chunk]
+                    assert json.loads(current.read_bytes()) == checkpoint
+                    tried.append(saved)
                 subprocess.run(cmd, check=True, timeout=8)
                 assert seen == tried + [saved, saved], seen
                 result = root / "result.bin"
-                assert hashlib.sha256(result.read_bytes()).digest() == hashlib.sha256(data).digest()
+                assert hashlib.sha256(result.read_bytes()).digest() == hashlib.sha256(next_data if finish_chunked else data).digest()
                 assert not list(root.glob(".moro-*"))
         finally:
             release.set()
@@ -140,3 +196,5 @@ def verify(binary, parent=None, pressure=None):
 
 if __name__ == "__main__":
     verify(sys.argv[1])
+    verify(sys.argv[1], finish_chunked=True)
+    print("Chunked replacement held the old checkpoint through failure and published the full new body")

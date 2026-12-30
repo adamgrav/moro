@@ -148,6 +148,7 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
         let length: Option<u64> = try std.num.parse_u64(wire.header(c"Content-Length"))
         let suggested = moro.disposition(wire.header(c"Content-Disposition"))
         let record = previous.clone()
+        let held: u64 = 0
         let offset: u64 = 0
         let expected = length
         if status == 206 {
@@ -168,14 +169,21 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
             // A server can ignore If-Range and send a different file.
             // If it cannot fit even after reclaiming the original bytes,
             // keep both the old prefix and its validator for a later retry.
-            if length_on_disk > 0 { stage.check_write(length ?? 0, 0, length_on_disk)? }
-            // Commit a zero offset before truncation. A crash on either
-            // side must not pair a previous checksum with an empty file.
+            if length_on_disk > 0 && length is .Some(size) { stage.check_write(size, 0, length_on_disk)? }
             let name = if suggested.is_empty() { "" } else { moro.save_name(suggested, 0) }
             record = Validator { endpoint, tag, size: length ?? 0, name }
-            record.store(stage)?
-            io(try std.sys.Fs.truncate(fd, 0))?
-            if length_on_disk > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            if length.is_none() && bytes > 0 && !validator.is_empty() {
+                // A chunked replacement has no size to preflight. Append
+                // behind the old checkpoint on our own descriptor. Nothing
+                // in the suffix can be mistaken for verified prefix bytes.
+                held = length_on_disk
+            } else {
+                // Commit a zero offset before truncation. A crash on either
+                // side must not pair a previous checksum with an empty file.
+                record.store(stage)?
+                io(try std.sys.Fs.truncate(fd, 0))?
+                if length_on_disk > 0 { io(try std.sys.Fs.sync(fd, .Ordered))? }
+            }
             crc = 0
         } else if status == 416 && resume {
             resume = false
@@ -189,8 +197,19 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
         let reported = std.sys.Clock.now()
         // Pause, stop and ordinary disconnects preserve the exact offset.
         // On a process kill the last committed checkpoint is still usable.
-        errdefer { record.mark(stage, crc, offset) ?? () }
+        let budget: u64 = 0
+        errdefer {
+            if held > 0 { std.sys.Fs.truncate(fd, held) ?? () }
+            else { record.mark(stage, crc, offset) ?? () }
+        }
         while n > 0 {
+            if expected.is_none() {
+                // Recheck free space at least once per MiB. Never turn
+                // an unknown total into an advertised size on a disk wait.
+                if n > budget { budget = std.num.min(CHUNK, stage.available(0)?) }
+                if n > budget { fail low_space("Free more disk space to continue") }
+                budget -= n
+            }
             if expected.is_some() && (offset > total || n > total - offset) {
                 fail fault("Reply longer than the advertised file")
             }
@@ -200,12 +219,12 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
                 let last = io(try std.sys.Fs.read_exact_at(fd, offset, 1))?
                 if n != 1 || last.view_of()[0] != buf.view_of()[0] { fail damaged("The last byte of the file changed") }
             } else {
-                write_block(fd, offset, buf.view_range(0, n))?
+                write_block(fd, held + offset, buf.view_range(0, n))?
                 if !record.tag.is_empty() { crc = Disk.crc32(crc, buf.view_range(0, n)) }
             }
             offset += n
             let interval = if record.saved == 0 { CHUNK } else { 16777216 }
-            if !record.tag.is_empty() && offset - record.saved >= interval {
+            if held == 0 && !record.tag.is_empty() && offset - record.saved >= interval {
                 record.mark(stage, crc, offset)?
             }
             let now = std.sys.Clock.now()
@@ -216,6 +235,27 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
             n = wire.read_payload(mut buf, check)?
         }
         if expected.is_some() && offset != total { fail temporary() }
+        if held > 0 {
+            if check(.Poll).stopped { fail canceled() }
+            // EOF proved the whole replacement fits. Reset the validator
+            // before overwriting any old byte, then copy towards the front
+            // in bounded blocks. A stop here checkpoints only copied bytes.
+            record.size = offset
+            record.store(stage)?
+            let source = held
+            held = 0
+            offset = 0
+            crc = 0
+            while offset < record.size {
+                if check(.Poll).stopped { fail canceled() }
+                let block = io(try std.sys.Fs.read_exact_at(fd, source + offset, std.num.min(CHUNK, record.size - offset)))?
+                write_block(fd, offset, block.view_of())?
+                if !record.tag.is_empty() { crc = Disk.crc32(crc, block.view_of()) }
+                offset += block.len()
+                if offset - record.saved >= 16777216 { record.mark(stage, crc, offset)? }
+            }
+            io(try std.sys.Fs.truncate(fd, offset))?
+        }
         io(try std.sys.Fs.sync(fd, .Ordered))?
         record.mark(stage, crc, offset)?
         return Receipt { name: suggested, size: offset, modified: io(try std.sys.Fs.stat_fd(fd))?.modified.ns }
