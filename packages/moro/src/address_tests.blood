@@ -13,6 +13,16 @@ test "a filename from the path excludes the query and key" {
     }
 }
 
+test "compare absolute DNS names without rewriting the origin" {
+    let .Some(a) = moro.address("https://MeGa.NZ.:443/folder/test") else { assert false; return }
+    assert a.host == "mega.nz" && a.provider == .Mega && a.origin == "https://MeGa.NZ.:443"
+    assert moro.provider(moro.host_key("WWW.MEGA.IO.")) == .Mega
+    assert moro.provider(moro.host_key("LnK.Snahp.Eu.")) == .Snahp
+    assert moro.provider(moro.host_key("mega.nz.example.")) == .Direct
+    assert moro.address("https://./test").is_none()
+    assert moro.address("https://mega.nz../test").is_none()
+}
+
 test "route only exact hosts" {
     if moro.address("https://mega.nz.evil.test/folder/key#secret") is .Some(a) {
         assert a.provider == .Direct

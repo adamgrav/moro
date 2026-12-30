@@ -29,7 +29,8 @@ pub fn address(url: str) -> Option<Address> from {} {
         let number = std.num.parse_u64(port) ?? 0
         if number == 0 || number > 65535 { return .None }
     }
-    let host = std.text.ascii_lower_str(auth[0..separator].clone())
+    let host = host_key(auth[0..separator].clone())
+    if host.is_empty() { return .None }
     let suffix = url[end..].clone()
     let path = if suffix.starts_with("/") { suffix.clone() } else { "/$suffix" }
     .Some(Address { host: host.clone(), path, provider: provider(host), origin: url[..end].clone() })

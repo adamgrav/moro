@@ -4,10 +4,18 @@ namespace moro
 @derive(Copy, Eq)
 pub enum Provider { Direct, Mega, Snahp }
 
+/// A trailing root label denotes the same DNS host. Keep this key
+/// separate from the untouched origin used to request the resource.
+pub fn host_key(raw: str) -> str {
+    if raw.ends_with("..") { return "" }
+    if raw.ends_with(".") { return std.text.ascii_lower_str(raw[..raw.len() - 1].clone()) }
+    std.text.ascii_lower_str(raw)
+}
+
 /// The caller supplies the parsed, lower-case DNS name, without a port.
 pub fn provider(host: str) -> Provider {
     if host == "mega.nz" || host == "mega.co.nz" || host == "mega.io" ||
-        host == "www.mega.nz" || host == "www.mega.co.nz" {
+        host == "www.mega.nz" || host == "www.mega.co.nz" || host == "www.mega.io" {
         return .Mega
     }
     if host == "lnk.snahp.eu" || host == "links.snahp.it" ||

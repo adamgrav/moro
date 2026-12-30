@@ -35,7 +35,7 @@ fn rule_hosts(text: str) -> Option<str> {
     let result = ""
     let seen: Set<str> = Set.new()
     for entry in std.text.split(text, ",") {
-        let host = std.text.ascii_lower_str(entry.trim().clone())
+        let host = moro.host_key(entry.trim().clone())
         if host.is_empty() || host.len() > 253 || moro.provider(host) != .Direct { return .None }
         for label in std.text.split(host, ".") {
             if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return .None }
@@ -66,7 +66,8 @@ fn Routing.valid(r: Routing) -> bool {
 
 fn Routing.includes(r: Routing, host: str) -> bool {
     if r.backup.is_none() || host.is_empty() { return false }
-    let name = std.text.ascii_lower_str(host)
+    let name = moro.host_key(host)
+    if name.is_empty() { return false }
     let provider = moro.provider(name)
     if provider == .Mega { return r.mega }
     if provider != .Direct { return false }

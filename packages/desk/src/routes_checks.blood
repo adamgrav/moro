@@ -89,18 +89,19 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     let rule = Routing { primary, backup: .Some(backup) }
     assert rule.valid() && rule.includes("cdn.example.com") && !rule.includes("mega.nz")
     assert !rule.includes("lnk.snahp.eu") && !rule.includes("")
+    assert !rule.includes("MEGA.NZ.") && !rule.includes("www.mega.io") && !rule.includes("lnk.snahp.eu.")
     rule.mega = true
-    assert rule.includes("mega.nz")
-    for bad in ["", "ftp://test", "user:password", "example.com/path", "*", "in valid", ".net", "foo..bar", "-bad", "mega.nz", "x,"] {
+    assert rule.includes("mega.nz") && rule.includes("www.MEGA.nz.")
+    for bad in ["", "ftp://test", "user:password", "example.com/path", "*", "in valid", ".net", "foo..bar", "-bad", "mega.nz", "MEGA.nz.", "x,..", "x,"] {
         assert rule_hosts(bad).is_none()
     }
-    let .Some(names) = rule_hosts("  EXAMPLE.com,cdn.test,example.com ") else { fail missing_path() }
+    let .Some(names) = rule_hosts("  EXAMPLE.com.,cdn.test,example.com ") else { fail missing_path() }
     assert names == "example.com, cdn.test"
     rule.rule = .Only
     rule.hosts = names
     assert rule.valid() && rule.includes("EXAMPLE.COM") && !rule.includes("sub.example.com")
     rule.rule = .Except
-    assert !rule.includes("example.com") && rule.includes("sub.example.com")
+    assert !rule.includes("example.com") && !rule.includes("EXAMPLE.COM.") && rule.includes("sub.example.com")
     let p = s.q.prefs.clone()
     p.routing = rule.clone()
     p.routing.backup = .Some(primary)
