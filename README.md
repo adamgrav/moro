@@ -3,17 +3,17 @@
 A native macOS download manager written in [Blood](https://blood-lang.org/). Save links now, choose files later, and follow each download through to its folder in Finder.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/stash-dark.png">
-  <img src="docs/stash-light.png" alt="Stash with a nested share, two selected files and individual retry, replace and unlock actions" width="1040">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/availability-dark.png">
+  <img src="docs/availability-light.png" alt="Stash with a nested folder, one missing child, a pending retry and a link that can be replaced" width="1040">
 </picture>
 
 ## Try it
 
 Moro 0.7.0 is a local preview for Apple silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
 
-**Trying it alongside an older build?** Run `just lab` for a separate, ad hoc signed **Moro Lab 0.7 RC**. It builds the committed revision into a new directory under `target/Moro07` and verifies the unpacked ZIP. It has its own queue, Keychain item and default `Downloads/Moro Lab 0.7 RC` folder. Other builds and their bookmarks stay where they are. It never uses the experimental `DownloadPath` file.
+**Trying it alongside an older build?** Run `just lab` for a separate, ad hoc signed **Moro Lab 0.7 RC**. It builds the committed revision into a new directory under `target/Moro07` and verifies the unpacked ZIP. It has its own queue, Keychain item and default `Downloads/Moro Lab 0.7 RC` folder. All **Moro Lab 0.7 RC** builds share this profile. Quit one before opening another. Your regular Moro bookmarks stay where they are. Lab ignores the old `DownloadPath` file.
 
-The standard build keeps 0.6 downloads, Stash, preferences and history. Quit the old build before upgrading. Existing files retain their saved connections. New files follow Settings → Connection. The [0.6 test record](docs/preview-06.md) covers earlier upgrades.
+The standard build keeps 0.6 downloads, Stash, preferences and history. Quit the old build before upgrading. Existing files retain their saved connections while allowed. New files follow Settings → Connection. See the [0.7 test record](docs/preview-07.md) for what was verified and the [0.6 record](docs/preview-06.md) for earlier upgrades.
 
 ### Save now or review immediately
 
@@ -27,9 +27,11 @@ Answer a Snahp password or image challenge if asked. **Skip Link** defers that s
 
 ### See what’s available
 
-Open Stash and browse immediately. Moro checks saved MEGA links that have no result or were last checked at least six hours ago. Visible rows go first. **⌘R** refreshes eligible links across Stash, including rows hidden by a search. Use **… → Refresh This Share** or right-click a row to check one share. A check never starts a download, submits a password or visits an ordinary web link. If the saved key is locked, Moro waits for a manual refresh.
+Open Stash and browse immediately. Moro checks saved MEGA links that have no result or were last checked at least six hours ago. Visible rows go first. **⌘R** refreshes eligible links across Stash, including rows hidden by a search. Use **… → Refresh This Share** or right-click a row to check one share. A set of separately saved archive volumes offers **Refresh This Archive**. A check never starts a download, submits a password or visits an ordinary web link. If the saved key is locked, Moro waits for a manual refresh.
 
-A missing file stays visible and loses its checkmark. If it returns, you decide whether to select it again. A missing volume blocks its archive. **Replace…** keeps the original until the new link resolves. A connection problem keeps the last result and shows a retry time. Host waits survive a relaunch and apply to manual refreshes too.
+The Availability column reports the last check. **Not checked** on a web link means Moro will first contact that server when you download the file. **Refresh This Share** updates the files already in Stash. Use **Find New Files** to look for additions.
+
+A missing file stays visible and loses its checkmark. If it returns, you decide whether to select it again. A missing volume blocks its archive. **Replace…** in the row or **Replace Link…** in the menu keeps the original until the new link resolves. A connection problem keeps the last result and shows a retry time. Host waits survive a relaunch and apply to manual refreshes too.
 
 ### Keep a bookmark and download only what’s new
 
@@ -66,11 +68,16 @@ Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-seco
 
 ### Choose a connection
 
-Most people can leave **Settings → Connection** on **System connection**. macOS routes the download. If your VPN disconnects, macOS may allow downloads to resume over the home connection. Moro has no VPN-only switch. A dropped connection can interrupt the transfer briefly. Moro keeps the partial file and checks whether it can continue safely. A server that changed the file or cannot resume it may require a fresh download.
+Most people can leave **Settings → Connection** on **System connection**. macOS routes the download. If your VPN disconnects, macOS may allow downloads to resume over the home connection. Moro has no VPN-only switch. A dropped connection can interrupt the transfer briefly. Moro keeps the partial file and checks whether it can continue safely. If the server stays unreachable after a download has made progress, Moro moves to five-minute retries. Pause the file to stop retries. A server that changed the file or cannot resume it may require a fresh download.
 
 If you run an HTTP CONNECT or SOCKS5 proxy on this Mac, you can select its local port. **Specific proxy** pauses a download if Moro cannot reach that proxy. **Automatic failover** lets new downloads try a second local proxy once after connection loss. Set which web hosts can switch. MEGA requires a separate opt-in. Switching can change the address the host sees. Host limits, errors and waiting periods never trigger a switch.
 
-The setting covers file transfers and MEGA download tickets. Link checks and Snahp forms keep the usual connection. It applies when a file enters Downloads. See **File Details…** for its saved connection. To change one stopped file, use **… → Change Connection…**. Choosing the system connection explicitly removes the proxy for that file. Any wait still applies. [More about connections](docs/network-07.md).
+The setting covers file transfers and MEGA download tickets. Link checks and Snahp forms keep the usual connection. It applies when a file enters Downloads. Revoking permission to use a backup stops the next attempt on that proxy. See **File Details…** for its saved connection. To change one stopped file, use **… → Change Connection…**. Choosing the system connection explicitly removes the proxy for that file. Any wait still applies. [More about connections](docs/network-07.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/failover-dark.png">
+  <img src="docs/failover-light.png" alt="Optional local proxy failover settings with MEGA switching turned off" width="544">
+</picture>
 
 ### Reorder a queue or set a limit
 
@@ -82,6 +89,8 @@ The setting covers file transfers and MEGA download tickets. Link checks and Sna
 ### Finish a split archive
 
 Moro groups related parts under one row. [Review](docs/parts.png) offers to include the rest before you start. If a volume is missing later, use **[Find Parts](docs/missing-dark.png)** in Downloads. Moro looks for unique matches in Stash and asks before starting them in the same folder. Refresh the share or paste the complete set if matching fails. If the list never included the final volume, sometimes only the decoder can tell that another part is needed.
+
+**Clear Completed** keeps the files needed by a pending extraction. If a password you just entered is waiting for more parts, Moro can reuse it during this session. With password saving off, reopening Moro requires you to enter it again.
 
 **[Settings → Archives](docs/extraction-dark.png)** controls automatic extraction and the output folder. Follow the [extraction progress](docs/unpacking-light.png) in Downloads. Two optional settings start off.
 
@@ -129,7 +138,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 | ⌘V / ⇧⌘V | Save to Stash / save and review. In the main search field only ⇧⌘V starts an import. In a sheet both paste into the active editor. |
 | ⌘N | Open the link editor |
 | ⌘1 / ⌘2 | Downloads / Stash |
-| ⌘Return | Check the link editor contents or submit the selection in Review |
+| ⌘Return | Submit the link editor, Review selection or connection change |
 | ⌘F / Escape | Search / clear search or dismiss a sheet |
 | ↑ / ↓ | Move between rows |
 | ← / → | Collapse / expand the selected folder |
@@ -166,12 +175,16 @@ open target/Moro.app
 | `just test` | Run local protocol, recovery, extraction, worker and native UI checks |
 | `just test-rar` | Fetch pinned public test archives and exercise encrypted multipart RAR |
 | `just test-timeouts` | Verify recovery from silent MEGA and HTTP responses at real timeout intervals |
+| `just test-outage` | Leave one server unreachable through slow retries and a relaunch, then verify the exact resume offset |
+| `just test-full-stash` | Refresh 20,000 saved files through the native window and verify ownership, renames and zero transfers |
+| `just test-large-resume` | Exercise HTTP offsets near 50 GB using a sparse file and an interrupted transfer |
 | `just test-volumes` | Mount two temporary APFS disk images for real disk-full and drive replacement checks |
 | `just test-power` | Verify the idle-sleep assertion and its release without putting the Mac to sleep |
 | `just test-key-refusal` | Deny both paste shortcuts in a disposable host, then retry with a test key |
 | `just test-restarts 100` | Exercise mixed transfers and an orphaned decoder with two forced exits per trial |
 | `just test-sanitizers` | Check app and worker paths with AddressSanitizer, UBSan and ThreadSanitizer |
 | `just bench` | Measure Stash, the queue, local transfer throughput and offscreen UI |
+| `just bench-checks` | Time a saved-link refresh and its outline update at up to 20,000 items |
 | `just bench-stash` | Measure filtering and ordering of 20,000 saved files, with and without pins |
 | `just bench-ranges` | Compare MEGA stream counts, delayed responses on reused connections and independent or shared rate limits on loopback |
 | `just bench-batch` | Verify a 3,000-file web queue, resumed ranges, route changes and four-file MEGA batches at each per-host limit |
@@ -181,6 +194,7 @@ open target/Moro.app
 | `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
 | `just endurance-window` | Run the same day-long workload through a private, transparent AppKit window |
 | `just endurance-posts` | Exercise 15 synthetic protected posts through AppKit with two forced restarts |
+| `just endurance-stash` | Watch real retry timers and three six-hour refreshes in a disposable Stash |
 | `just endurance-failover` | Force every file onto a configured backup and check the connection after restart |
 | `just preview-availability` | Render Stash availability and link recovery states in both appearances |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
