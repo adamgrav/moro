@@ -506,6 +506,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
 }
 
 fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std.sys.Clock } {
+    if s.undo.is_empty() && !ui.list.undo_checked.is_empty() { ui.list.undo_checked.clear() }
     if ui.sheet.mode == .Details {
         if s.q.find(ui.sheet.retry) is .Some(i) { ui.sheet.update_details(s, s.q.jobs[i]) }
         else { ui.sheet.close(ui.id) }

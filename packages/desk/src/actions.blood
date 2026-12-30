@@ -328,6 +328,9 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             if e.state == .Ready && !ui.list.gaps.contains(i) && !ui.list.listed.contains(e.fingerprint) { let _ = ui.list.checked.insert(e.id) }
         }
     } else if action == RESET_PICK {
+        if !ui.list.undo_checked.is_empty() {
+            for e in s.q.stash { ui.list.unpick(e) }
+        }
         ui.list.checked.clear()
         s.availability.deselected = 0
     } else if action == DROP_SAVED && ui.list.stash {

@@ -39,6 +39,19 @@ fn check_inventory() {
     }
     bulk.count_parts()
     assert bulk.items[0].known_parts == 1 && bulk.items[1].known_parts == 1
+    // A queued manual refresh must not turn a retry into a false green
+    // before its batch gets a chance to inspect the listing.
+    let manual = availability_sample("manual", 100000)
+    for i in 37..41 { manual.q.stash[i].retry_at = 100240 }
+    let pending = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    pending.refresh(manual.q)
+    let late = pending.tree.rows[pending.tree.visible[3]]
+    let status = pending.summary(manual.q, late)
+    assert late.archive && status.retry_at == 100240 && status.waiting_check && !status.checking
+    for dark in [true, false] {
+        let queued = pending.stash_mark(manual, late, status, theme(dark), 100000)
+        assert queued.text.contains("Waiting") && queued.glyph == "clock"
+    }
 }
 
 fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
@@ -86,6 +99,24 @@ fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
             batch.miss(link, "Network unavailable")
         }
         s.scan_done(bus, db, mut vault, move batch)
+        if part == 0 {
+            // An explicit row refresh should be next even after this item
+            // finished. Repeat clicks and whole-Stash refresh still join.
+            let manual = s.availability.clone()
+            let key = s.q.stash[101].listing
+            assert manual.covered.contains(key) && !manual.planned.contains(key)
+            manual.plan(s.q, [], seconds(), true, key)
+            assert manual.total == 104 && manual.order[0] == key
+            manual.plan(s.q, [], seconds(), true, key)
+            manual.plan(s.q, [], seconds(), true, "")
+            assert manual.total == 104 && manual.order[0] == key
+            // Pending members are coalesced even when an archive action
+            // asks for the same listing twice.
+            let staged = s.q.stash[51].listing
+            manual.plan_scope(s.q, [51, 101, 100, 100], seconds(), true, "", .Members)
+            assert manual.total == 105 && manual.order[0] == key && manual.order[1] == s.q.stash[100].listing
+            assert !manual.planned.contains(staged)
+        }
     }
     let after = db.load(path)?
     assert after.stash.len() == 103 && after.jobs.is_empty() && seen.len() == 103 && s.availability.finished == 103

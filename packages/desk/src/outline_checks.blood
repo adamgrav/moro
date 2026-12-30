@@ -241,7 +241,9 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault) needs { I
     fixture_listing(mut s, bus, db, mut vault, link, [first.clone(), second.clone()])?
     s.q.organize(db, s.q.stash[0].token(), "Plates", "", true)?
     ui.show(mut s)
-    for same in [link.clone(), "$link/folder/Child001"] {
+    let cases = [link.clone(), link.clone(), link.clone(), "$link/folder/Child001"]
+    for scenario in 0..cases.len() {
+        let same = cases[scenario]
         let old = s.q.stash[0].id
         let _ = ui.list.checked.insert(old)
         s.changed = true
@@ -256,12 +258,21 @@ fn check_repaste_selection(mut ui: Window, dir: str, mut vault: Vault) needs { I
         ui.show(mut s)
         let current = s.q.stash[0].id
         assert current != old && ui.list.picked == 0
+        if scenario == 1 || scenario == 2 {
+            ui.list.pick(s.q, [0], false)
+            s.changed = true
+            ui.show(mut s)
+            assert ui.list.picked == 1
+            if scenario == 1 { ui.list.pick(s.q, [0], false) }
+            else { ui.handle(mut s, bus, db, mut vault, RESET_PICK)? }
+            assert !ui.list.checked.contains(current)
+        }
         ui.handle(mut s, bus, db, mut vault, UNDO_DROP)?
         ui.show(mut s)
         assert s.q.stash.len() == 2 && s.undo.is_empty()
         assert !ui.list.checked.contains(old) && !ui.list.checked.contains(s.q.stash[1].id)
-        if same == link {
-            assert s.q.card(s.q.stash[0]).pinned
+        if same == link { assert s.q.card(s.q.stash[0]).pinned }
+        if scenario == 0 {
             assert ui.list.picked == 1 && ui.list.checked.contains(current)
         } else {
             assert ui.list.picked == 0 && !ui.list.checked.contains(current)

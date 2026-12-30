@@ -117,7 +117,9 @@ fn Queue.replacement_card(q: Queue, owner: u64, whole: str, fresh: [Saved]) -> M
     let restore: Map<str, Card> = Map.new()
     if q.cards.is_empty() { return restore }
     let old = for entry in q.stash {
-        if entry.id == owner && (!entry.shared() || entry.listing == whole) { break entry.token() }
+        // A sole root file can be a whole bookmark without a folder
+        // row. The sibling check below protects a surviving parent card.
+        if entry.id == owner && (whole.is_empty() || entry.listing == whole) { break entry.token() }
     } else { "" }
     let .Some(card) = q.cards.lookup(old) else { return restore }
     let dest = ""

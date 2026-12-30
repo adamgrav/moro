@@ -33,7 +33,9 @@ fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move
     s.unstash(bus, db, ids)?
     ui.list.undo_checked.clear()
     for entry in s.undo {
-        if ui.list.checked.contains(entry.id) { let _ = ui.list.undo_checked.insert(entry.id) }
+        if entry.state == .Ready && ui.list.checked.contains(entry.id) {
+            ui.list.undo_checked.insert(entry.fingerprint.clone(), entry.listing.clone())
+        }
     }
 }
 
@@ -41,14 +43,9 @@ fn Window.remove_saved(mut ui: Window, mut s: Session, bus: Bus, db: Store, move
 // Only match the same files from the same listing. An equal filename
 // or a different share of the same MEGA item is not a selection.
 fn Window.restore_saved(mut ui: Window, mut s: Session, db: Store) needs { SQL, Timer } fails { Fault } {
-    let checked: Map<str, str> = Map.new()
-    for entry in s.undo {
-        if entry.state == .Ready && ui.list.undo_checked.contains(entry.id) {
-            checked.insert(entry.fingerprint.clone(), entry.listing.clone())
-        }
-    }
+    if s.undo.is_empty() { return }
     s.restore(db)?
-    ui.list.undo_checked.clear()
+    let checked = std.mem.replace(mut ui.list.undo_checked, Map.new())
     if !s.undo.is_empty() || checked.is_empty() { return }
     let busy = s.q.in_downloads()
     for entry in s.q.stash {

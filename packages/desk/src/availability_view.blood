@@ -91,11 +91,11 @@ fn List.stash_mark(list: List, s: Session, row: moro.Branch, st: Summary, t: The
         let text = if age.is_empty() { "Not checked" } else if folder { "$amount · $age" } else { "Last seen $age" }
         return StashMark { text, glyph: "clock", shade: t.soft, muted: true }
     }
-    if queued && !s.availability.force && !st.checking {
+    if queued && !st.checking && (!s.availability.force || st.retry_at != 0) {
         return StashMark { text: if folder { "$amount · Waiting" } else { "Waiting" }, glyph: "clock", shade: t.soft, muted: true }
     }
-    if st.retry_at != 0 && !queued {
-        let retry = check_delay(st.retry_at, now)
+    if st.retry_at != 0 {
+        let retry = if queued { "Retrying…" } else { check_delay(st.retry_at, now) }
         return mark(if folder { "$amount · $retry" } else { retry.clone() }, "clock", amber)
     }
     if !folder && s.availability.returned.contains(e.id) { return mark("Available again", "checkmark.circle.fill", t.mint) }

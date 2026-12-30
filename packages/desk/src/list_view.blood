@@ -64,7 +64,7 @@ struct List {
     selected_folder: str = ""
     scroll_row: u64 = 0
     checked: Set<u64> = Set.new()
-    undo_checked: Set<u64> = Set.new()
+    undo_checked: Map<str, str> = Map.new()
     picked: u64 = 0
     picked_before: u64 = 0
     picked_bytes: u64 = 0
@@ -589,6 +589,15 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
     else if y + HEIGHT > viewport.y + viewport.h { list.scroll_to(y + HEIGHT - viewport.h) }
 }
 
+// A newer explicit uncheck beats an older checkbox in the Undo snapshot,
+// even if repasting the same bookmark assigned a different row ID.
+fn List.unpick(mut list: List, e: Saved) {
+    if !list.checked.remove(e.id) || list.undo_checked.is_empty() { return }
+    if list.undo_checked.lookup_str(e.fingerprint) is .Some(listing) && listing == e.listing {
+        let _ = list.undo_checked.remove(e.fingerprint)
+    }
+}
+
 fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
     let all = for i in indices {
         let e = q.stash[i]
@@ -597,7 +606,7 @@ fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
     for i in indices {
         let e = q.stash[i]
         if list.gaps.contains(i) || e.state != .Ready || list.listed.contains(e.fingerprint) { continue }
-        if clear || all { let _ = list.checked.remove(e.id) }
+        if clear || all { list.unpick(e) }
         else { let _ = list.checked.insert(e.id) }
     }
 }

@@ -77,6 +77,35 @@ fn Availability.plan(mut a: Availability, q: Queue, visible: [u64], now: u64, fo
     a.plan_scope(q, visible, now, force, only, .Stash)
 }
 
+// A row action names a specific share or set of archive parts. Prioritize
+// it in the next window, even if it already finished in a very long pass.
+// A durable check in progress remains the sole owner until it completes.
+fn Availability.prioritize(mut a: Availability, q: Queue, visible: [u64], only: str, pending: Set<str>) {
+    let targets: Set<str> = Set.new()
+    let front = Vec.new<str>()
+    if !only.is_empty() {
+        if pending.contains(only) { return }
+        let _ = targets.insert_str_view(only)
+        front.push(only.clone())
+    } else {
+        for i in visible {
+            if i >= q.stash.len() { continue }
+            let e = q.stash[i]
+            if e.listing.is_empty() || pending.contains(e.listing) { continue }
+            if targets.insert_str_view(e.listing) { front.push(e.listing.clone()) }
+        }
+    }
+    if front.is_empty() { return }
+    for key in front {
+        let _ = a.covered.insert_str_view(key)
+        let _ = a.planned.insert_str_view(key)
+    }
+    for i in 0..a.order.len() {
+        if !targets.contains(a.order[i]) { front.push(std.mem.replace(mut a.order[i], "")) }
+    }
+    a.order = move front
+}
+
 fn Availability.plan_scope(mut a: Availability, q: Queue, visible: [u64], now: u64, force: bool, only: str, scope: RefreshScope) {
     let pending: Set<str> = Set.new()
     let in_flight: u64 = 0
@@ -95,13 +124,17 @@ fn Availability.plan_scope(mut a: Availability, q: Queue, visible: [u64], now: u
     a.force = force
     a.last_pass = now
     a.error = ""
-    if only.is_empty() {
-        for i in visible { if i < q.stash.len() { a.consider(q.stash[i], now, force, pending) } }
-    }
-    if scope == .Stash {
-        for e in q.stash {
-            if !only.is_empty() && e.listing != only { continue }
-            a.consider(e, now, force, pending)
+    if force && (scope == .Members || !only.is_empty()) {
+        a.prioritize(q, visible, only, pending)
+    } else {
+        if only.is_empty() {
+            for i in visible { if i < q.stash.len() { a.consider(q.stash[i], now, force, pending) } }
+        }
+        if scope == .Stash {
+            for e in q.stash {
+                if !only.is_empty() && e.listing != only { continue }
+                a.consider(e, now, force, pending)
+            }
         }
     }
     a.total = a.finished + a.order.len() + in_flight
@@ -183,7 +216,7 @@ fn Window.refresh_stash(ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
         }
     }
     // A whole-Stash refresh may extend an automatic or single-share pass.
-    // Repeated commands join the pass and never request an owner twice.
+    // Repeated whole-Stash commands join the pass without duplicating work.
     let due = ui.list.next_check <= now || ui.list.latest > now
     let idle = s.availability.order.is_empty() && ui.list.refreshing.is_empty()
     if idle && s.availability.updated != 0 && now >= s.availability.updated + 60 {
