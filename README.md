@@ -129,7 +129,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 The first build needs Git read access to the private `adamgrav/lamina` repository. Fetch the locked revision once before setting `BLOOD_OFFLINE=1`.
 
-Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and a RAR-capable 7-Zip. No package manager is required to run the built app.
+Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and a RAR-capable 7-Zip. No package manager is required to run the built app.
 
 ```sh
 nix develop
