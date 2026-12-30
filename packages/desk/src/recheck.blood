@@ -87,8 +87,8 @@ fn Session.check_indices(mut s: Session, bus: Bus, db: Store, mut vault: Vault, 
 // Never pair a new name with the stale name of a still-pending check.
 fn Queue.checked_parts(q: Queue, planned: Set<str>, mut batch: Batch, mut drop: Set<u64>, mut fresh: Vec<Saved>, known: Map<str, u64>, mut updates: Map<u64, u64>) {
     if batch.items.is_empty() { return }
-    // A folder check always covers its complete listing in one batch.
-    if !batch.items[0].source.folder.is_empty() { batch.count_parts(); return }
+    // The reply contains only surviving bookmarks. Consumption of a
+    // folder child can move a required volume to Downloads mid-request.
     let counts: Map<str, u64> = Map.new()
     let numbers: Set<str> = Set.new()
     for item in batch.items {
@@ -121,7 +121,7 @@ fn Queue.checked_parts(q: Queue, planned: Set<str>, mut batch: Batch, mut drop: 
     for i in 0..q.jobs.len() {
         let job = q.jobs[i]
         if job.removing || !job.extracted.is_empty() || job.trashed || job.original_missing ||
-            job.holding.is_some() || job.expansion.is_some() || !job.group.is_empty() { continue }
+            job.holding.is_some() || job.expansion.is_some() { continue }
         let key = volume_key(job.collection, job.group, job.name)
         let .Some(n) = counts.lookup_str(key) else { continue }
         let .Some(v) = moro.volume(job.name) else { continue }
@@ -198,7 +198,7 @@ fn Session.cancel_recheck(mut s: Session, bus: Bus, db: Store, group: u64) needs
     s.changed = true
 }
 
-// A direct-file refresh can rename later entries into an archive whose
+// A share refresh can rename later entries into an archive whose
 // first volume is already downloading. Hold the decoder, never the download.
 // Recompute the affected imports once after a Stash edit, not on every tick.
 fn Session.refresh_archive_checks(mut s: Session) {
@@ -211,7 +211,7 @@ fn Session.refresh_archive_checks(mut s: Session) {
     s.checking_imports.clear()
     if !pending.is_empty() || !s.availability.planned.is_empty() {
         for e in s.q.stash {
-            if !e.collection.is_empty() && !e.shared() && (pending.contains(e.listing) || s.availability.planned.contains(e.listing)) {
+            if !e.collection.is_empty() && (pending.contains(e.listing) || s.availability.planned.contains(e.listing)) {
                 let _ = s.checking_imports.insert_str_view(e.collection)
             }
         }

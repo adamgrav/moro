@@ -106,8 +106,8 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64,
             return false
         }
     }
-    if !s.q.jobs[i].collection.is_empty() && s.q.jobs[i].group.is_empty() &&
-        !volume_key(s.q.jobs[i].collection, "", s.q.jobs[i].name).is_empty() {
+    if !s.q.jobs[i].collection.is_empty() &&
+        !volume_key(s.q.jobs[i].collection, s.q.jobs[i].group, s.q.jobs[i].name).is_empty() {
         s.refresh_archive_checks()
         if s.checking_imports.contains(s.q.jobs[i].collection) {
             if !password.is_empty() { s.supply(id, password) }

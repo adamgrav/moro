@@ -647,6 +647,57 @@ fn check_card_transfer(path: str) needs { Library, Work } fails { Fault } {
 
 // A failed refresh can give a missing child a retry time. Replacing the
 // child must not remove other bookmarks or their organizer preferences.
+// A background folder listing may rename a third child into the same
+// multipart set after the other two volumes have moved to Downloads.
+fn check_folder_volumes(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/folder-volumes.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let one = Item { name: "Set.part1.rar", host: "mega.nz", path: "Box", size: 10, refresh: link.clone(),
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let two = one.clone()
+    two.source.id = "File0002"
+    two.name = "Set.part2.rar"
+    let three = one.clone()
+    three.source.id = "File0003"
+    three.name = "Pic.png"
+    fixture_listing(mut s, bus, db, mut vault, link, [one.clone(), two.clone(), three.clone()])?
+    let first = Set.new<u64>()
+    let next = Set.new<u64>()
+    let _ = first.insert(s.q.stash[0].id)
+    let _ = next.insert(s.q.stash[1].id)
+    let child = s.q.stash[2].id
+    s.start_saved(db, mut vault, first, path, Location {})?
+    assert s.q.jobs[0].known_parts == 2 && s.q.stash.len() == 2
+    s.unstash(bus, db, next)?
+    s.restore(db)?
+    assert s.recheck(bus, db, mut vault, next)?.queued == 1
+    assert next_reference(bus)? == link
+    s.start_saved(db, mut vault, next, path, Location {})?
+    for j in mut s.q.jobs {
+        j.phase = .Done
+        j.target = "$path/Box/${j.name}"
+        db.save(j)?
+    }
+    assert s.q.jobs.len() == 2 && s.q.archive(0)?.parts.len() == 2
+    assert !s.unpack(bus, db, mut vault, 0, "")?
+    assert s.held_archives.contains(s.q.jobs[0].id) && bus.tools.len() == 0
+    three.name = "Set.part3.rar"
+    s.scan_done(bus, db, mut vault, Batch { items: [one, two, three], errors: Vec.new() })
+    s.refresh_archive_checks()
+    assert s.held_archives.is_empty() && s.pending.len() == 1
+    let restored = db.load(path)?
+    assert restored.stash.len() == 1 && restored.stash[0].id == child && restored.stash[0].known_parts == 3
+    assert restored.jobs.len() == 2 && restored.jobs[0].known_parts == 3 && restored.jobs[1].known_parts == 3
+    assert restored.available_parts(0).contains(child) && (try restored.archive(0)).is_err()
+    assert s.unpacking == 0 && bus.tools.len() == 0 && bus.jobs.len() == 0
+}
+
 fn check_replace_member(path: str) needs { Library } fails { Fault } {
     let db = Store.open("$path/replace-member.db")?
     defer Store.close(move db)
@@ -1178,6 +1229,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_inspection_edits(path)?
     check_repeat_cancel(path)?
     check_replace_member(path)?
+    check_folder_volumes(path)?
     check_card_transfer(path)?
     check_replace_root(path)?
     check_replace_full(path)?
