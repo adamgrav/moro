@@ -51,6 +51,9 @@ def verify(binary):
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert all(item == {"a": "g", "p": item["p"]} for item in payload)
             calls.append([item["p"] for item in payload])
+            if calls[-1] == handles[:2]:
+                self._send(200, {}, b"-9")
+                return
             response = []
             for key in calls[-1]:
                 observed[key] += 1
@@ -87,15 +90,16 @@ def verify(binary):
             api = f"http://127.0.0.1:{server.server_port}"
             proc = subprocess.run([binary, api, work, "recheck-files"], capture_output=True, timeout=30)
             assert not proc.returncode, (proc, len(calls))
-            assert sum(calls, []) == handles * 3 + handles[2:4] + handles[6:10] + handles[7:8]
+            assert sum(calls, []) == handles * 3 + handles[2:4] + handles[:2] + handles[6:10] + handles[7:8]
             for file in folder.glob("*.db*"):
                 assert sample.key.encode() not in file.read_bytes()
             assert not list(folder.glob(".moro-*"))
-            print("MEGA direct listings, HTTP requests on import and two checks", 4, len(calls) - 8)
-            assert list(map(len,calls)) == [32, 32, 6, 2] + [32, 32, 8] * 2 + [2, 3, 1, 1], len(calls)
+            print("MEGA direct listings, HTTP requests on import and two checks", 4, len(calls) - 9)
+            assert list(map(len,calls)) == [32, 32, 6, 2] + [32, 32, 8] * 2 + [2, 2, 3, 1, 1], len(calls)
         finally:
             server.shutdown()
             thread.join()
+    print("Batch-wide metadata error retained both saved parts and scheduled a retry")
     print("Bulk recheck kept file IDs, rename, recovery and separate multipart sets through restart")
     print("Cross-request RAR and split families, stale names, duplicate numbers, rollback and extraction gate passed")
     print("Moving a first volume, cancel, unrelated listing, cross-table rollback and relaunch passed")

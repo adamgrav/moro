@@ -1,0 +1,161 @@
+namespace desk
+
+// Color is redundant. Each state has both a spoken description and a glyph.
+struct StashMark {
+    text: str = ""
+    glyph: str = ""
+    shade: u64 = 0
+    muted: bool = false
+    disabled: bool = false
+    button: str = ""
+}
+
+fn mark(text: str, glyph: str, shade: u64) -> StashMark {
+    StashMark { text: text.clone(), glyph: glyph.clone(), shade }
+}
+
+fn recent_label(checked: u64, now: u64, short: bool) -> str {
+    if checked == 0 || checked > now { return "" }
+    let elapsed = now - checked
+    if elapsed < 60 { return "just now" }
+    let days = elapsed / 86400
+    let hours = elapsed / 3600
+    let minutes = elapsed / 60
+    if days > 0 {
+        if short { return "${days}d ago" }
+        return if days == 1 { "1 day ago" } else { "$days days ago" }
+    }
+    if hours > 0 {
+        if short { return "${hours}h ago" }
+        return if hours == 1 { "1 hour ago" } else { "$hours hours ago" }
+    }
+    if short { "${minutes}m ago" } else if minutes == 1 { "1 minute ago" } else { "$minutes minutes ago" }
+}
+
+fn check_delay(until: u64, now: u64) -> str {
+    if until <= now { return "Retrying…" }
+    let delay = until - now
+    if delay < 60 { return "Retry in ${delay}s" }
+    if delay > 3600 { return "Retry in ${(delay + 3599) / 3600}h" }
+    "Retry in ${(delay + 59) / 60}m"
+}
+
+fn Session.check_wait(s: Session) -> u64 { std.num.max(s.q.prefs.mega_after, s.q.prefs.lookup_after) }
+
+fn List.stash_mark(list: List, s: Session, row: moro.Branch, st: Summary, t: Theme, now: u64) -> StashMark {
+    let i = row.index
+    let e = s.q.stash[i]
+    let amber: u64 = if t.dark { 0xffc064 } else { 0xa35708 }
+    let amount = if row.archive { parts_text(st.files) } else { files_text(st.files) }
+    let folder = row.folder()
+    let listing = e.listing
+    let paused = s.offline() || s.check_wait() > now
+    let queued = st.waiting_check || (!listing.is_empty() && s.availability.planned.contains(listing))
+    if e.state == .Checking {
+        let checking = s.checks(e)
+        let text = if s.inspection_blocked { "Inspection interrupted" } else if checking { "Checking…" } else { "Waiting to check" }
+        return StashMark { text, glyph: if checking { "arrow.triangle.2.circlepath" } else { "clock" },
+            shade: t.accent, disabled: true, button: if s.inspection_blocked { "Retry" } else { "Cancel" } }
+    }
+    if !paused && queued && st.checking && (folder || !e.shared()) {
+        let text = if folder { "Checking $amount…" } else { "Checking…" }
+        return StashMark { text, glyph: "arrow.triangle.2.circlepath", shade: t.accent, disabled: st.selectable == 0 }
+    }
+    if !st.share_issue.is_empty() || (!folder && e.needs_link()) {
+        return StashMark { text: "Link unavailable", glyph: "exclamationmark.circle", shade: t.red, disabled: true, button: "Replace…" }
+    }
+    if st.locked {
+        return StashMark { text: "Password needed", glyph: "lock", shade: amber, disabled: true, button: "Unlock…" }
+    }
+    if row.archive && list.gaps.get_view(i) is .Some(gap) {
+        return StashMark { text: "${gap.missing} of ${gap.expected} parts missing", glyph: "minus.circle", shade: t.red, disabled: true }
+    }
+    if folder && st.issues > 0 {
+        return mark("${st.files - st.issues} of ${st.files} available", "exclamationmark.triangle", amber)
+    }
+    if e.state == .Blocked {
+        if e.issue == "No longer in this share" {
+            return StashMark { text: "Missing from folder", glyph: "minus.circle", shade: t.red, disabled: true }
+        }
+        let unlock = e.locked_post()
+        return StashMark { text: if unlock { "Password needed" } else { e.issue.clone() },
+            glyph: if unlock { "lock" } else { "exclamationmark.circle" }, shade: if unlock { amber } else { t.red },
+            disabled: true, button: e.action() }
+    }
+    if !folder && list.gaps.contains(i) { return StashMark { text: "Incomplete archive", glyph: "minus.circle", shade: t.soft, disabled: true } }
+    if !folder && list.listed.contains(e.fingerprint) { return mark("In Downloads", "tray.and.arrow.down", t.dim) }
+    if !folder && s.q.history.contains(e.fingerprint) { return mark("Downloaded before", "clock.arrow.circlepath", t.dim) }
+    if listing.is_empty() { return StashMark { text: "Not checked", glyph: "globe", shade: t.soft, muted: true } }
+    if paused {
+        let age = recent_label(e.checked_at, now, true)
+        let text = if age.is_empty() { "Not checked" } else if folder { "$amount · $age" } else { "Last seen $age" }
+        return StashMark { text, glyph: "clock", shade: t.soft, muted: true }
+    }
+    if queued && !s.availability.force && !st.checking {
+        return StashMark { text: if folder { "$amount · Waiting" } else { "Waiting" }, glyph: "clock", shade: t.soft, muted: true }
+    }
+    if st.retry_at != 0 && !queued {
+        let retry = check_delay(st.retry_at, now)
+        return mark(if folder { "$amount · $retry" } else { retry.clone() }, "clock", amber)
+    }
+    if !folder && s.availability.returned.contains(e.id) { return mark("Available again", "checkmark.circle.fill", t.mint) }
+    let text = if folder && st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }
+        else if row.archive { "$amount available" }
+        else if folder { "${st.files} available" } else { "Available" }
+    StashMark { text, glyph: "checkmark.circle", shade: t.mint, muted: true }
+}
+
+struct CheckNote {
+    text: str = ""
+    glyph: str = "clock.arrow.circlepath"
+    active: bool = false
+}
+
+fn List.check_note(list: List, s: Session, now: u64) -> CheckNote {
+    let a = s.availability
+    let age = recent_label(list.latest, now, false)
+    let picked = list.picked > 0
+    if !a.error.is_empty() { return CheckNote { text: a.error.clone(), glyph: "lock" } }
+    if s.offline() {
+        return CheckNote { text: if age.is_empty() { "Offline   ·   Checks resume when connected" }
+            else { "Offline   ·   Showing results from $age" }, glyph: "wifi.slash" }
+    }
+    if s.check_wait() > now && list.shares > 0 {
+        let delay = s.check_wait() - now
+        let time = if delay < 60 { "$delay sec" } else { "${(delay + 59) / 60} min" }
+        return CheckNote { text: "MEGA asked us to wait   ·   Checking again in $time", glyph: "clock" }
+    }
+    if !list.refreshing.is_empty() || !a.order.is_empty() {
+        if s.inspection_blocked { return CheckNote { text: "Refresh interrupted   ·   Press ⌘R to retry", glyph: "exclamationmark.triangle" } }
+        let text = if !a.title.is_empty() { "Checking ${a.title}…" }
+            else if picked || a.total == 0 { "Refreshing Stash…" }
+            else { "Refreshing Stash…   ·   ${a.finished} of ${a.total} checked" }
+        return CheckNote { text, glyph: "arrow.triangle.2.circlepath", active: true }
+    }
+    if a.deselected > 0 {
+        let dropped = if a.deselected == 1 { "1 missing file deselected" } else { "${a.deselected} files deselected" }
+        return CheckNote { text: if picked { "$dropped   ·   ${list.picked} still selected" } else { dropped.clone() } }
+    }
+    if !a.returned.is_empty() {
+        let text = "${files_text(a.returned.len())} available again"
+        return CheckNote { text: if picked { "$text   ·   Selection unchanged" } else { text.clone() } }
+    }
+    if !a.summary.is_empty() && now < a.updated + 60 { return CheckNote { text: a.summary.clone() } }
+    if picked {
+        return CheckNote { text: if age.is_empty() { "" } else { "Last checked $age" } }
+    }
+    let checked = if age.is_empty() { "" } else { "Checked $age   ·   " }
+    if list.retrying > 0 {
+        let count = if list.retrying == 1 { "1 retry" } else { "${list.retrying} retries" }
+        return CheckNote { text: "${checked}$count pending" }
+    }
+    if list.issue_imports > 0 {
+        let text = if list.issue_imports == 1 { "1 import needs attention" } else { "${list.issue_imports} imports need attention" }
+        return CheckNote { text }
+    }
+    if list.shares > 0 && !age.is_empty() {
+        let count = if list.shares == 1 { "1 share" } else { "${list.shares} shares" }
+        return CheckNote { text: "${checked}$count available" }
+    }
+    CheckNote { text: "Paste to save. Choose files whenever you’re ready." }
+}

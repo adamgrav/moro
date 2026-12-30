@@ -21,6 +21,7 @@ struct Saved {
     issue: str = ""
     batch: u64 = 0
     replaces: u64 = 0
+    replace_listing: str = ""
     // Nonzero only on a temporary check of an already saved listing.
     recheck: u64 = 0
     // A second paste can ask to keep a proposed link in its own right.
@@ -32,6 +33,12 @@ struct Saved {
     witnesses: Vec<str> = Vec.new()
     recovered_in: u64 = 0
     listing: str = ""
+    // Last definitive observation and the next attempt after an inconclusive
+    // refresh. A network error must never revoke an existing bookmark.
+    checked_at: u64 = 0
+    retry_at: u64 = 0
+    retry_stamp: Option<WaitStamp> = .None
+    misses: u64 = 0
     // A folder listing can omit the root node. A direct MEGA file
     // also has a listing hash, but must keep its own identity.
     shared_root: bool = false
@@ -45,6 +52,7 @@ fn Saved.provisional(e: Saved) -> bool { e.replaces != 0 && !e.also_saved }
 
 fn Saved.detach(mut e: Saved) {
     e.replaces = 0
+    e.replace_listing = ""
     e.recheck = 0
     e.also_saved = false
     e.overlap.clear()
@@ -68,7 +76,7 @@ fn Queue.keep_proposals(q: Queue, claimed: Set<str>, mut drop: Set<u64>, mut fre
 
 fn Saved.cost(e: Saved) -> u64 {
     e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
-        e.issue.len() + e.fingerprint.len() + e.listing.len() + (e.overlap.len() + e.witnesses.len()) * 48
+        e.issue.len() + e.fingerprint.len() + e.listing.len() + e.replace_listing.len() + (e.overlap.len() + e.witnesses.len()) * 48
 }
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
@@ -82,12 +90,12 @@ fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Sav
 }
 
 fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>, volumes: Map<u64, u64>) needs { SQL } fails { Fault } {
-    let kept: u64 = 0
-    let bytes: u64 = 0
-    for entry in q.stash { if !drop.contains(entry.id) { kept += 1; bytes += entry.cost() } }
-    for entry in fresh { bytes += entry.cost() }
-    if bytes > STASH_BYTES { fail fault("Stash is full. Remove some saved links and try again.") }
-    if kept + fresh.len() > MAX_ROWS { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
+    // Temporary, sealed requests have their own bounded allowance. Refresh
+    // still works at exactly 20,000 bookmarks and cannot crowd out a paste.
+    let budget = StashBudget {}
+    for entry in q.stash { if !drop.contains(entry.id) { budget.count(entry) } }
+    for entry in fresh { budget.count(entry) }
+    budget.check()?
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for id in drop.items_view() { db.record(true, id, "")? }
@@ -189,9 +197,12 @@ fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
 // original collection before counting volumes, including renamed ones.
 fn Batch.count_parts(mut b: Batch) {
     let counts: Map<str, u64> = Map.new()
-    for item in mut b.items {
+    let volumes: Set<str> = Set.new()
+    for item in b.items {
         let key = volume_key(item.collection, item.path, item.name)
         if key.is_empty() { continue }
+        let .Some(v) = moro.volume(item.name) else { continue }
+        if !volumes.insert("${v.number}/$key") { continue }
         let n = counts.lookup_str(key) ?? 0
         counts.insert(key, n + 1)
     }
@@ -288,7 +299,9 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     let mixed = false
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
-        if entry.state == .Checking { pending.insert(entry.fingerprint.clone(), i) }
+        // An explicit paste can add new siblings or open a review. A
+        // metadata-only request for the same URL cannot perform that work.
+        if entry.state == .Checking && entry.recheck == 0 { pending.insert(entry.fingerprint.clone(), i) }
     }
     let claimed: Set<str> = Set.new()
     let submitted: Set<str> = Set.new()
@@ -308,6 +321,15 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
+        if replaces != 0 {
+            for original in s.q.stash {
+                if original.id != replaces { continue }
+                if original.failed_share() || (original.shared() && original.retry_at != 0) {
+                    entry.replace_listing = original.listing.clone()
+                }
+                break
+            }
+        }
         entry.batch = batch
         fresh.push(move entry)
     }
@@ -369,12 +391,23 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
     s.check_pending = true
     let links: Vec<str> = Vec.new()
     let sent: Set<u64> = Set.new()
+    // Choose interactive pastes ahead of a background batch. Never switch
+    // the owner while a worker still has the answer channel.
     let batch: u64 = 0
     for entry in s.q.stash {
         if entry.state != .Checking { continue }
-        if entry.recheck != 0 && limited { s.checks_held = true; continue }
+        if entry.recheck == 0 { batch = entry.batch; break }
+        if limited { s.checks_held = true; continue }
         if batch == 0 { batch = entry.batch }
-        if batch != entry.batch { continue }
+    }
+    for entry in s.q.stash {
+        if entry.state != .Checking || batch == 0 || batch != entry.batch { continue }
+        if entry.recheck != 0 && !vault.background_key() {
+            s.availability.error = "Press ⌘R to unlock saved links"
+            s.check_pending = false
+            s.changed = true
+            return
+        }
         let source = vault.open(entry.id, entry.sealed)?
         links.push(source.url.clone())
         let _ = sent.insert(entry.id)
@@ -397,6 +430,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let past: Set<str> = Set.new()
     let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
+    let replacing = ""
     let provisional = false
     let rechecking = false
     let overlap: Set<str> = Set.new()
@@ -407,6 +441,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if s.checks(entry) {
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
+            replacing = entry.replace_listing.clone()
             provisional = entry.provisional()
             rechecking = entry.recheck != 0
             if entry.replaces == 0 { let _ = inputs.insert_str_view(entry.fingerprint) }
@@ -422,7 +457,20 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
     }
     if drop.is_empty() { batch.items.clear(); return }
-    if rechecking && drop.len() < s.dispatched.len() { batch.keep_active_files(inputs) }
+    let listings: Set<str> = Set.new()
+    if rechecking {
+        if drop.len() < s.dispatched.len() { batch.keep_active_files(inputs) }
+        // Availability only describes existing bookmarks. Do not silently
+        // re-import a removed child, a new sibling or another share's copy.
+        let kept: Vec<Item> = Vec.new()
+        for item in batch.items {
+            let listing = item.listing_key()
+            if !item.refresh.is_empty() { let _ = listings.insert_str_view(listing) }
+            let .Some(i) = known.lookup_str(fingerprint(item.source)) else { continue }
+            if s.q.stash[i].listing == listing { kept.push(item.clone()) }
+        }
+        batch.items = move kept
+    }
     if provisional && batch.items.is_empty() && !batch.failed.is_empty() {
         let reason = batch.failed[0].reason.clone()
         for original in s.q.stash {
@@ -461,7 +509,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
                 item.collection = old.collection.clone()
             } else { item.collection = item.archive_scope(s.scanning) }
         }
-        s.q.checked_parts(mut batch, mut drop, mut fresh, known, mut volumes)
+        s.q.checked_parts(s.availability.planned, mut batch, mut drop, mut fresh, known, mut volumes)
     } else {
         scopes = s.retry_parts(mut batch.items, blocked, mut vault)?
         batch.identify(s.scanning)
@@ -476,6 +524,8 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if replayed && batch.items.len() == submitted { batch.identify(s.scanning) }
         if !replayed { summary.links += batch.items.len() - received }
     }
+    let checked_at = seconds()
+    let returned: Set<u64> = Set.new()
     let id = s.q.next()
     let missing: u64 = 0
     let downloaded: u64 = 0
@@ -485,7 +535,6 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let existing_bookmark: u64 = 0
     let first_new: u64 = 0
     let observed: Set<str> = Set.new()
-    let listings: Set<str> = Set.new()
     for item in mut batch.items {
         let tag = fingerprint(item.source)
         let listing = item.listing_key()
@@ -528,8 +577,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             if existing_bookmark == 0 { existing_bookmark = previous.id }
             if previous.state == .Ready {
                 if !replayed || item.saved_id == 0 { summary.duplicates += 1 }
-            } else { summary.record(item.size) }
-            if previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
+            } else {
+                summary.record(item.size)
+                if rechecking { let _ = returned.insert(previous.id) }
+            }
+            let replaced = !replacing.is_empty() && previous.listing == replacing && batch.failed.is_empty()
+            if !replaced && previous.state == .Ready && (listing.is_empty() || (!previous.listing.is_empty() && listing != previous.listing)) {
                 // An exact repeated direct part may now have more siblings.
                 let larger = item.collection == previous.collection && item.known_parts > previous.known_parts
                 let count = item.known_parts
@@ -573,6 +626,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         fresh.push(Saved { id: target, state: .Ready, sealed: vault.seal(target, source)?, fingerprint: tag,
             name: moro.save_name(item.name, 0), group: item.path.clone(), ancestor: item.ancestor.clone(), host: item.host.clone(),
             size: item.size, collection: item.collection.clone(), known_parts: item.known_parts, batch: original,
+            checked_at: if listing.is_empty() { 0 } else { checked_at },
             shared_root: item.path.is_empty() && !item.refresh.is_empty(), recovered_in: recovered, listing })
         item.saved_id = target
     }
@@ -580,19 +634,18 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     // stale. A failed request or a different subtree says nothing about it.
     if !listings.is_empty() {
         for entry in s.q.stash {
-            if entry.state != .Ready || !listings.contains(entry.listing) || observed.contains(entry.fingerprint) { continue }
+            if !listings.contains(entry.listing) || observed.contains(entry.fingerprint) { continue }
             let stale = entry.clone()
-            stale.state = .Blocked
-            stale.issue = "No longer in this share"
+            stale.unavailable("No longer in this share", checked_at)
             let _ = drop.insert(stale.id)
             fresh.push(move stale)
-            missing += 1
+            if entry.state == .Ready { missing += 1 }
         }
     }
     let seen: Set<str> = Set.new()
     let unavailable: Map<str, str> = Map.new()
     for miss in batch.failed {
-        if listing_failure(miss.reason) {
+        if listing_failure(miss.reason) || rechecking {
             unavailable.insert(digest(inspection_url(miss.link)), miss.reason.clone())
         }
     }
@@ -601,10 +654,13 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if !unavailable.is_empty() {
         for entry in s.q.stash {
             if entry.listing.is_empty() || drop.contains(entry.id) || observed.contains(entry.fingerprint) { continue }
-            let .Some(reason) = unavailable.get_view_str(entry.listing) else { continue }
+            let .Some(reason) = unavailable.lookup_str(entry.listing) else { continue }
             let stale = entry.clone()
-            stale.state = .Blocked
-            stale.issue = reason.to_owned()
+            if listing_failure(reason) {
+                stale.unavailable(reason, checked_at)
+            } else {
+                stale.delay_check(db.clock, checked_at)
+            }
             let _ = drop.insert(stale.id)
             // The children now own the confirmed failure. Retire a prior
             // temporary retry row for precisely this listing, if present.
@@ -634,7 +690,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     for miss in batch.failed {
         let url = inspection_url(miss.link)
         let tag = digest(url)
-        if !seen.insert_str_view(tag) || listings.contains(tag) { continue }
+        if rechecking || !seen.insert_str_view(tag) || listings.contains(tag) { continue }
         let target = id
         let prior = blocked.lookup_str(tag)
         if prior is .Some(i) {
@@ -643,7 +699,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
         if first_new == 0 { first_new = target }
         let failed = saved_link(mut vault, target, url, miss.reason)?
-        failed.batch = if rechecking { target } else { s.scanning }
+        failed.batch = s.scanning
         if prior is .Some(i) && !(adopt && standalone.contains(i)) {
             failed.batch = s.q.stash[i].batch
             failed.witnesses = s.q.stash[i].witnesses.clone()
@@ -652,8 +708,28 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if target == id { id += 1 }
     }
     if replayed { batch.items.truncate(submitted) }
-    if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
+    if replacement != 0 && !batch.items.is_empty() && batch.failed.is_empty() {
+        let _ = drop.insert(replacement)
+        // A recovery command replaces the exact listing which owned
+        // the menu. A single missing child in a live folder stays local.
+        if !replacing.is_empty() && !listings.contains(replacing) {
+            for e in s.q.stash {
+                if e.listing == replacing { let _ = drop.insert(e.id) }
+            }
+        }
+        s.q.retire_rechecks(mut drop)
+    }
     s.q.edit_library(db, drop, move fresh, Map.new(), volumes)?
+    if rechecking {
+        for key in returned.items_view() { let _ = s.availability.returned.insert(key) }
+        s.availability.finished += inputs.len()
+        s.availability.updated = checked_at
+        if !s.availability.single.is_empty() && !batch.items.is_empty() && batch.failed.is_empty() && missing == 0 {
+            let item = batch.items[0]
+            let name = if item.path.is_empty() { item.name.clone() } else { std.text.split(item.path, "/")[0].clone() }
+            s.availability.summary = "$name checked just now   ·   ${files_text(batch.items.len())} available"
+        }
+    }
     // Older, restored or background inspections may update the list, but
     // only the foreground paste may change focus and announce its outcome.
     if s.paste_batch != s.scanning { return }
@@ -663,7 +739,14 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if downloads { s.feedback("Already in Downloads", existing_job, false) }
     else { s.feedback("", target, true) }
     s.toast = summary.toast(downloads, !listings.is_empty(), batch.failed)
-    if refresh && batch.failed.is_empty() {
+    if replacement != 0 && !batch.items.is_empty() && batch.failed.is_empty() {
+        s.toast.title = "Link replaced"
+        s.toast.detail = "${files_text(batch.items.len())} available"
+        s.availability.summary = "Link replaced   ·   ${s.toast.detail}"
+        s.availability.updated = checked_at
+        s.availability.deselected = 0
+        s.availability.returned.clear()
+    } else if refresh && batch.failed.is_empty() {
         s.toast.title = "Share refreshed"
         s.toast.detail = "$added added · $missing removed · $downloaded downloaded"
         s.toast.tone = if missing > 0 { .Partial } else if added > 0 { .Saved } else { .Info }

@@ -174,7 +174,10 @@ fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std
     b.files(api, pending, cancel, mut seen) catch {
         Fault { message, quota_wait: limited, reason, retry, wait, .. } => {
             b.remember_wait(limited != 0, retry && reason != .Proxy, wait)
-            for share in pending { b.miss("https://mega.nz/file/${share.handle}#${share.key}", message) }
+            // A scalar error outside the response array has no item index.
+            // It cannot establish that every file in this request disappeared.
+            let issue = if pending.len() > 1 && listing_failure(message) { "Couldn’t check this batch of MEGA links" } else { message.clone() }
+            for share in pending { b.miss("https://mega.nz/file/${share.handle}#${share.key}", issue) }
         }
     }
     pending.clear()

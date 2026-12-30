@@ -50,6 +50,10 @@ struct Summary {
     paused: u64 = 0
     issues: u64 = 0
     share_issue: str = ""
+    locked: bool = false
+    checking: bool = false
+    waiting_check: bool = false
+    retry_at: u64 = 0
     selected: u64 = 0
     unknown: bool = false
 }
@@ -69,14 +73,19 @@ fn List.measure(list: List, q: Queue, row: moro.Branch) -> Summary {
         if list.stash {
             let e = q.stash[i]
             if row.archive { seen.add(e.name, e.known_parts) }
+            if e.retry_at > 0 && (stat.retry_at == 0 || e.retry_at < stat.retry_at) { stat.retry_at = e.retry_at }
+            if list.refreshing.contains(e.listing) { stat.waiting_check = true }
+            if list.checking_now.contains(e.listing) { stat.checking = true }
             stat.size += std.num.min(e.size, std.u64.MAX - stat.size)
             if e.size == 0 { stat.unknown = true }
-            if e.state == .Ready && !list.listed.contains(e.fingerprint) {
+            if e.state == .Ready && !list.gaps.contains(i) && !list.listed.contains(e.fingerprint) {
                 stat.selectable += 1
                 if !q.history.contains(e.fingerprint) { stat.fresh += 1 }
                 if list.checked.contains(e.id) { stat.selected += 1 }
             }
-            if e.state == .Blocked { stat.issues += 1 }
+            if e.state == .Blocked || list.gaps.contains(i) { stat.issues += 1 }
+            if at == 0 { stat.locked = e.locked_post() }
+            else if !e.locked_post() { stat.locked = false }
             if row.folder() {
                 if at == 0 && e.failed_share() {
                     stat.share_issue = if e.issue == "MEGA link no longer available" {
@@ -157,10 +166,14 @@ fn Summary.status(st: Summary, closed: bool) -> str {
     "Completed"
 }
 
+fn Saved.locked_post(e: Saved) -> bool {
+    e.state == .Blocked && moro.provider(e.host) == .Snahp && (e.issue == "Skipped Snahp link" || e.issue == "Password needed")
+}
+
 fn Saved.action(entry: Saved) -> str {
     if entry.state == .Checking { return "Cancel" }
     if entry.needs_link() { return "Replace…" }
-    if moro.provider(entry.host) == .Snahp { return "Unlock…" }
+    if entry.locked_post() { return "Unlock…" }
     "Retry"
 }
 
@@ -240,7 +253,7 @@ fn Gauge.update(mut g: Gauge, s: Session, row: moro.Branch, stash: bool, w: f64,
         set(g.target, c"setAccessibilityLabel:", ns(info))
         g.status = status.clone()
     }
-    let tip = if !st.share_issue.is_empty() { "$info. Choose Refresh Share from the actions menu to check again." }
+    let tip = if !st.share_issue.is_empty() { "$info. Choose Refresh This Share from the actions menu to check again." }
         else if folder || st.unpacking { info.clone() }
         else if stash { "$name · $status" }
         else {
@@ -277,18 +290,17 @@ fn outline_title(parent: u64, r: Rect, name: str, folder: bool, size: f64, ink: 
     set(title, c"setAttributedStringValue:", text)
 }
 
-fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str, path: str) -> Gauge needs { Mac } {
+fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64, w: f64, t: Theme, st: Summary, status: str, name: str, path: str, badge: StashMark) -> Gauge needs { Mac } {
     let g = Gauge {}
     let tag = ROW + slot * 10
     let i = row.index
     let folder = row.folder()
     let selected = list.highlighted(s.q, row, st)
     let stash = list.stash
-    let blocked = stash && !folder && s.q.stash[i].state != .Ready
+    let blocked = badge.disabled
     let closed = list.closed(row.key)
     let left = 16.0 + std.f64.min(230.0, row.depth.to_f64() * 20.0)
     let edge = w - (if stash { 323.0 } else { 470.0 })
-    let ink = if blocked && st.issues > 0 { t.red } else { t.ink }
     paint(parent, t.base, 0.0)
     if row.section {
         symbol(parent, frame(22.0, 0.0, 18.0, HEIGHT), "folder", 13.0, 0.0, t.dim)
@@ -296,33 +308,34 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
         hit(parent, frame(18.0, 0.0, w - 36.0, HEIGHT), tag + 5, "Open $name in Finder")
         return g
     }
-    if selected || (stash && st.selected > 0 && st.selected == st.selectable) || (folder && row.depth == 0) {
+    let full = st.selected > 0 && st.selected == st.selectable && (!stash || st.issues == 0)
+    if selected || (stash && full) || (folder && row.depth == 0) {
         let _ = box(parent, frame(12.0, 1.0, w - 24.0, HEIGHT - 2.0), if selected { t.active }
-            else if st.selected > 0 { t.selected } else { t.well }, 7.0)
+            else if full { t.selected } else { t.well }, 7.0)
     } else { let _ = box(parent, frame(19.0, HEIGHT - 1.0, w - 38.0, 1.0), t.rule, 0.0) }
     if row.depth > 0 { let _ = box(parent, frame(left - 9.0, 0.0, 1.0, HEIGHT), t.rule, 0.0) }
     if folder { disclosure(parent, left, HEIGHT, tag + 3, name, closed, t) }
     let spoken = if path.is_empty() { name.clone() } else { "$path/$name" }
     let x = left + 23.0
-    if stash && !blocked {
-        tickbox(parent, x, HEIGHT, tag + 4, spoken, st.selectable, st.selected)
+    if stash {
+        tickbox(parent, x, HEIGHT, tag + 4, spoken, if st.selectable == 0 { 0 } else { st.selectable + st.issues }, st.selected)
         x += 28.0
     }
     let (icon, tint) = if stash && row.depth == 0 && list.pinned.contains(i) { ("pin.fill", t.accent) }
         else if row.archive { ("archivebox.fill", t.accent) }
         else if folder { ("folder.fill", t.ocean) }
-        else if blocked { (if st.issues > 0 { "exclamationmark.triangle" } else { "clock" }, ink) }
         else { file_shape(name, t) }
-    symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, tint)
-    outline_title(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, folder, 13.0, t.ink, t.dim)
+    symbol(parent, frame(x, 0.0, 19.0, HEIGHT), icon, 15.0, 0.1, if blocked { t.soft } else { tint })
+    outline_title(parent, frame(x + 26.0, 10.0, edge - x - 38.0, 21.0), name, folder, 13.0, if blocked { t.dim } else { t.ink }, t.dim)
     let amount = size_label(st.size, st.unknown)
     let find_parts = !stash && row.archive && st.needs_parts && st.done == st.files && st.expansion_id == 0 &&
         !st.recycling && st.archive_waiting == 0 && !s.blocked()
     if stash {
-        let _ = label(parent, frame(edge, 11.0, if blocked { 191.0 } else { 145.0 }, 19.0), status, 12.0, 0.0,
-            if !st.share_issue.is_empty() { t.red } else if blocked { ink } else { t.dim })
-        if blocked { let _ = native_button(parent, frame(w - 131.0, 4.0, 78.0, 30.0), tag + 1, if s.inspection_blocked && s.q.stash[i].state == .Checking { "Retry" } else { s.q.stash[i].action() }) }
-        else { align(parent, frame(w - 161.0, 11.0, 95.0, 19.0), amount, 12.0, 0.0, t.dim, 1) }
+        symbol(parent, frame(edge, 0.0, 16.0, HEIGHT), badge.glyph, 12.5, 0.15, badge.shade)
+        caption(parent, frame(edge + 22.0, 11.0, 143.0, 19.0), status, 12.0, 0.08, if badge.muted { t.dim } else { badge.shade })
+        if !badge.button.is_empty() {
+            let _ = native_button(parent, frame(w - 133.0, 4.0, 82.0, 30.0), tag + (if folder { 7u64 } else { 1u64 }), badge.button)
+        } else { align(parent, frame(w - 151.0, 11.0, 85.0, 19.0), amount, 12.0, 0.0, if blocked { t.soft } else { t.dim }, 1) }
     } else {
         let finished = st.done == st.files && st.archive_waiting == 0 && st.expansion_id == 0 && !st.needs_parts && !st.recycling && !s.extracting(s.q.jobs[i])
         let shade = if st.issues > 0 && (!folder || closed || st.active == 0) { t.red } else if finished { t.mint } else { t.dim }
@@ -343,7 +356,7 @@ fn paint_entry(parent: u64, list: List, s: Session, row: moro.Branch, slot: u64,
             tool(parent, frame(w - 83.0, 3.0, 31.0, 32.0), tag + 1, action, help, t.dim)
         }
     }
-    let right = if blocked { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
+    let right = if !badge.button.is_empty() { w - 136.0 } else if stash { w - 56.0 } else { w - 86.0 }
     g.target = button(parent, frame(x, 0.0, right - x, HEIGHT), tag, spoken, true)
     g.update(s, row, stash, w, st, status, spoken)
     if find_parts { let _ = native_button(parent, frame(w - 339.0, 4.0, 126.0, 30.0), tag + 6, "Find Parts…") }
@@ -429,7 +442,10 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         let i = branch.index
         let selected = list.highlighted(s.q, branch, st)
         let name = if branch.section { branch.name.clone() }
-            else if branch.folder() && list.stash { folder_title(branch, s.q.stash[i].ancestor, s.q.stash[i].group) }
+            else if branch.folder() && list.stash {
+                if branch.depth == 0 { folder_title(branch, s.q.stash[i].ancestor, s.q.stash[i].group) }
+                else { branch.name.clone() }
+            }
             else if branch.folder() { folder_title(branch, "", s.q.jobs[i].group) }
             else if list.stash { s.q.stash[i].name.clone() } else { s.q.jobs[i].title() }
         if list.stash && branch.depth == 0 {
@@ -439,25 +455,10 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             }
             if !card.category.is_empty() { name.push("   ·   ${card.category}") }
         }
-        let status = if branch.section { "" } else if branch.folder() {
-            if !list.stash && s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
-            else if !list.stash { st.status(list.closed(branch.key)) }
-            else if !st.share_issue.is_empty() { st.share_issue.clone() }
-            else if !st.missing.is_empty() { missing_text(st.missing) }
-            else if st.issues > 0 { "${st.selectable} ready · ${st.issues} missing" }
-            else if st.fresh == 0 { if st.selectable == 0 { "In Downloads" } else { "Downloaded" } }
-            else if branch.archive { if list.filtered() { "${parts_text(st.files)} shown" } else { parts_text(st.files) } }
-            else if st.fresh < st.files || list.pinned.contains(i) { "${st.files} files · ${st.fresh} new" }
-            else { files_text(st.files) }
-        } else if list.stash {
-            let e = s.q.stash[i]
-            match e.state {
-                .Ready => if list.listed.contains(e.fingerprint) { "In Downloads" }
-                    else if s.q.history.contains(e.fingerprint) { "Downloaded before" }
-                    else { host_name(e.host) }
-                .Checking => if s.inspection_blocked { "Inspection interrupted" } else if s.checks(e) { "Checking…" } else { "Waiting to check" }
-                .Blocked => e.issue.clone()
-            }
+        let badge = if list.stash { list.stash_mark(s, branch, st, t, now) } else { StashMark {} }
+        let status = if branch.section { "" } else if list.stash { badge.text.clone() } else if branch.folder() {
+            if s.blocked() && st.active + st.waiting + st.archive_waiting > 0 { "Queue suspended" }
+            else { st.status(list.closed(branch.key)) }
         } else {
             let job = s.q.jobs[i]
             let rate = s.rate(job.id)
@@ -483,6 +484,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             let entry = s.q.stash[i]
             listing_path(entry.ancestor, entry.group)
         } else { "" }
+        if list.stash { token.push("/${badge.glyph}/${badge.button}/${badge.disabled}") }
         if !path.is_empty() { token.push("/"); token.push(path) }
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
@@ -498,7 +500,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
         place(row, 0.0, pos.to_f64() * HEIGHT, w, HEIGHT)
         list.cells[slot].gauge = Gauge {}
         erase(row)
-        let gauge = paint_entry(row, list, s, branch, slot, w, t, st, status, name, path)
+        let gauge = paint_entry(row, list, s, branch, slot, w, t, st, status, name, path, badge)
         if live { list.cells[slot].gauge = move gauge }
     }
 }
@@ -508,7 +510,7 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
     let query = label_value(ui.search).trim()
     let dark = dark_mode(ui.id)
     let t = theme(dark)
-    let resize = r.w != ui.width || r.h != ui.height || dark != ui.dark || ui.graph_open != ui.graph_laid_out
+    let resize = ui.stash_laid_out != ui.list.stash || r.w != ui.width || r.h != ui.height || dark != ui.dark || (ui.graph_open && !ui.list.stash) != ui.graph_laid_out
     if resize { ui.resize(t, r.w, r.h) }
     if query != ui.list.query {
         ui.list.query = query.clone()
@@ -517,7 +519,11 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
         s.changed = true
     }
     if s.changed || resize {
-        if s.changed || ui.list.counts.is_empty() { ui.list.refresh(s.q) }
+        if s.changed || ui.list.counts.is_empty() {
+            ui.list.refresh(s.q)
+            if ui.list.removed_picks > 0 { s.availability.deselected += ui.list.removed_picks }
+        }
+        if ui.recovery.panel != 0 && (s.blocked() || ui.sheet.mode != .Closed || ui.recovery_target(s.q).is_none()) { ui.dismiss_recovery() }
         if s.locate_now && s.locate_stash == ui.list.stash && query.is_empty() {
             if ui.list.stash && !s.toast.title.is_empty() { ui.list.reveal_import(s.q, s.locate) }
             else { ui.list.locate_id(s.q, s.locate) }
@@ -537,5 +543,5 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
     ui.foot(s, t)
     ui.speed_panel(s.speeds, t)
     ui.show_toast(s.toast, t)
-    ui.list.rows(s, t, r.w, r.h - TOP - ui.foot_height())
+    ui.list.rows(s, t, r.w, r.h - ui.list.top() - ui.foot_height())
 }

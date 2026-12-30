@@ -3,7 +3,7 @@ namespace desk
 const GRAPH_HEIGHT: f64 = 133.0
 
 fn Window.foot_height(ui: Window) -> f64 {
-    if ui.graph_open { FOOT + GRAPH_HEIGHT } else { FOOT }
+    if ui.graph_open && !ui.list.stash { FOOT + GRAPH_HEIGHT } else { FOOT }
 }
 
 fn Window.show_toast(mut ui: Window, toast: ImportToast, t: Theme) needs { Mac } {
@@ -102,8 +102,8 @@ fn spark(history: moro.SpeedHistory, t: Theme, w: f64, h: f64, large: bool) -> u
 
 fn Window.speed_panel(mut ui: Window, history: moro.SpeedHistory, t: Theme) needs { Mac, Graphics } {
     let pane = ui.graph_view
-    set(pane, c"setHidden:", if ui.graph_open { 0 } else { 1 })
-    if !ui.graph_open { return }
+    set(pane, c"setHidden:", if ui.graph_open && !ui.list.stash { 0 } else { 1 })
+    if !ui.graph_open || ui.list.stash { return }
     let key = "${history.edge}/${history.corrections}"
     if ui.graph_key == key { return }
     ui.graph_key = move key

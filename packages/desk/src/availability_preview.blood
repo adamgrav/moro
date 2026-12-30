@@ -1,0 +1,118 @@
+namespace desk
+
+// Synthetic rows only. Exercise the same native window, disclosure, sizing,
+// availability, controls, menu and sheet as the app, without opening a store.
+fn Queue.demo_file(mut q: Queue, title: str, parent: str, group: str, size: u64, listing: str, checked: u64, batch: u64) {
+    let id = q.stash.len() + 1
+    let e = Saved { id, batch, state: .Ready, sealed: "", fingerprint: "demo-$id", name: title.clone(), ancestor: parent.clone(),
+        group: group.clone(), collection: listing.clone(), listing: listing.clone(), size, host: "mega.nz", checked_at: checked }
+    q.stash.push(move e)
+}
+
+fn availability_sample(key: str, now: u64) -> Session {
+    let q = Queue { prefs: Prefs { destination: "/Example/Downloads" }, jobs: Vec.new() }
+    q.jobs.push(sample(201, "Interview.wav", .Busy, 64000000, 10420000, "mega.nz"))
+    q.jobs.push(sample(202, "RAW frames.zip", .Busy, 975000000, 263000000, "media.example.org"))
+    let archive = key == "archive"
+    let offline = key == "offline"
+    let wait = key == "wait"
+    let opening = key == "opening"
+    let refresh = key == "refresh" || key == "manual"
+    let back = key == "back" || key == "restored"
+    let good = archive || key == "quiet" || opening
+    let age = if offline { 7200u64 } else if wait { 3600u64 } else if key == "before" { 21600u64 } else { 0u64 }
+    let seen = now - age
+    for i in 1..=12 {
+        q.demo_file("Skins S01E$i.mkv", "Skins (2007)", "Season 01", if i == 12 { 800000000 } else { 1000000000 }, "one", seen, 6)
+    }
+    for i in 1..=20 {
+        q.demo_file("Skins S02E$i.mkv", "Skins (2007)", "Season 02", 980000000, "two", seen, 5)
+        if !good && !back && key != "retried" { q.stash[q.stash.len() - 1].retry_at = now + 240 }
+    }
+    q.demo_file("Field notes.mkv", "Collection 2026", "Field notes", 3500000000, "field", seen, 4)
+    q.demo_file("Behind the scenes.mkv", "Collection 2026", "Field notes/Featurettes", 410000000, "field", seen, 4)
+    q.demo_file("Gallery.mkv", "Collection 2026", "Field notes/Featurettes", 80000000, "field", seen, 4)
+    q.demo_file("TV spot 01.mkv", "Collection 2026", "Field notes/Featurettes/Promos", 60000000, "field", seen, 4)
+    q.demo_file("TV spot 02.mkv", "Collection 2026", "Field notes/Featurettes/Promos", 50000000, "field", seen, 4)
+    if !good && !back && key != "before" { q.stash[36].unavailable("No longer in this share", seen) }
+    for i in 1..=4 {
+        q.demo_file("Island masters.part$i.rar", "", "", 950000000, "island", seen, 3)
+        q.stash[36 + i].known_parts = 4
+        q.stash[36 + i].shared_root = true
+    }
+    if archive { q.stash[39].unavailable("No longer in this share", seen) }
+    if archive {
+        q.demo_file("Protected post", "North Sea", "Roll 03", 0, "", 0, 2)
+        q.stash[41].host = "lnk.snahp.eu"
+        q.stash[41].unavailable("Password needed", 0)
+    } else {
+        for i in 1..=8 {
+            q.demo_file("Roll 03 - $i.mov", "North Sea", "Roll 03", 337500000, "sea", seen, 2)
+            if !good && key != "replaced" { q.stash[40 + i].unavailable("MEGA link no longer available", seen) }
+        }
+    }
+    q.demo_file("Festival guide.pdf", "", "", 8900000, "", 0, 1)
+    q.stash[q.stash.len() - 1].host = "media.example.org"
+    let retry = key == "checking"
+    if opening || refresh || retry {
+        let inputs: Vec<str> = ["two", "field", "island", "sea"]
+        for input in inputs {
+            let id = q.stash.len() + 1
+            q.stash.push(Saved { id, batch: id, recheck: 51, state: .Checking, name: "MEGA", fingerprint: input.clone(), host: "mega.nz", sealed: "" })
+            if retry { break }
+        }
+    }
+    if wait { q.prefs.lookup_after = now + 1920 }
+    let s = Session.new(move q, Decoder { bin: "", profile: "" })
+    s.disconnected = offline
+    s.availability.force = refresh || retry
+    if opening || refresh { s.availability.total = 5; s.availability.finished = 1 }
+    if retry { s.availability.title = "Skins (2007) / Season 02" }
+    if back { let _ = s.availability.returned.insert(37) }
+    if key == "retried" { s.availability.summary = "Season 02 checked just now   ·   20 files available"; s.availability.updated = now }
+    if key == "replaced" { s.availability.summary = "Link replaced   ·   8 files available"; s.availability.updated = now }
+    s
+}
+
+fn availability_capture(key: str, mode: u64, out: str) -> bool needs { Mac, Graphics, Timer, std.sys.Clock } {
+    let pool = Mac.pool()
+    defer Mac.pop(pool)
+    let name = if mode == 2 { "dark" } else { "light" }
+    let target = "$out/$key-$name.png"
+    if key == "replace" {
+        let prompt = draft_sheet(theme(mode == 2), false, 42, "")
+        return capture(prompt.pane, target)
+    }
+    let s = availability_sample(key, seconds())
+    let ui = Window.open(s.q.prefs)
+    defer act(ui.id, c"close")
+    let compact = key == "compact"
+    let w = if compact { 890.0 } else { 1040.0 }
+    let h = if compact { 568.0 } else { 724.0 }
+    let _ = Mac.pair(ui.id, Mac.sel(c"setContentSize:"), w, h)
+    appearance(ui.id, mode)
+    ui.page(true)
+    if key == "before" || key == "picked" || key == "refresh" || key == "back" {
+        let _ = ui.list.checked.insert(34)
+        let _ = ui.list.checked.insert(36)
+        if key == "before" || key == "picked" { let _ = ui.list.checked.insert(37) }
+    }
+    ui.show(mut s)
+    if !compact && key != "opening" && key != "archive" && key != "quiet" {
+        ui.list.collapse(ui.list.tree.visible[2])
+        s.changed = true
+        ui.show(mut s)
+    }
+    if key == "menu" && !ui.show_recovery(s.q, ui.list.tree.visible[1], TOP + HEIGHT) { return false }
+    act(ui.root, c"display")
+    capture(ui.root, target)
+}
+
+fn availability_gallery(out: str) -> u8 needs { Mac, Graphics, Timer, std.sys.Clock } {
+    let keys: Vec<str> = ["opening", "quiet", "mixed", "compact", "archive", "offline", "wait", "menu", "checking", "retried",
+        "before", "picked", "refresh", "back", "replace", "replaced", "manual", "restored"]
+    for mode in 1..=2 {
+        for key in keys { if !availability_capture(key, mode, out) { return 1 } }
+    }
+    0
+}

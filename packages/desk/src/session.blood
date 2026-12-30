@@ -16,6 +16,7 @@ struct Session {
     rates: Map<u64, Meter>
     pending: Vec<u64> = Vec.new()
     checking_imports: Set<str> = Set.new()
+    availability: Availability = Availability {}
     held_archives: Set<u64> = Set.new()
     archive_wake: u64 = 0
     passwords: Map<u64, ArchiveAnswer> = Map.new()
@@ -476,6 +477,9 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
         s.inspection_blocked = true
         s.notice = message.clone()
     } }
+    // Continue an existing bounded pass after changing pages. A later
+    // window never opens a Keychain prompt without a new user gesture.
+    if !s.availability.order.is_empty() { s.continue_checks(bus, db, mut vault, false)? }
     s.revisit_archives(db)?
     if !s.held_archives.is_empty() { s.refresh_archive_checks() }
     s.recheck_disks()

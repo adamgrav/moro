@@ -70,7 +70,9 @@ fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
     let failure = Batch { items: Vec.new(), errors: Vec.new() }
     failure.miss(subtree, "Try again later")
     s.scan_done(bus, db, mut vault, move failure)
-    assert s.q.stash.len() == 5 && s.q.stash[2].state == .Ready && s.q.stash[4].state == .Blocked
+    assert s.q.stash.len() == 4 && s.q.stash[2].state == .Ready && s.q.stash[2].misses == 1
+    let after_failure = db.load(path)?
+    assert after_failure.stash[2].retry_at > seconds() && after_failure.stash[2].checked_at != 0
     let retry = s.recheck(bus, db, mut vault, ids)?
     assert retry.queued == 2 && next_reference(bus)? == root
     two.refresh = root.clone()
@@ -82,6 +84,7 @@ fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
     list.refresh(s.q)
     assert s.q.stash.len() == 4 && s.q.stash[1].state == .Ready && s.q.stash[1].id == second
     assert !list.checked.contains(second) && list.checked.len() == 2 && list.checked.contains(nested)
+    assert s.availability.returned.contains(second) && s.q.stash[2].retry_at == 0
     assert db.load(path)?.stash.len() == 4 && bus.jobs.len() == 0 && bus.tools.len() == 0
     assert s.result.is_none() && s.q.jobs.is_empty() && s.notice.is_empty() && !s.inspection_blocked
 
@@ -232,16 +235,15 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
             s.next_inspection(bus, mut vault)?
         }
         assert sent == 3 && s.q.jobs.is_empty() && bus.jobs.len() == 0
-        assert s.q.stash.len() == (if pass == 0 { 74u64 } else { 72u64 })
+        assert s.q.stash.len() == 72
         // A temporary miss on each side must not create evidence that
         // either link belongs to the other import's volume set.
         if pass == 0 {
             for j in 0..2 {
-                let miss = s.q.stash[72+j]
-                assert miss.state == .Blocked && miss.issue == "MEGA is busy"
-                assert miss.witnesses.is_empty() && miss.batch == miss.id
-                assert miss.fingerprint == s.q.stash[67+4*j].listing
-                assert s.q.stash[67+4*j].state == .Ready
+                let miss = s.q.stash[67+4*j]
+                assert miss.state == .Ready && miss.misses == 1 && miss.retry_at > seconds()
+                assert miss.witnesses.is_empty() && miss.issue.is_empty()
+                assert miss.collection == (if j == 0 { a } else { b })
             }
         }
         assert bus.tools.len() == 0 && !s.inspection_blocked && s.result.is_none()
@@ -297,6 +299,21 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
     assert db.load(path)?.stash.len() == 71 && s.q.stash.len() == 71
     assert s.q.stash[2].id == other && s.q.stash[2].name == "Refreshed.txt"
     assert s.q.jobs.len() == 1 && bus.jobs.len() == 0 && bus.tools.len() == 0 && s.result.is_none()
+
+    // An error for an entire direct metadata call has no item index.
+    // Even -9 cannot condemn a pair of individually confirmed sources.
+    let both: Set<u64> = Set.new()
+    for i in 0..2 { let _ = both.insert(s.q.stash[i].id) }
+    assert s.recheck(bus, db, mut vault, both)?.queued == 2
+    let ambiguous = take_lookup(s, bus, api)?
+    assert ambiguous.failed.len() == 2 && ambiguous.items.is_empty()
+    s.scan_done(bus, db, mut vault, move ambiguous)
+    let held = db.load(path)?
+    for i in 0..2 {
+        let saved = held.stash[i]
+        assert saved.state == .Ready && saved.retry_at > seconds() && saved.misses == 1
+        assert saved.issue.is_empty() && saved.due(saved.retry_at) && !saved.due(saved.retry_at - 1)
+    }
 
     // Only the first member is sent to Downloads. A decoder should
     // never receive that prefix as a complete archive, even on relaunch.

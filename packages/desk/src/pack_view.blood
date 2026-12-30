@@ -92,3 +92,58 @@ fn StartedParts.include(started: StartedParts, e: Saved, mut seen: Coverage) {
     for part in group.numbers { seen.numbers.push(part) }
     seen.expected = std.num.max(seen.expected, group.expected)
 }
+
+// Resolve multipart coverage before filtering. The same import may be
+// spread between Downloads, hidden rows and the visible Stash. Count a
+// numbered part only once, regardless of how many links supplied it.
+@derive(Copy)
+struct PartGap {
+    missing: u64 = 0
+    expected: u64 = 0
+}
+
+struct Inventory {
+    seen: Coverage = Coverage {}
+    members: Vec<u64> = Vec.new()
+}
+
+fn List.inventory(mut list: List, q: Queue) {
+    list.gaps.clear()
+    list.started = StartedParts {}
+    let sets = Packs {}
+    for i in 0..q.stash.len() {
+        let e = q.stash[i]
+        if e.recheck == 0 && e.state != .Checking {
+            sets.record(i, e.name, e.collection, e.group, e.known_parts, Location {})
+        }
+    }
+    if sets.volumes.is_empty() { return }
+    list.started.collect(q)
+    let families: Vec<Inventory> = Vec.new()
+    let keys: Map<str, u64> = Map.new()
+    for i in sets.volumes.keys_view() {
+        let .Some(v) = sets.bundle(i) else { continue }
+        let e = q.stash[i]
+        let index = keys.get(v.identity) ?? families.len()
+        if index == families.len() {
+            keys.insert(v.identity.clone(), index)
+            let family = Inventory {}
+            list.started.include(e, mut family.seen)
+            families.push(move family)
+        }
+        families[index].seen.expected = std.num.max(families[index].seen.expected, std.num.max(e.known_parts, v.number))
+        if e.state == .Ready { families[index].seen.numbers.push(v.number) }
+        families[index].members.push(i)
+    }
+    for family in families {
+        let distinct: Set<u64> = Set.new()
+        let n = family.seen.expected
+        for part in family.seen.numbers {
+            if part > 0 { let _ = distinct.insert(part) }
+            n = std.num.max(n, part)
+        }
+        if n <= distinct.len() { continue }
+        let gap = PartGap { expected: n, missing: n - distinct.len() }
+        for i in family.members { list.gaps.insert(i, gap) }
+    }
+}

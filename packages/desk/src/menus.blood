@@ -77,7 +77,8 @@ fn menus() needs { Mac } {
     item(transfer, "Resume All", PLAY_ALL)
     separator(transfer)
     let _ = choice(transfer, "File Details…", INFO, "i")
-    let _ = choice(transfer, "Reveal in Finder", REVEAL, "r")
+    let command = choice(transfer, "Reveal in Finder", REVEAL, "r")
+    Mac.associate(app, Mac.sel(c"moroRefreshCommand"), command, 1)
     item(transfer, "Move to Front", PRIORITY)
     item(transfer, "Move to End", QUEUE_END)
     item(transfer, "Extract Archive", EXTRACT)
@@ -142,7 +143,16 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
     let suffix = if row.folder() { " (${stat.files})" } else { "" }
     if table.stash {
         let e = s.q.stash[i]
+        if !e.listing.is_empty() {
+            let one_share = choice(list, if row.archive && !e.shared() { "Refresh This Archive" } else { "Refresh This Share" }, REFRESH_SHARE, "")
+            set(one_share, c"setImage:", glyph("arrow.clockwise", 12.0, 0.1))
+        }
+        let _ = choice(list, "Refresh Stash", REFRESH_STASH, "r")
+        separator(list)
         if row.folder() || e.state == .Ready {
+            if !stat.share_issue.is_empty() { item(list, "Replace Link…", REPLACE_LINK) }
+            if stat.locked { item(list, "Unlock…", RETRY_LINK) }
+            if e.shared() && e.state == .Ready && row.depth == 0 { item(list, "Find New Files", RETRY_LINK) }
             if stat.selectable > 0 {
                 let ready = if row.folder() { " (${stat.selectable})" } else { "" }
                 if row.folder() && stat.fresh > 0 {
@@ -151,14 +161,13 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
                 item(list, if stat.fresh < stat.selectable { "Download Including Previous$ready" } else { "Download$ready" }, START_ROW)
                 item(list, if stat.selected == stat.selectable { "Deselect" } else { "Select" }, PRIMARY)
             }
-            if !e.listing.is_empty() { item(list, "Refresh Share", RETRY_LINK) }
             separator(list)
             item(list, if table.pinned.contains(i) { "Unpin Import" } else { "Pin Import" }, PIN)
             item(list, "Organize Import…", ORGANIZE)
         } else if e.state == .Checking {
             item(list, if s.inspection_blocked { "Retry Inspection" } else { "Cancel Inspection" }, RETRY_LINK)
         } else {
-            item(list, "Retry", RETRY_LINK)
+            if e.listing.is_empty() { item(list, if e.locked_post() { "Unlock…" } else { "Retry" }, RETRY_LINK) }
             item(list, "Replace Link…", REPLACE_LINK)
         }
     } else {
@@ -179,7 +188,7 @@ fn outline_menu(table: List, s: Session, index: u64, parent: u64, x: f64, y: f64
     }
     item(list, "Details…", INFO)
     separator(list)
-    item(list, if table.stash { "Remove from Stash$suffix" } else { "Remove from Downloads$suffix…" }, FORGET)
+    item(list, if table.stash { "Remove from Stash$suffix…" } else { "Remove from Downloads$suffix…" }, FORGET)
     popup(list, parent, x, y)
 }
 

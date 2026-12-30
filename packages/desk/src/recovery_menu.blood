@@ -1,0 +1,104 @@
+namespace desk
+
+// Keep the recovery menu anchored to a stable bookmark. A check can
+// complete or a filter can change before the user chooses a command.
+struct RecoveryMenu {
+    panel: u64 = 0
+    id: u64 = 0
+    key: str = ""
+    focus: u64 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+fn recovery_action(i: u64) -> u64 {
+    match i { 0 => REFRESH_SHARE, 1 => REFRESH_STASH, 2 => REPLACE_LINK, _ => FORGET }
+}
+
+fn Window.dismiss_recovery(mut ui: Window) needs { Mac } {
+    if ui.recovery.panel == 0 { return }
+    act(ui.recovery.panel, c"removeFromSuperview")
+    set(ui.id, c"setAcceptsMouseMovedEvents:", 0)
+    ui.recovery = RecoveryMenu {}
+}
+
+fn RecoveryMenu.draw(m: RecoveryMenu, t: Theme) needs { Mac } {
+    erase(m.panel)
+    let panel = box(m.panel, frame(1.0, 1.0, 218.0, 115.0), t.side, 10.0)
+    let labels: Vec<str> = ["Refresh This Share", "Refresh Stash", "Replace Link…", "Remove from Stash…"]
+    for i in 0..4 {
+        let y = 5.0 + i.to_f64() * 25.0 + (if i >= 2 { 4.0 } else { 0.0 })
+        let r = frame(5.0, y, 208.0, 25.0)
+        let active = m.focus == i
+        let tint = if active { 0xffffffu64 } else { t.ink }
+        if active { let _ = box(panel, r, 0x226bdd, 5.0) }
+        if i == 0 { symbol(panel, frame(13.0, y, 17.0, 25.0), "arrow.clockwise", 12.0, 0.1, tint) }
+        caption(panel, frame(39.0, y + 5.0, if i == 1 { 120.0 } else { 170.0 }, 19.0), labels[i], 13.0,
+            if active { 0.12 } else { 0.1 }, tint)
+        if i == 1 { align(panel, frame(160.0, y + 5.0, 44.0, 19.0), "⌘R", 13.0, 0.1, if active { tint } else { t.dim }, 1) }
+        hit(panel, r, recovery_action(i), labels[i])
+    }
+    let _ = box(panel, frame(11.0, 56.0, 196.0, 1.0), t.rule, 0.0)
+}
+
+fn Window.show_recovery(mut ui: Window, q: Queue, index: u64, top: f64) -> bool needs { Mac } {
+    if !ui.list.stash { return false }
+    let row = ui.list.tree.rows[index]
+    let e = q.stash[row.index]
+    if e.listing.is_empty() || row.archive || row.depth != 0 || e.retry_at == 0 { return false }
+    ui.dismiss_recovery()
+    let x = ui.width - 247.0
+    let y = std.f64.min(top + 35.0, ui.height - 125.0)
+    let t = theme(ui.dark)
+    let panel = box(ui.root, frame(x, y, 220.0, 117.0), t.rule, 11.0)
+    set(ui.id, c"setAcceptsMouseMovedEvents:", 1)
+    set(ui.id, c"makeFirstResponder:", 0)
+    ui.recovery = RecoveryMenu { panel, id: e.id, key: row.key.clone(), x, y }
+    ui.recovery.draw(t)
+    true
+}
+
+fn Window.recovery_key(mut ui: Window, code: u64, cmd: bool) -> bool needs { Mac } {
+    if cmd && code == 15 { send_action(REFRESH_STASH); return true }
+    if !cmd && (code == 125 || code == 126 || code == 48) {
+        ui.recovery.focus = (ui.recovery.focus + (if code == 126 { 3u64 } else { 1u64 })) % 4
+        ui.recovery.draw(theme(ui.dark))
+        return true
+    }
+    if !cmd && (code == 36 || code == 76 || code == 49) {
+        send_action(recovery_action(ui.recovery.focus))
+        return true
+    }
+    ui.dismiss_recovery()
+    !cmd
+}
+
+fn Window.recovery_mouse(mut ui: Window, event: u64, kind: u64) -> bool needs { Mac } {
+    if ui.recovery.panel == 0 || (kind != 1 && kind != 3 && kind != 5 && kind != 22) { return false }
+    if get(event, c"window") != ui.id || kind == 22 || kind == 3 { ui.dismiss_recovery(); return false }
+    let point = Mac.point(event, Mac.sel(c"locationInWindow"))
+    let x = point.x - ui.recovery.x
+    let y = ui.height - point.y - ui.recovery.y
+    if x < 0.0 || x >= 220.0 || y < 0.0 || y >= 117.0 {
+        if kind != 1 { return false }
+        ui.dismiss_recovery()
+        return true
+    }
+    if kind == 5 && y >= 6.0 && y < 110.0 && (y < 56.0 || y >= 60.0) {
+        let i = ((y - (if y >= 60.0 { 10.0 } else { 6.0 })) / 25.0).to_u64()
+        if i != ui.recovery.focus {
+            ui.recovery.focus = i
+            ui.recovery.draw(theme(ui.dark))
+        }
+    }
+    false
+}
+
+fn Window.recovery_target(ui: Window, q: Queue) -> Option<u64> {
+    if !ui.list.stash { return .None }
+    for i in ui.list.tree.visible {
+        let row = ui.list.tree.rows[i]
+        if row.key == ui.recovery.key && q.stash[row.index].id == ui.recovery.id { return .Some(i) }
+    }
+    .None
+}

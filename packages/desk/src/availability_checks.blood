@@ -1,0 +1,107 @@
+namespace desk
+
+fn check_inventory() {
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    let s = availability_sample("archive", 100000)
+    list.refresh(s.q)
+    assert list.imports == 6 && list.issues == 2 && list.gaps.len() == 4
+    let archive = list.tree.rows[list.tree.visible[3]]
+    assert archive.archive && list.summary(s.q, archive).selectable == 0
+    list.pick(s.q, archive.members, false)
+    assert list.checked.is_empty()
+    list.query = "part1"
+    list.refresh(s.q)
+    assert list.indices.len() == 1 && list.gaps.contains(37)
+    list.pick(s.q, list.indices, false)
+    assert list.checked.is_empty()
+    list.page = 5
+    list.query = ""
+    list.refresh(s.q)
+    assert list.indices.len() == 5 && list.issues == 2
+    s.q.stash[39].state = .Ready
+    s.q.stash[39].issue = ""
+    list.refresh(s.q)
+    assert list.indices.len() == 1 && list.gaps.is_empty()
+    list.page = 0
+    list.query = "part1"
+    list.refresh(s.q)
+    list.pick(s.q, list.indices, false)
+    assert list.checked.contains(38) && list.checked.len() == 1
+    s.q.stash[39].name = "Island masters.part01.rar"
+    list.refresh(s.q)
+    assert list.gaps.len() == 4 && list.checked.is_empty()
+    assert (list.gaps.get(37) ?? PartGap {}).missing == 1
+    // Duplicate indices cannot establish a second part.
+    let bulk = Batch { items: Vec.new(), errors: Vec.new() }
+    for i in [37u64, 39u64] {
+        bulk.items.push(Item { name: s.q.stash[i].name.clone(), host: "mega.nz",
+            source: Source { id: "File$i" }, collection: "A" })
+    }
+    bulk.count_parts()
+    assert bulk.items[0].known_parts == 1 && bulk.items[1].known_parts == 1
+}
+
+fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
+    check_inventory()
+    let db = Store.open("$path/availability.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    let items = Vec.new<Saved>()
+    // One listing per directly pasted file, one bounded temporary window.
+    for i in 0..103 {
+        let handle = "File${1000 + i}"
+        let source = Source { id: handle.clone(), key: key.clone() }
+        items.push(Saved { id: i + 1, state: .Ready, sealed: vault.seal(i + 1, source)?, fingerprint: fingerprint(source),
+            name: "$handle.dat", host: "mega.nz", collection: "A", listing: digest("https://mega.nz/file/$handle#$key") })
+    }
+    s.q.edit_stash(db, Set.new(), move items)?
+    s.availability.plan(s.q, [101, 100, 101], seconds(), false, "")
+    assert s.availability.total == 103 && s.availability.order[0] == s.q.stash[101].listing
+    assert s.availability.order[1] == s.q.stash[100].listing
+    let seen: Set<str> = Set.new()
+    for part in 0..4 {
+        s.tick(bus, db, mut vault)?
+        let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected bounded refresh") }
+        let .Inspect { links, .. } = task else { fail bad_key() }
+        assert links.len() == (if part == 3 { 7u64 } else { 32u64 })
+        if part == 0 {
+            assert links[0].contains("File1101") && links[1].contains("File1100")
+            assert db.load(path)?.stash.len() == 103 + CHECK_WINDOW
+        }
+        let batch = Batch { items: Vec.new(), errors: Vec.new() }
+        for link in links {
+            assert seen.insert_str_view(link)
+            batch.miss(link, "Network unavailable")
+        }
+        s.scan_done(bus, db, mut vault, move batch)
+    }
+    let after = db.load(path)?
+    assert after.stash.len() == 103 && after.jobs.is_empty() && seen.len() == 103 && s.availability.finished == 103
+    for e in after.stash { assert e.state == .Ready && e.misses == 1 && e.retry_at > seconds() }
+    let not_yet = Availability {}
+    not_yet.plan(after, [92], seconds(), false, "")
+    assert not_yet.order.is_empty()
+    let count = StashBudget { saved: MAX_ROWS, bytes: STASH_BYTES, checks: CHECK_WINDOW, temporary: 8388608 }
+    count.check()?
+    count.saved += 1
+    assert (try count.check()).is_err()
+    count.saved -= 1
+    count.checks += 1
+    assert (try count.check()).is_err()
+    // 20,000 distinct owners, a repeated visible row, and no key access
+    // just to plan a pass. No speculative plaintext reference is retained.
+    let q = Queue { prefs: Prefs { destination: path.clone() }, jobs: Vec.new() }
+    for i in 0..MAX_ROWS {
+        q.stash.push(Saved { id: i + 1, host: "mega.nz", name: "File $i", fingerprint: "key$i", listing: "scope$i", sealed: "", state: .Ready })
+    }
+    let full = Availability {}
+    full.plan(q, [19999, 904, 19999], seconds(), false, "")
+    assert full.total == MAX_ROWS && full.planned.len() == MAX_ROWS
+    assert full.order[0] == "scope19999" && full.order[1] == "scope904" && full.order[2] == "scope0"
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0
+}

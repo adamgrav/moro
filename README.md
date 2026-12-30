@@ -21,13 +21,19 @@ Upgrading from 0.5 keeps the queue, Stash, paused files and preferences. Close t
 
 Moro checks a link once if you paste it again before the first check finishes. Repeat the exact group with **⇧⌘V** to open Review when it’s ready. A partial overlap normally reviews just the new links. For a multipart archive, Moro can include a previously saved volume when you explicitly paste it together with its siblings.
 
-Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. Moro keeps the original until the replacement resolves. If you also paste the replacement as a separate link, you can retry it independently. Use **… → Refresh Share** on a saved folder to check for new files and missing children.
+Answer a Snahp password or image challenge if asked. **Skip Link** defers that source. **Cancel** stops the current check. Unresolved entries stay in Stash with **Retry**, **Unlock** or **Replace**. Moro keeps the original until the replacement resolves. If you also paste the replacement as a separate link, you can retry it independently.
+
+### See what’s available
+
+Open Stash and browse immediately. Moro checks saved MEGA links that have no result or were last checked at least six hours ago. Visible rows go first. **⌘R** refreshes eligible links across Stash, including rows hidden by a search. Use **… → Refresh This Share** or right-click a row to check one share. A check never starts a download, submits a password or visits an ordinary web link. If the saved key is locked, Moro waits for a manual refresh.
+
+A missing file stays visible and loses its checkmark. If it returns, you decide whether to select it again. A missing volume blocks its archive. **Replace…** keeps the original until the new link resolves. A connection problem keeps the last result and shows a retry time. Host waits survive a relaunch and apply to manual refreshes too.
 
 ### Keep a bookmark and download only what’s new
 
 1. Open a share’s **…** menu in Stash. Choose **Pin Import** or **[Organize Import](docs/organize-dark.png)**. A display name, collection or pin keeps that import in Stash after files start. The name changes only in Moro. The status menu also filters by collection.
 2. Select a destination and start the files you want. Moro remembers your choice for that import. When you select files from different imports, each uses its saved folder unless you choose a single destination for the batch.
-3. Later, choose **Refresh Share**. Use **Download New Files** on that folder or filter Stash to **[New files](docs/new-light.png)** and select a subset. Refresh itself never starts a transfer.
+3. Later, choose **Find New Files** to read the whole share again, including files added since the import or removed locally. Use **Download New Files** on that folder or filter Stash to **[New files](docs/new-light.png)** and select a subset. Refresh itself never starts a transfer.
 
 Filtering the list keeps any files you checked earlier. Before you start, the footer counts hidden selections and files you have already downloaded.
 
@@ -35,7 +41,7 @@ A source fingerprint marks files you have fetched before. It cannot tell whether
 
 ### Pick a folder or just a few files
 
-Folder labels include the parent path when MEGA supplies it. Use **Refresh Share** to update older bookmarks. The parent path above a selected subfolder is for context only. Moro saves from the folder you selected. Within each folder, names sort naturally, so Episode 2 comes before Episode 10.
+Folder labels include the parent path when MEGA supplies it. The parent path above a selected subfolder is for context only. Moro saves from the folder you selected. Names sort naturally, so Episode 2 comes before Episode 10. Stash puts a folder’s namesake file above its extras.
 
 Expand a share in **Stash** and check a folder to select its available descendants. Search for a folder to see its contents with their ancestors. Filtered folder actions include only matches. The footer counts earlier selections hidden by the filter. Click the destination in the footer to change it for this download, then click **Download**. Unchecked files stay in Stash across relaunches.
 
@@ -120,7 +126,8 @@ There is no browser extension, clipboard watcher, debrid service or background d
 | ⌘A | Check all matching files in Stash |
 | Space | Use the selected row’s primary action |
 | Return / ⌘I | Show file details |
-| ⌘R / ⌘O | Reveal the original in Finder / open the default destination |
+| ⌘R | Refresh Stash or reveal the selected download in Finder |
+| ⌘O | Open the default destination |
 | Delete | Remove checked Stash entries or the focused row, with confirmation in Downloads |
 | ⌘Z | Restore the last Stash removal while Undo is available |
 | ⌘, | Settings |

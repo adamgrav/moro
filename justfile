@@ -144,6 +144,11 @@ preview: native
     blood build desk.preview.main --dev -o .work/preview
     .work/preview .work
 
+preview-availability: native
+    mkdir -p .work/availability
+    blood build desk.preview.main --dev -o .work/preview
+    .work/preview .work/availability --stash
+
 # Instrument the worker and AppKit test programs in separate runs.
 test-sanitizers: native
     bash scripts/sanitizers.sh

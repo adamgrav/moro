@@ -22,6 +22,19 @@ fn Vault.unlock(mut v: Vault, create: bool) needs { Keys } fails { Fault } {
     v.key = move bytes
 }
 
+// A passive check can use an already-authorized item, but must never
+// create a new key. An explicit refresh can request normal interaction.
+fn Vault.background_key(mut v: Vault) -> bool needs { Keys } {
+    if !v.key.is_empty() { return true }
+    let bytes = std.bytes.Bytes.zeroed(32)
+    if Keys.load(if v.temporary { 1 } else { 0 }, -1, mut bytes.slice_mut(0, 32)) != 0 {
+        bytes.zeroize()
+        return false
+    }
+    v.key = move bytes
+    true
+}
+
 fn Vault.close(move v: Vault) {
     let Vault { key, temporary: _ } = move v
     key.zeroize()

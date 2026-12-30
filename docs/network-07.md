@@ -1,6 +1,6 @@
 # Transfer paths and saved-link checks
 
-This branch is a private 0.7 experiment. It extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. The path editor, a per-file connection change and a bulk-check action have no desktop controls in this branch.
+This branch is a private 0.7 experiment. It extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. Stash uses the saved-link inspection lane. It never uses the transfer scheduler to check a link.
 
 ## Connection ownership
 
@@ -43,9 +43,11 @@ The [journal guard](../packages/desk/src/journal_guard.blood) drains late result
 
 ## Checking saved listings
 
-[Session.recheck](../packages/desk/src/recheck.blood) accepts exact saved IDs. Selecting one child rechecks its whole saved share. It deduplicates identical listing references and keeps a root and a selected subtree distinct. It skips generic web URLs and unresolved interactive posts. Use the existing explicit Retry or Replace Link flow for those. A check never queues a transfer.
+[Availability](../packages/desk/src/availability.blood) plans one metadata check per exact listing. A selected subtree and its parent have distinct identities. Opening Stash checks older results after six hours, prioritising visible rows even when the rest of the library is filtered out. **⌘R** includes recent results. The row menu scopes a refresh to one saved listing or a multipart set. Repeated actions join the current pass. A background lookup may only ask for the existing key without user interaction. Explicit **Find New Files** and a fresh paste can add siblings. Routine availability checks only update existing bookmarks.
 
-A group can wait behind a provider deadline, another inspection or an offline connection. Folder listings stay separate. Direct file lookups can share a single metadata request for up to 32 listings across multiple pastes. Each reply retains its own original collection. Two unrelated files renamed as parts of the same archive stay separate. A temporary failure keeps its own retry record and cannot establish a relationship to another import. Each distinct refresh needs a temporary row until its reply is applied. The existing limit of 20,000 rows includes pending checks. Group cancellation removes outstanding work while preserving unrelated imports.
+The plan keeps listing digests. Up to 96 sealed requests and 8 MiB can be staged alongside the normal limit of 20,000 saved rows and 128 MiB. Direct requests batch up to 32 files, with separate ownership for each import. Folder references stay separate. A foreground paste runs before the next background batch. Provider deadlines and offline status hold further checks. A transient failure keeps the last confirmed state and schedules a retry after 4 minutes, 15 minutes, an hour, then 6 hours. One batch-level error cannot declare every file missing. Delays use the same restart clock as Downloads.
+
+The availability column and footer report previous observations while offline. Selection follows stable IDs, including hidden files. When a file disappears it loses its selection, and returning files stay unchecked. Incomplete multipart sets stay visible but cannot be selected. Filtering cannot hide missing parts from the completeness check. Recovery menus are anchored to their bookmark, so a change of row order cannot move an action to a different file. See [the native walkthrough](../packages/desk/src/availability_walk.blood) and [boundary cases](../packages/desk/src/availability_checks.blood).
 
 For direct files, count distinct archive numbers in the original import even when the names change across multiple 32-file requests. Ignore the old name of a pending check until its reply arrives. If a checked part gains a sibling, update both records in the same transaction. An unavailable part cannot lower a previously confirmed total. A download of just the first part can then wait for the other volumes through a restart.
 

@@ -24,6 +24,10 @@ def check(extractor):
         imports = subprocess.check_output(["/usr/bin/nm", "-u", binary])
         if b"_SecItem" in imports:
             raise RuntimeError("The refusal host still imports Keychain item operations")
+        with tempfile.TemporaryDirectory() as queue:
+            subprocess.run([binary, queue, "http://127.0.0.1:0", "", "denied-refresh"],
+                           env=dict(os.environ, MORO_TEST_SILENT_ONLY="1"), check=True, timeout=30)
+        print("Background and restored metadata checks used only the noninteractive key request")
         for encoded in (False, True):
             exercise([(binary, step) for step in ("save", "start", "done")], extractor,
                      refuse_key=True, encoded=encoded)

@@ -40,6 +40,8 @@ const ORGANIZE: u64 = 81
 const PIN: u64 = 82
 const GET_NEW: u64 = 83
 const FORGET_HISTORY: u64 = 84
+const REFRESH_STASH: u64 = 85
+const REFRESH_SHARE: u64 = 86
 const FILTER: u64 = 100
 const COLLECTION: u64 = 20000
 const ROW: u64 = 1000
@@ -70,6 +72,16 @@ struct List {
     hidden: u64 = 0
     imports: u64 = 0
     issues: u64 = 0
+    issue_imports: u64 = 0
+    refreshing: Set<str> = Set.new()
+    retrying: u64 = 0
+    shares: u64 = 0
+    checking_now: Set<str> = Set.new()
+    check_batches: Set<u64> = Set.new()
+    gaps: Map<u64, PartGap> = Map.new()
+    removed_picks: u64 = 0
+    latest: u64 = 0
+    next_check: u64 = std.u64.MAX
     tree: moro.Outline = moro.Outline {}
     summaries: Map<u64, Summary> = Map.new()
     started: StartedParts = StartedParts {}
@@ -256,7 +268,24 @@ fn List.saved(mut list: List, q: Queue) {
     let roots: Set<str> = Set.new()
     let ready: Set<u64> = Set.new()
     let failed_shares: Set<str> = Set.new()
+    let affected: Set<str> = Set.new()
     list.issues = 0
+    list.retrying = 0
+    list.latest = 0
+    list.next_check = std.u64.MAX
+    list.removed_picks = 0
+    list.inventory(q)
+    list.refreshing.clear()
+    list.checking_now.clear()
+    list.check_batches.clear()
+    let delayed: Set<str> = Set.new()
+    let shares: Set<str> = Set.new()
+    for entry in q.stash {
+        if entry.recheck == 0 { continue }
+        let _ = list.refreshing.insert_str_view(entry.fingerprint)
+        let _ = list.check_batches.insert(entry.batch)
+        if list.check_batches.len() <= 2 { let _ = list.checking_now.insert_str_view(entry.fingerprint) }
+    }
     list.picked = 0
     list.picked_before = 0
     list.picked_bytes = 0
@@ -278,23 +307,37 @@ fn List.saved(mut list: List, q: Queue) {
     } else { list.listed.clear() }
     for i in 0..q.stash.len() {
         let entry = q.stash[i]
-        // Count one actionable problem for a confirmed share failure.
-        // Keep every affected file visible in the Needs Attention filter.
-        if entry.state == .Blocked && (!entry.failed_share() || failed_shares.insert_str_view(entry.listing)) {
-            list.issues += 1
+        if entry.recheck != 0 { continue }
+        if !entry.listing.is_empty() {
+            let _ = shares.insert_str_view(entry.listing)
+            let next = if entry.retry_at != 0 { entry.retry_at } else if entry.checked_at == 0 { 0 }
+                else { std.num.min(entry.checked_at, std.u64.MAX - CHECK_AGE) + CHECK_AGE }
+            list.next_check = std.num.min(list.next_check, next)
         }
-        let _ = roots.insert(if entry.shared() { entry.listing.clone() }
-            else if entry.group.is_empty() { if entry.state == .Ready { entry.token() } else { "file/${entry.id}" } }
+        let gap = list.gaps.contains(i)
+        list.latest = std.num.max(list.latest, entry.checked_at)
+        if entry.retry_at != 0 && delayed.insert_str_view(entry.listing) { list.retrying += 1 }
+        // The footer counts affected imports. The review badge counts a
+        // dead link or broken archive once, and individual missing files.
+        let token = if entry.shared() { entry.listing.clone() }
+            else if entry.group.is_empty() { if entry.state == .Ready || gap { entry.token() } else { "file/${entry.id}" } }
             else {
                 let end = std.text.find(entry.group, "/") ?? entry.group.len()
                 "${entry.scope()}/${entry.group[..end]}"
-            })
+            }
+        if gap || entry.state == .Blocked {
+            let _ = affected.insert_str_view(token)
+            if (!gap && !entry.failed_share()) || failed_shares.insert_str_view(token) { list.issues += 1 }
+        }
+        let _ = roots.insert(move token)
         if !list.stash { continue }
         let card = q.card(entry)
         if card.pinned { let _ = list.pinned.insert(i) }
         let busy = list.listed.contains(entry.fingerprint)
         let previous = q.history.contains(entry.fingerprint)
-        let picked = entry.state == .Ready && !busy && list.checked.contains(entry.id)
+        let chosen = list.checked.contains(entry.id)
+        if chosen && (gap || entry.state == .Blocked) { list.removed_picks += 1 }
+        let picked = chosen && !gap && entry.state == .Ready && !busy
         if picked {
             let path = if card.destination.is_empty() { q.prefs.destination.clone() } else { card.destination.clone() }
             if list.picked == 0 { list.suggested = move path }
@@ -307,11 +350,11 @@ fn List.saved(mut list: List, q: Queue) {
         }
         if !list.collection.is_empty() && list.collection != card.category { continue }
         if list.page == 3 && !card.pinned { continue }
-        if list.page == 4 && (previous || busy || entry.state != .Ready) { continue }
+        if list.page == 4 && (gap || previous || busy || entry.state != .Ready) { continue }
         if list.page == 8 && !previous { continue }
-        if list.page == 5 && entry.state != .Blocked { continue }
-        if list.page == 1 && (entry.state != .Ready || busy) { continue }
-        if list.page == 2 && entry.state != .Checking { continue }
+        if list.page == 5 && !gap && entry.state != .Blocked { continue }
+        if list.page == 1 && (gap || entry.state != .Ready || busy) { continue }
+        if list.page == 2 && entry.state != .Checking && !list.refreshing.contains(entry.listing) { continue }
         if list.page == 6 && entry.host != "mega.nz" { continue }
         if list.page == 7 && entry.host == "mega.nz" { continue }
         if !query.is_empty() && !std.text.lower(entry.name).contains(query) && !entry.host.contains(query) &&
@@ -321,6 +364,8 @@ fn List.saved(mut list: List, q: Queue) {
         if card.pinned { pins.push(i) } else { list.indices.push(i) }
         if picked { shown += 1 }
     }
+    list.shares = shares.len()
+    list.issue_imports = affected.len()
     list.imports = roots.len()
     if list.stash {
         // Sorting two contiguous lists avoids table lookups in the sort
@@ -340,6 +385,31 @@ fn List.saved(mut list: List, q: Queue) {
     }
 }
 
+// Keep a folder's namesake file above its extras. All other siblings
+// keep natural name order, and volume numbers remain authoritative.
+fn List.order_stash(mut list: List, q: Queue) {
+    list.tree.order_folders({ i => q.stash[i].name.clone() })
+    for i in 0..list.tree.rows.len() {
+        let row = list.tree.rows[i]
+        if !row.folder() || row.archive || row.children.len() < 2 { continue }
+        let mixed = for child in row.children { if list.tree.rows[child].folder() { break true } } else { false }
+        if !mixed { continue }
+        let title = std.text.lower(row.name)
+        let order = row.children.clone()
+        order.sort_by_key({ child =>
+            let file = list.tree.rows[child]
+            if file.folder() { 1u64 } else {
+                let name = q.stash[file.index].name
+                let stem = std.text.rfind(name, ".") ?? name.len()
+                if std.text.lower(name[..stem]) == title { 0u64 } else { 1u64 }
+            }
+        })
+        list.tree.rows[i].children = move order
+    }
+}
+
+fn List.top(list: List) -> f64 { if list.stash { TOP + 2.0 } else { TOP } }
+
 fn List.refresh(mut list: List, q: Queue) {
     list.summaries.clear()
     if list.stash != list.folded_stash {
@@ -355,19 +425,17 @@ fn List.refresh(mut list: List, q: Queue) {
         if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
     }
     list.tree = moro.Outline {}
-    list.started = StartedParts {}
     let packs = Packs {}
     if list.stash {
         for i in list.indices {
             let e = q.stash[i]
-            if e.state == .Ready { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
+            if e.state != .Checking { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
         }
-        if !packs.volumes.is_empty() { list.started.collect(q) }
         for i in list.indices {
             let e = q.stash[i]
             list.tree.add_item(i, e.scope(), e.group, false, packs.bundle(i))
         }
-        list.tree.order_folders({ i => q.stash[i].name.clone() })
+        list.order_stash(q)
         // Seed the closed state once per new root. Never reset a user's
         // open folders on progress updates, searches or tab changes.
         if !list.filtered() {
@@ -503,11 +571,11 @@ fn List.step(mut list: List, q: Queue, up: bool) needs { Mac } {
 fn List.pick(mut list: List, q: Queue, indices: [u64], clear: bool) {
     let all = for i in indices {
         let e = q.stash[i]
-        if e.state == .Ready && !list.listed.contains(e.fingerprint) && !list.checked.contains(e.id) { break false }
+        if !list.gaps.contains(i) && e.state == .Ready && !list.listed.contains(e.fingerprint) && !list.checked.contains(e.id) { break false }
     } else { true }
     for i in indices {
         let e = q.stash[i]
-        if e.state != .Ready || list.listed.contains(e.fingerprint) { continue }
+        if list.gaps.contains(i) || e.state != .Ready || list.listed.contains(e.fingerprint) { continue }
         if clear || all { let _ = list.checked.remove(e.id) }
         else { let _ = list.checked.insert(e.id) }
     }

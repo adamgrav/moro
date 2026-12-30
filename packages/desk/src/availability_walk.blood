@@ -1,0 +1,149 @@
+namespace desk
+
+// A worker-free AppKit walkthrough. Only explicit completion of an Inspect
+// command can change the fixtures. A transfer command is always a failure.
+fn availability_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, path: str) needs { Interface, Work } fails { Fault } {
+    let a = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let b = "https://mega.nz/folder/Folder02#AAAAAAAAAAAAAAAAAAAAAA"
+    let first = Item { name: "Field notes.mkv", host: "mega.nz", path: "Field notes", ancestor: "Collection",
+        size: 10, refresh: a.clone(), source: Source { id: "File0001", folder: "Folder01", key: "Test" } }
+    let second = first.clone()
+    second.source.id = "File0002"
+    second.name = "Clip.mkv"
+    second.path = "Field notes/Extras"
+    let extra = second.clone()
+    extra.name = "Third.mkv"
+    extra.source.id = "File0003"
+    let other = Item { name: "Daybreak.mkv", host: "mega.nz", path: "Roll 03", ancestor: "North Sea",
+        size: 16, refresh: b.clone(), source: Source { id: "File0004", folder: "Folder02", key: "Test" } }
+    fixture_listing(mut s, bus, db, mut vault, a, [first.clone(), second.clone()])?
+    fixture_listing(mut s, bus, db, mut vault, b, [other.clone()])?
+    assert s.q.stash.len() == 3 && s.q.jobs.is_empty()
+    s.toast = ImportToast {}
+    s.locate_now = false
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, STASH)?
+    let recent = s.q.stash[0].checked_at
+    assert recent != 0 && !s.q.stash[0].due(recent + CHECK_AGE - 1) && s.q.stash[0].due(recent + CHECK_AGE)
+    ui.refresh_stash(mut s, bus, db, mut vault, false, "")?
+    assert bus.tools.len() == 0 && ui.list.tree.visible.len() == 2
+    ui.click(mut s, bus, db, mut vault, ROW + 13)?
+    assert ui.list.tree.visible.len() == 5 && !ui.list.tree.rows[ui.list.tree.visible[2]].folder()
+    ui.click(mut s, bus, db, mut vault, ROW + 14)?
+    let keep = s.q.stash[0].id
+    let missing = s.q.stash[1].id
+    assert ui.list.picked == 2 && ui.list.checked.contains(keep)
+    // Only the first import is old. Manual refresh extends this automatic
+    // pass once and joins the same request even during a key repeat.
+    s.q.stash[0].checked_at = 0
+    s.q.stash[1].checked_at = 0
+    s.availability.last_pass = 0
+    s.changed = true
+    ui.show(mut s)
+    ui.refresh_stash(mut s, bus, db, mut vault, false, "")?
+    ui.show(mut s)
+    assert next_reference(bus)? == a && ui.list.imports == 2 && ui.list.picked == 2
+    assert ui.keyboard(s, test_key(ui.id, 15, true, true)) && pop_action() == 0
+    for _ in 0..2 {
+        assert ui.keyboard(s, test_key(ui.id, 15, true, false)) && pop_action() == REFRESH_STASH
+        ui.handle(mut s, bus, db, mut vault, REFRESH_STASH)?
+        ui.show(mut s)
+    }
+    assert s.availability.total == 2 && s.availability.order.len() == 1 && bus.tools.len() == 0
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), extra], errors: Vec.new() })
+    ui.show(mut s)
+    assert ui.list.picked == 1 && ui.list.checked.contains(keep) && !ui.list.checked.contains(missing)
+    assert ui.list.tree.visible.len() == 5 && s.q.stash.len() == 3 && s.availability.deselected == 1
+    assert s.q.stash[1].id == missing && s.q.stash[1].state == .Blocked
+    // Leave Stash. A second window of metadata must still finish.
+    ui.click(mut s, bus, db, mut vault, DOWNLOADS)?
+    s.tick(bus, db, mut vault)?
+    assert next_reference(bus)? == b
+    let failure = Batch { items: Vec.new(), errors: Vec.new() }
+    failure.miss(b, "Try again later")
+    s.scan_done(bus, db, mut vault, move failure)
+    let durable = db.load(path)?
+    assert durable.stash.len() == 3 && durable.stash[2].retry_at > seconds() && durable.stash[2].state == .Ready
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, STASH)?
+    assert ui.list.picked == 1 && ui.list.retrying == 1 && ui.list.issues == 1
+    assert ui.list.check_note(s, seconds()).text.contains("deselected")
+    ui.click(mut s, bus, db, mut vault, ROW + 2)?
+    assert ui.recovery.panel != 0
+    assert ui.keyboard(s, test_key(ui.id, 125, false, false)) && ui.recovery.focus == 1
+    assert ui.keyboard(s, test_key(ui.id, 53, false, false)) && ui.recovery.panel == 0
+    let event = Mac.mouse_event(Mac.cls(c"NSEvent"), Mac.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+        3, 144.0, ui.height - TOP - 20.0, 0, 0.0, get(ui.id, c"windowNumber"), 0, 1, 1, 0.0)
+    assert ui.mouse_menu(s, event) && ui.recovery.panel != 0
+    ui.click(mut s, bus, db, mut vault, REFRESH_SHARE)?
+    assert next_reference(bus)? == b && ui.recovery.panel == 0 && ui.list.check_note(s, seconds()).text == "Checking North Sea / Roll 03…"
+    s.scan_done(bus, db, mut vault, Batch { items: [other.clone()], errors: Vec.new() })
+    ui.show(mut s)
+    assert ui.list.retrying == 0 && ui.list.issues == 1 && ui.list.picked == 1
+    assert ui.list.check_note(s, seconds()).text.contains("checked just now")
+    // Refresh from a filter that hides all selected files. Reconnection
+    // must not bypass a provider deadline or select a returning child.
+    set(ui.search, c"setStringValue:", ns("Daybreak"))
+    s.disconnected = true
+    ui.show(mut s)
+    assert ui.list.hidden == 1
+    ui.handle(mut s, bus, db, mut vault, REFRESH_STASH)?
+    ui.show(mut s)
+    assert s.availability.total == 2 && bus.tools.len() == 0 && ui.list.check_note(s, seconds()).text.starts_with("Offline")
+    s.disconnected = false
+    s.q.prefs.lookup_after = seconds() + 1920
+    ui.handle(mut s, bus, db, mut vault, REFRESH_STASH)?
+    assert bus.tools.len() == 0 && ui.list.check_note(s, seconds()).text.contains("MEGA asked us to wait")
+    s.q.prefs.lookup_after = 0
+    s.tick(bus, db, mut vault)?
+    assert next_reference(bus)? == b
+    let dead = Batch { items: Vec.new(), errors: Vec.new() }
+    dead.miss(b, "MEGA link no longer available")
+    s.scan_done(bus, db, mut vault, move dead)
+    s.tick(bus, db, mut vault)?
+    assert next_reference(bus)? == a
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), second.clone()], errors: Vec.new() })
+    set(ui.search, c"setStringValue:", ns(""))
+    ui.show(mut s)
+    assert ui.list.tree.visible.len() == 5 && ui.list.picked == 1 && !ui.list.checked.contains(missing)
+    assert s.availability.returned.contains(missing) && s.q.stash[1].state == .Ready
+    assert ui.list.check_note(s, seconds()).text.contains("Selection unchanged")
+    // Replace from the failed folder row. A dismissed sheet does nothing.
+    ui.click(mut s, bus, db, mut vault, ROW + 7)?
+    assert ui.sheet.mode == .Paste && ui.sheet.retry == s.q.stash[2].id
+    assert ui.keyboard(s, test_key(ui.id, 15, true, false)) && pop_action() == 0
+    ui.click(mut s, bus, db, mut vault, DISMISS)?
+    assert s.q.stash.len() == 3
+    ui.click(mut s, bus, db, mut vault, ROW + 7)?
+    let c = "https://mega.nz/folder/Folder03#AAAAAAAAAAAAAAAAAAAAAA"
+    set(ui.sheet.input, c"setString:", ns(c))
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    assert next_reference(bus)? == c && s.q.stash[2].state == .Blocked
+    let restored = other.clone()
+    restored.source.folder = "Folder03"
+    restored.source.id = "File0005"
+    restored.refresh = c.clone()
+    s.scan_done(bus, db, mut vault, Batch { items: [restored], errors: Vec.new() })
+    ui.show(mut s)
+    assert s.q.stash.len() == 3 && ui.list.picked == 1 && ui.list.issues == 0
+    assert db.load(path)?.stash[2].listing == digest(c) && s.q.stash[0].id == keep
+    assert s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0 && s.result.is_none()
+}
+
+fn denied_refresh(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    let owner = Saved { id: 1, name: "Restricted", state: .Ready, sealed: "unused", host: "mega.nz", fingerprint: "file", listing: "scope" }
+    s.q.stash.push(owner.clone())
+    ui.page(true)
+    ui.show(mut s)
+    ui.refresh_stash(mut s, bus, db, mut vault, false, "")?
+    assert vault.key.is_empty() && s.availability.error.contains("⌘R") && s.q.stash.len() == 1
+    assert s.availability.order.is_empty() && bus.tools.len() == 0
+    // A cold launch with a persisted metadata request must also be quiet.
+    s.availability = Availability {}
+    s.q.stash.push(Saved { id: 2, batch: 2, recheck: 2, state: .Checking,
+        name: "Checking", sealed: "unused", fingerprint: owner.listing.clone(), host: "mega.nz" })
+    s.check_pending = true
+    s.next_inspection(bus, mut vault)?
+    assert !s.check_pending && s.availability.error.contains("⌘R") && !s.inspection_blocked
+    assert s.q.stash.len() == 2 && s.q.stash[0].state == .Ready && bus.tools.len() == 0 && bus.jobs.len() == 0
+}

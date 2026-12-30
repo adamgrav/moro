@@ -576,6 +576,17 @@ fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert s.q.stash.len() == 1 && s.q.stash[0].id == two && s.q.stash[0].state == .Ready
     s.restore(db)?
 
+    // A background response can still enumerate the removed child.
+    // It may refresh the surviving sibling, but cannot undo the deletion.
+    assert s.recheck(bus, db, mut vault, all)?.queued == 1
+    assert next_reference(bus)? == link
+    s.unstash(bus, db, partial)?
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), second.clone()], errors: Vec.new() })
+    assert s.q.stash.len() == 1 && s.q.stash[0].id == two && s.q.stash[0].state == .Ready
+    assert db.load(path)?.stash.len() == 1 && s.q.jobs.is_empty()
+    s.restore(db)?
+    assert s.q.stash.len() == 2 && s.q.stash[0].id == one
+
     // A refresh waiting behind a different subtree is removed without
     // interrupting the other inspection or swallowing its failure.
     let other = "$link/folder/Folder02"
@@ -740,7 +751,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert list.summary(stale, list.tree.rows[at]).share_issue.is_empty()
     stale.stash[0].issue = "No longer in this share"
     list.refresh(stale)
-    assert list.issues == 2
+    assert list.issues == 2 && list.issue_imports == 1
     for i in 0..2 { stale.stash[i].issue = "No files found in this MEGA selection" }
     list.refresh(stale)
     assert list.issues == 1 && list.summary(stale, list.tree.rows[at]).share_issue == "No files in selection"
@@ -1000,6 +1011,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_share_refresh(path)?
     check_retry_owner(path)?
     check_recheck(path)?
+    check_availability_scale(path)?
     check_import_feedback(path)?
     let file = "$path/stash.db"
     let vault = Vault { temporary: true }

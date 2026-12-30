@@ -63,6 +63,9 @@ def check(binary, extractor, previous=None):
         exercise([(previous, "save"), (previous, "start"), (binary, "done")], extractor)
         print("Stash upgrade before and after transfer, preferences, opt-in defaults and history passed")
         return
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run([binary, work, "http://127.0.0.1:0", "", "availability"], check=True, timeout=30)
+    print("Automatic checks, ⌘R, menu, retry, offline, wait, return and replacement without transfers passed")
     for encoded in (False, True):
         exercise([(binary, step) for step in ("save", "start", "done")], extractor, encoded=encoded)
     print("Native Stash, paste and review, failed replacement, draft recovery, three launches, undo and selective download passed")

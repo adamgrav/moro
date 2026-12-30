@@ -53,6 +53,9 @@ fn Window.restore_saved(mut ui: Window, mut s: Session, db: Store) needs { SQL, 
 
 fn Window.start_selection(mut ui: Window, mut s: Session, db: Store, mut vault: Vault, move chosen: Set<u64>) needs { Interface } fails { Fault } {
     if chosen.is_empty() { return }
+    for i in ui.list.gaps.keys_view() {
+        if i < s.q.stash.len() && chosen.contains(s.q.stash[i].id) { fail fault("This archive is missing parts. Refresh the share or replace its link.") }
+    }
     // The footer destination belongs to the checked files. A row action
     // can start an unrelated import while those checks are filtered out.
     // Decide before expanding so approved siblings use the same folder.
@@ -229,7 +232,14 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
     if row.section { return }
     let i = row.index
     if ui.list.stash {
-        if action == ORGANIZE {
+        if action == REFRESH_SHARE {
+            let listing = s.q.stash[i].listing.clone()
+            if row.archive && !s.q.stash[i].shared() {
+                s.availability.plan_scope(s.q, row.members, seconds(), true, "", .Members)
+                s.q.stash_changed = true
+                s.continue_checks(bus, db, mut vault, true)?
+            } else if !listing.is_empty() { ui.refresh_stash(mut s, bus, db, mut vault, true, listing)? }
+        } else if action == ORGANIZE {
             ui.present(organize_sheet(theme(ui.dark), s.q, s.q.stash[i], ui.list.collections))
         } else if action == PIN {
             let key = s.q.stash[i].token()
@@ -237,6 +247,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             s.q.organize(db, key, card.title, card.category, !card.pinned)?
         } else if action == GET_NEW {
             let ids = s.q.new_files(row_indices(row))
+            for n in row_indices(row) { if ui.list.gaps.contains(n) { let _ = ids.remove(s.q.stash[n].id) } }
             if ids.is_empty() { s.feedback("Already downloaded or in the queue", 0, true); return }
             ui.start_selection(mut s, db, mut vault, ids)?
         } else if action == FORGET {
@@ -245,14 +256,17 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
         } else if action == START_ROW {
             let ids: Set<u64> = Set.new()
             for n in row_indices(row) {
-                if s.q.stash[n].state == .Ready && !ui.list.listed.contains(s.q.stash[n].fingerprint) { let _ = ids.insert(s.q.stash[n].id) }
+                if !ui.list.gaps.contains(n) && s.q.stash[n].state == .Ready && !ui.list.listed.contains(s.q.stash[n].fingerprint) { let _ = ids.insert(s.q.stash[n].id) }
             }
             ui.start_selection(mut s, db, mut vault, ids)?
         } else if action == REPLACE_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].needs_link()) {
             ui.present(draft_sheet(theme(ui.dark), false, s.q.stash[i].id, ""))
         } else if action == RETRY_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].state != .Ready) {
-            s.retry_saved(bus, db, mut vault, i)?
+            let key = s.q.stash[i].listing.clone()
+            if key.is_empty() || (action == RETRY_LINK && s.q.stash[i].state == .Ready) { s.retry_saved(bus, db, mut vault, i)? }
+            else { ui.refresh_stash(mut s, bus, db, mut vault, true, key)? }
         } else if action == PRIMARY {
+            s.availability.deselected = 0
             let indices = row_indices(row)
             ui.list.pick(s.q, indices, false)
         } else if action == INFO {
@@ -261,7 +275,7 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
                     let stat = ui.list.summary(s.q, row)
                     let count = files_text(row.members.len())
                     if stat.share_issue.is_empty() { count.clone() }
-                    else { "$count\n${stat.share_issue}. Choose Refresh Share to check again." }
+                    else { "$count\n${stat.share_issue}. Choose Refresh This Share to check again." }
                 }
                 else if !entry.issue.is_empty() { entry.issue.clone() }
                 else { "${listing_path(entry.ancestor, entry.group)}\n${size_label(entry.size, entry.size == 0)}" }
@@ -318,14 +332,19 @@ fn Window.row_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut va
         if (action - ROW) % 10 == 5 { browse_folder(ui.list.tree.rows[index].name)? }
         return
     }
+    let key = (action - ROW) % 10
+    if key == 2 && ui.show_recovery(s.q, index, TOP + ui.list.cells[slot].position.to_f64() * HEIGHT - ui.list.y) { return }
     ui.list.focus(s.q, index)
     set(ui.id, c"makeFirstResponder:", 0)
-    let key = (action - ROW) % 10
     if !ui.list.stash && (key != 2 || !ui.list.batch.contains(s.q, ui.list.tree.rows[index])) { ui.list.clear_batch() }
     let folder = ui.list.tree.rows[index].folder()
     if key == 2 {
         let cell = ui.list.cells[slot].view
         outline_menu(ui.list, s, index, cell, rect(cell, c"bounds").w - 58.0, 31.0)
+    } else if key == 7 && ui.list.stash {
+        let entry = s.q.stash[ui.list.tree.rows[index].index]
+        let command = if entry.needs_link() || entry.failed_share() { REPLACE_LINK } else { RETRY_LINK }
+        ui.outline_action(mut s, bus, db, mut vault, index, command)?
     } else if key == 6 && !ui.list.stash && ui.list.tree.rows[index].archive {
         ui.outline_action(mut s, bus, db, mut vault, index, FETCH_PARTS)?
     } else if key == 3 || (key == 0 && folder) {

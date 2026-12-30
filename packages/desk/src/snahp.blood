@@ -100,8 +100,8 @@ fn snahp(url: str, stopped: () -> bool, ask: Challenge -> Option<str>) -> Vec<st
                 let encoded = std.enc.base64_str(image.body.view_of(), .Standard)
                 if encoded.is_empty() { fail fault("Missing Snahp verification image") }
                 let prompt = Challenge { password: false, retry: tried_code, image: encoded }
-                let .Some(code) = ask(prompt) else { fail fault("Skipped Snahp link") }
-                if code.is_empty() { fail fault("Skipped Snahp link") }
+                let .Some(code) = ask(prompt) else { fail fault("Verification needed") }
+                if code.is_empty() { fail fault("Verification needed") }
                 if !post.is_empty() { post.push("&") }
                 post.push("security_code=")
                 std.enc.push_percent(mut post, code, .Form)

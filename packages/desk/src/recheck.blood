@@ -26,6 +26,14 @@ fn Saved.reference(e: Saved, mut vault: Vault) -> str needs { Keys } fails { Fau
 // or child share owns a separate inspection. Direct files may share a bounded
 // metadata request. The stored import still owns each response.
 fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: Set<u64>) -> Recheck needs { Library } fails { Fault } {
+    let indices: Vec<u64> = Vec.new()
+    for i in 0..s.q.stash.len() {
+        if ids.contains(s.q.stash[i].id) { indices.push(i) }
+    }
+    s.check_indices(bus, db, mut vault, indices)?
+}
+
+fn Session.check_indices(mut s: Session, bus: Bus, db: Store, mut vault: Vault, indices: [u64]) -> Recheck needs { Library } fails { Fault } {
     let report = Recheck {}
     let queued: Set<str> = Set.new()
     for e in s.q.stash {
@@ -36,8 +44,8 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
     let next = s.q.next()
     let first: u64 = 0
     let count: u64 = 0
-    for e in s.q.stash {
-        if !ids.contains(e.id) { continue }
+    for i in indices {
+        let e = s.q.stash[i]
         if e.listing.is_empty() { report.skipped += 1; continue }
         if !scoped.insert_str_view(e.listing) { continue }
         if queued.contains(e.listing) { report.pending += 1; continue }
@@ -77,7 +85,7 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
 // A 32-link reply is not the boundary of an archive. Count direct parts
 // in the original import, including results committed before a restart.
 // Never pair a new name with the stale name of a still-pending check.
-fn Queue.checked_parts(q: Queue, mut batch: Batch, mut drop: Set<u64>, mut fresh: Vec<Saved>, known: Map<str, u64>, mut updates: Map<u64, u64>) {
+fn Queue.checked_parts(q: Queue, planned: Set<str>, mut batch: Batch, mut drop: Set<u64>, mut fresh: Vec<Saved>, known: Map<str, u64>, mut updates: Map<u64, u64>) {
     if batch.items.is_empty() { return }
     // A folder check always covers its complete listing in one batch.
     if !batch.items[0].source.folder.is_empty() { batch.count_parts(); return }
@@ -99,7 +107,7 @@ fn Queue.checked_parts(q: Queue, mut batch: Batch, mut drop: Set<u64>, mut fresh
     let prior: Map<u64, str> = Map.new()
     for i in 0..q.stash.len() {
         let old = q.stash[i]
-        if old.state != .Ready || old.shared() || drop.contains(old.id) || pending.contains(old.listing) { continue }
+        if old.state != .Ready || old.shared() || drop.contains(old.id) || pending.contains(old.listing) || planned.contains(old.listing) { continue }
         let key = volume_key(old.collection, old.group, old.name)
         let .Some(n) = counts.lookup_str(key) else { continue }
         let .Some(v) = moro.volume(old.name) else { continue }
@@ -201,9 +209,9 @@ fn Session.refresh_archive_checks(mut s: Session) {
         if e.recheck != 0 && e.state == .Checking { let _ = pending.insert_str_view(e.fingerprint) }
     }
     s.checking_imports.clear()
-    if !pending.is_empty() {
+    if !pending.is_empty() || !s.availability.planned.is_empty() {
         for e in s.q.stash {
-            if !e.collection.is_empty() && !e.shared() && pending.contains(e.listing) {
+            if !e.collection.is_empty() && !e.shared() && (pending.contains(e.listing) || s.availability.planned.contains(e.listing)) {
                 let _ = s.checking_imports.insert_str_view(e.collection)
             }
         }

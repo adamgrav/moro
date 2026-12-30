@@ -1,0 +1,211 @@
+namespace desk
+
+const CHECK_AGE: u64 = 21600
+const CHECK_WINDOW: u64 = 96
+
+@derive(Copy)
+struct StashBudget {
+    saved: u64 = 0
+    bytes: u64 = 0
+    checks: u64 = 0
+    temporary: u64 = 0
+}
+
+fn StashBudget.count(mut b: StashBudget, e: Saved) {
+    if e.recheck == 0 { b.saved += 1; b.bytes += e.cost() }
+    else { b.checks += 1; b.temporary += e.cost() }
+}
+
+fn StashBudget.check(b: StashBudget) fails { Fault } {
+    if b.bytes > STASH_BYTES { fail fault("Stash is full. Remove some saved links and try again.") }
+    if b.saved > MAX_ROWS { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
+    if b.checks > CHECK_WINDOW || b.temporary > 8388608 { fail fault("A refresh is already running. Try again shortly.") }
+}
+
+fn Saved.unavailable(mut e: Saved, issue: str, now: u64) {
+    e.state = .Blocked
+    e.issue = issue.clone()
+    e.checked_at = now
+    e.misses = 0
+    e.retry_at = 0
+    e.retry_stamp = .None
+}
+
+fn Saved.delay_check(mut e: Saved, clock: WaitClock, now: u64) {
+    if e.misses < 4 { e.misses += 1 }
+    let delay: u64 = match e.misses { 1 => 240, 2 => 900, 3 => 3600, _ => CHECK_AGE }
+    e.retry_at = now + delay
+    e.retry_stamp = clock.stamp(e.retry_at)
+}
+
+struct Availability {
+    returned: Set<u64> = Set.new()
+    order: Vec<str> = Vec.new()
+    planned: Set<str> = Set.new()
+    covered: Set<str> = Set.new()
+    force: bool = false
+    last_pass: u64 = 0
+    single: str = ""
+    title: str = ""
+    summary: str = ""
+    error: str = ""
+    deselected: u64 = 0
+    total: u64 = 0
+    finished: u64 = 0
+    updated: u64 = 0
+}
+
+// One pass holds listing digests, never plaintext URLs or indices into a
+// mutable outline. Only a small window enters the durable inspection lane.
+fn Saved.due(e: Saved, now: u64) -> bool {
+    if e.retry_at != 0 { return now >= e.retry_at }
+    e.checked_at == 0 || e.checked_at > now || now - e.checked_at >= CHECK_AGE
+}
+
+fn Availability.consider(mut a: Availability, e: Saved, now: u64, force: bool, seen: Set<str>) {
+    if e.listing.is_empty() || seen.contains(e.listing) || (!force && !e.due(now)) { return }
+    if a.covered.insert_str_view(e.listing) {
+        let _ = a.planned.insert_str_view(e.listing)
+        a.order.push(e.listing.clone())
+    }
+}
+
+@derive(Copy, Eq)
+enum RefreshScope { Stash, Members }
+
+fn Availability.plan(mut a: Availability, q: Queue, visible: [u64], now: u64, force: bool, only: str) {
+    a.plan_scope(q, visible, now, force, only, .Stash)
+}
+
+fn Availability.plan_scope(mut a: Availability, q: Queue, visible: [u64], now: u64, force: bool, only: str, scope: RefreshScope) {
+    let pending: Set<str> = Set.new()
+    let in_flight: u64 = 0
+    for e in q.stash {
+        if e.state == .Checking { let _ = pending.insert_str_view(e.fingerprint) }
+        if e.recheck != 0 { in_flight += 1 }
+    }
+    let idle = a.order.is_empty() && in_flight == 0
+    if idle {
+        a.covered.clear()
+        a.finished = 0
+        a.total = 0
+        a.single = ""
+        a.title = ""
+    }
+    a.force = force
+    a.last_pass = now
+    a.error = ""
+    if only.is_empty() {
+        for i in visible { if i < q.stash.len() { a.consider(q.stash[i], now, force, pending) } }
+    }
+    if scope == .Stash {
+        for e in q.stash {
+            if !only.is_empty() && e.listing != only { continue }
+            a.consider(e, now, force, pending)
+        }
+    }
+    a.total = a.finished + a.order.len() + in_flight
+    if idle && (force || a.total > 0) {
+        a.summary = ""
+        a.deselected = 0
+        a.returned.clear()
+    }
+    if !only.is_empty() && a.total == 1 {
+        a.single = only.clone()
+        for e in q.stash {
+            if e.listing != only { continue }
+            let name = if e.group.is_empty() { e.name.clone() } else { std.text.split(e.group, "/")[0].clone() }
+            a.title = if e.ancestor.is_empty() { name.clone() } else { "${e.ancestor} / $name" }
+            break
+        }
+    } else { a.single = ""; a.title = "" }
+    if force && a.total == 0 { a.summary = "No eligible shares to refresh"; a.updated = now }
+}
+
+fn Session.more_checks(mut s: Session, bus: Bus, db: Store, mut vault: Vault, interactive: bool) needs { Library } fails { Fault } {
+    if s.availability.order.is_empty() || s.offline() || s.blocked() || s.checks_held ||
+        s.inspection_blocked || !s.checking.is_empty() || s.result.is_some() { return }
+    let now = seconds()
+    if s.check_wait() > now { return }
+    let by_key: Map<str, u64> = Map.new()
+    for i in 0..s.q.stash.len() {
+        let e = s.q.stash[i]
+        if e.recheck != 0 { return }
+        if !e.listing.is_empty() && s.availability.planned.contains(e.listing) && (s.availability.force || e.due(now)) {
+            by_key.insert(e.listing.clone(), i)
+        }
+    }
+    let take = std.num.min(CHECK_WINDOW, s.availability.order.len())
+    let indices: Vec<u64> = Vec.new()
+    for j in 0..take {
+        let key = s.availability.order[j]
+        let .Some(i) = by_key.lookup_str(key) else { continue }
+        indices.push(i)
+    }
+    let queued: u64 = 0
+    if !indices.is_empty() {
+        if !interactive && !vault.background_key() { fail fault("Press ⌘R to unlock saved links") }
+        let report = s.check_indices(bus, db, mut vault, indices)?
+        queued = report.queued
+    }
+    s.availability.total -= std.num.min(s.availability.total, take - queued)
+    for j in 0..take { let _ = s.availability.planned.remove(s.availability.order[j]) }
+    s.availability.order.drop_front(take)
+    s.q.stash_changed = true
+    s.changed = true
+}
+
+fn List.visible_saved(list: List, h: f64) -> Vec<u64> {
+    let visible: Vec<u64> = Vec.new()
+    let start = (std.f64.max(0.0, list.y) / HEIGHT).to_u64()
+    let end = std.num.min(list.tree.visible.len(), start + (std.f64.max(0.0, h) / HEIGHT).to_u64() + 2)
+    for position in start..end {
+        let row = list.tree.rows[list.tree.visible[position]]
+        if row.folder() {
+            for i in row.members { visible.push(i) }
+        } else { visible.push(row.index) }
+    }
+    visible
+}
+
+fn Window.refresh_stash(ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, force: bool, only: str) needs { Library } fails { Fault } {
+    if !ui.list.stash || ui.sheet.mode != .Closed || s.blocked() { return }
+    let now = seconds()
+    let last = s.availability.last_pass
+    if force && !ui.list.refreshing.is_empty() && (s.inspection_blocked || !s.availability.error.is_empty()) {
+        vault.unlock(false)?
+        s.availability.error = ""
+        s.inspection_blocked = false
+        s.check_pending = true
+    }
+    // A whole-Stash refresh may extend an automatic or single-share pass.
+    // Repeated commands join the pass and never request an owner twice.
+    let due = ui.list.next_check <= now || ui.list.latest > now
+    let idle = s.availability.order.is_empty() && ui.list.refreshing.is_empty()
+    if idle && s.availability.updated != 0 && now >= s.availability.updated + 60 {
+        s.availability.returned.clear()
+        s.availability.deselected = 0
+        s.availability.summary = ""
+        s.availability.updated = 0
+        s.changed = true
+    }
+    if force || (due && idle && (last == 0 || now < last || now - last >= 60)) {
+        if !force && !s.availability.error.is_empty() { return }
+        let visible = ui.list.visible_saved(ui.height - ui.list.top() - ui.foot_height())
+        s.availability.plan(s.q, visible, now, force, only)
+        if !s.availability.order.is_empty() { s.q.stash_changed = true }
+        s.changed = true
+    }
+    s.continue_checks(bus, db, mut vault, force)?
+}
+
+fn Session.continue_checks(mut s: Session, bus: Bus, db: Store, mut vault: Vault, interactive: bool) needs { Library } fails { Fault } {
+    s.more_checks(bus, db, mut vault, interactive) catch { Fault { message, journal, .. } => {
+        s.availability.planned.clear()
+        s.availability.order.clear()
+        s.availability.error = message.clone()
+        s.q.stash_changed = true
+        s.changed = true
+        if journal { fail Fault { message: message.clone(), journal: true, reason: .Storage } }
+    } }
+}

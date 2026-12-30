@@ -48,6 +48,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
     set(app, c"setActivationPolicy:", 2)
     let _ = install()
     act(app, c"finishLaunching")
+    if (std.sys.Env.arg(1) ?? "") == "--stash" { return availability_gallery(out) }
     let s = samples()
     let ui = Window.open(s.q.prefs)
     // This graph is a fixed example. Leave its clock stopped so a

@@ -254,8 +254,19 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     }
     if ui.sheet.mode != .Closed { ui.sheet_action(mut s, bus, db, mut vault, action)?; return }
     s.changed = true
+    if ui.recovery.panel != 0 {
+        let choice = ui.recovery_target(s.q)
+        ui.dismiss_recovery()
+        if action == REPLACE_LINK || action == FORGET || action == REFRESH_SHARE {
+            if choice is .Some(i) { ui.outline_action(mut s, bus, db, mut vault, i, action)? }
+            return
+        }
+    }
     if !ui.list.stash && !s.blocked() && ui.queue_action(mut s, bus, db, action)? { return }
-    if action == DOWNLOADS || action == STASH {
+    if ui.list.stash && (action == REFRESH_STASH || action == REVEAL) {
+        ui.refresh_stash(mut s, bus, db, mut vault, true, "")?
+    } else if action == DOWNLOADS || action == STASH {
+        if action == STASH { s.availability.last_pass = 0 }
         ui.page(action == STASH)
         s.paste_batch = 0
         s.toast = ImportToast {}
@@ -293,12 +304,14 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action == UNDO_DROP {
         ui.restore_saved(mut s, db)?
     } else if action == PICK_MATCHES && ui.list.stash {
+        s.availability.deselected = 0
         for i in ui.list.indices {
             let e = s.q.stash[i]
-            if e.state == .Ready && !ui.list.listed.contains(e.fingerprint) { let _ = ui.list.checked.insert(e.id) }
+            if e.state == .Ready && !ui.list.gaps.contains(i) && !ui.list.listed.contains(e.fingerprint) { let _ = ui.list.checked.insert(e.id) }
         }
     } else if action == RESET_PICK {
         ui.list.checked.clear()
+        s.availability.deselected = 0
     } else if action == DROP_SAVED && ui.list.stash {
         let ids = ui.list.checked.clone()
         ui.remove_saved(mut s, bus, db, ids)?
@@ -358,7 +371,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
             s.control(bus, db, all, .Clear)?
         }
     } else if action == HELP {
-        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching files\n⇧↑ ↓   Extend selection\n⌘-click   Toggle a download\nDrag   Reorder downloads\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Reveal in Finder\n⌘,   Settings", "")
+        let _ = alert("Moro Shortcuts", "⌘N   Add links\n⌘V   Save to Stash\n⇧⌘V   Paste and review\n⌘1 / ⌘2   Downloads / Stash\n⌘F   Search the current view\n↑ ↓   Move between rows\n← →   Close or open a folder\nSpace   Select or pause a row\n⌘A   Select matching files\n⇧↑ ↓   Extend selection\n⌘-click   Toggle a download\nDrag   Reorder downloads\n⌘Z   Undo a Stash removal\nDelete   Remove from the list\n⌘I   File details\n⌘R   Refresh Stash or reveal a download\n⌘,   Settings", "")
     } else if action >= COLLECTION && ui.list.stash {
         let index = action - COLLECTION
         if index < ui.list.collections.len() {
@@ -372,7 +385,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action >= SORT && action < SORT + 4 {
         ui.list.sort = action - SORT
         ui.list.scroll_to(0.0)
-    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == FETCH_PARTS {
+    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == REFRESH_SHARE || action == FETCH_PARTS {
         if ui.list.selection(s.q) is .Some(index) { ui.outline_action(mut s, bus, db, mut vault, index, action)? }
     }
 }

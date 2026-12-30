@@ -625,7 +625,13 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     real(ui.id, c"setAlphaValue:", 0.0)
     let bus = Bus.new()
     defer Bus.free(move bus)
-    check_controls(mut ui, origin, mode, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    if mode == "denied-refresh" {
+        denied_refresh(mut ui, mut s, bus, db, mut vault)?
+    } else if mode == "availability" {
+        availability_walk(mut ui, mut s, bus, db, mut vault, folder)?
+    } else {
+        check_controls(mut ui, origin, mode, mut s, bus, db, mut vault, bus.jobs, bus.tools, bus.updates, bus.answers, bus.cancel)?
+    }
     act(ui.id, c"close")
 }
 
