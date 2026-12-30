@@ -19,6 +19,7 @@ def verify(binary, parent=None, pressure=None):
     data = b"".join(bytes([n]) * chunk for n in range(24))
     seen = []
     replacement_size = 1 << 60 if pressure is None else 20 * chunk
+    reject_range = threading.Event()
     replace = threading.Event()
     reject_reset = threading.Event()
     release = threading.Event()
@@ -31,6 +32,8 @@ def verify(binary, parent=None, pressure=None):
             headers = {"ETag": '"v1"'}
             if offset:
                 assert self.headers["If-Range"] == '"v1"'
+                if reject_range.is_set():
+                    return self._send(416, {"Content-Range": "bytes */3"})
                 if replace.is_set():
                     # The origin ignores the range and starts a full
                     # replacement. Space must be checked before either reset.
@@ -44,6 +47,9 @@ def verify(binary, parent=None, pressure=None):
                     return self._send(200, {"ETag": '"v2"'}, b"replacement")
                 headers["Content-Range"] = f"bytes {offset}-{len(data)-1}/{len(data)}"
                 return self._send(206, headers, data[offset:])
+            if reject_range.is_set():
+                assert not self.headers.get("Range") and not self.headers.get("If-Range")
+                return self._send(200, {"ETag": '"v2"'}, b"replacement", length=replacement_size)
             self._send(200, headers, data[:21*chunk], length=len(data))
             release.wait(timeout=12)
             self.close_connection = True
@@ -99,16 +105,29 @@ def verify(binary, parent=None, pressure=None):
                 assert partial.read_bytes() == data[:21*chunk], "insufficient space for replacement lost saved bytes"
                 assert json.loads(partial.with_name("validator").read_bytes()) == checkpoint
                 replace.clear()
+                tried = [0, saved]
+                if pressure is None:
+                    # An unsatisfied suffix must lead to one unconditional GET.
+                    # Reject an oversized replacement before resetting the old
+                    # validator or truncating any of the unwitnessed tail.
+                    original = partial.with_name("validator").read_bytes()
+                    reject_range.set()
+                    denied = subprocess.run(cmd, capture_output=True, timeout=8)
+                    tried.extend([saved, 0])
+                    assert denied.returncode and b"disk space" in denied.stderr and seen == tried, denied
+                    assert not (root / "result.bin").exists() and partial.read_bytes() == data[:21*chunk]
+                    assert partial.with_name("validator").read_bytes() == original
+                    reject_range.clear()
                 reject_reset.set()
                 failed = subprocess.run(cmd, capture_output=True, timeout=8)
-                assert failed.returncode and seen == [0, saved, saved]
+                assert failed.returncode and seen == tried + [saved]
                 assert partial.read_bytes() == data[:21*chunk], "lost prefix before replacing its validator"
                 current = partial.with_name("validator")
                 current.rmdir()
                 partial.with_name("original-record").rename(current)
                 reject_reset.clear()
                 subprocess.run(cmd, check=True, timeout=8)
-                assert seen == [0, saved, saved, saved], seen
+                assert seen == tried + [saved, saved], seen
                 result = root / "result.bin"
                 assert hashlib.sha256(result.read_bytes()).digest() == hashlib.sha256(data).digest()
                 assert not list(root.glob(".moro-*"))
