@@ -28,11 +28,11 @@ def check(extractor):
             subprocess.run([binary, queue, "http://127.0.0.1:0", "", "denied-refresh"],
                            env=dict(os.environ, MORO_TEST_SILENT_ONLY="1"), check=True, timeout=30)
         print("Background and restored metadata checks used only the noninteractive key request")
-        for mode in ("locked-refresh", "locked-restored"):
+        for mode in ("locked-refresh", "locked-restored", "locked-paste"):
             with tempfile.TemporaryDirectory() as queue:
                 subprocess.run([binary, queue, "http://127.0.0.1:0", "", mode],
                                env=dict(os.environ, MORO_TEST_LOCKED="1"), check=True, timeout=30)
-        print("One manual refresh reopened the synthetic locked item, including a queued check")
+        print("One manual refresh reopened the synthetic locked item, including a queued check and an unfinished paste")
         for encoded in (False, True):
             exercise([(binary, step) for step in ("save", "start", "done")], extractor,
                      refuse_key=True, encoded=encoded)

@@ -81,6 +81,7 @@ struct List {
     gaps: Map<u64, PartGap> = Map.new()
     removed_picks: u64 = 0
     latest: u64 = 0
+    shown_at: u64 = 0
     next_check: u64 = std.u64.MAX
     tree: moro.Outline = moro.Outline {}
     summaries: Map<u64, Summary> = Map.new()
@@ -272,6 +273,7 @@ fn List.saved(mut list: List, q: Queue) {
     list.issues = 0
     list.retrying = 0
     list.latest = 0
+    list.shown_at = 0
     list.next_check = std.u64.MAX
     list.removed_picks = 0
     list.inventory(q)
@@ -361,6 +363,7 @@ fn List.saved(mut list: List, q: Queue) {
             !std.text.lower(listing_path(entry.ancestor, entry.group)).contains(query) &&
             !std.text.lower(entry.issue).contains(query) && !std.text.lower(card.title).contains(query) &&
             !std.text.lower(card.category).contains(query) { continue }
+        list.shown_at = std.num.max(list.shown_at, entry.checked_at)
         if card.pinned { pins.push(i) } else { list.indices.push(i) }
         if picked { shown += 1 }
     }

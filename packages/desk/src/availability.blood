@@ -172,11 +172,15 @@ fn Window.refresh_stash(ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
     if !ui.list.stash || ui.sheet.mode != .Closed || s.blocked() { return }
     let now = seconds()
     let last = s.availability.last_pass
-    if force && !ui.list.refreshing.is_empty() && (s.inspection_blocked || !s.availability.error.is_empty()) {
-        vault.unlock(false)?
-        s.availability.error = ""
-        s.inspection_blocked = false
-        s.check_pending = true
+    if force && (s.inspection_blocked || !s.availability.error.is_empty()) {
+        for entry in s.q.stash {
+            if entry.state != .Checking { continue }
+            vault.unlock(false)?
+            s.availability.error = ""
+            s.inspection_blocked = false
+            s.check_pending = true
+            break
+        }
     }
     // A whole-Stash refresh may extend an automatic or single-share pass.
     // Repeated commands join the pass and never request an owner twice.

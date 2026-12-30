@@ -113,7 +113,7 @@ struct CheckNote {
 
 fn List.check_note(list: List, s: Session, now: u64) -> CheckNote {
     let a = s.availability
-    let age = recent_label(list.latest, now, false)
+    let age = recent_label(list.shown_at, now, false)
     let picked = list.picked > 0
     if !a.error.is_empty() { return CheckNote { text: a.error.clone(), glyph: "lock" } }
     if s.offline() {

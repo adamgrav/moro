@@ -123,8 +123,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
         s.submit_links(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry, ui.sheet.replace_listing)?
-        if !ui.sheet.review_after { ui.page(true) }
-        else if ui.list.stash { ui.filter(0) }
+        ui.import_page(mut s, ui.sheet.review_after)
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
         prefs.routing = ui.sheet.routes.read() ?? { ui.sheet.tab(CONNECTION_TAB); return }
@@ -358,8 +357,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
                 ui.present(move draft)
                 return
             } }
-            if !review { ui.page(true) }
-            else if ui.list.stash { ui.filter(0) }
+            ui.import_page(mut s, review)
         }
     } else if action == SETTINGS {
         ui.present(settings_sheet(theme(ui.dark), s.q.prefs))

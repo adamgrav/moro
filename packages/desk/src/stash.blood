@@ -469,7 +469,10 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
     }
     for entry in s.q.stash {
         if entry.state != .Checking || batch == 0 || batch != entry.batch { continue }
-        if entry.recheck != 0 && !vault.background_key() {
+        // A fresh user paste has already unlocked the key to seal this
+        // row. Any cold entry, including an unfinished paste restored
+        // from the journal, must stay quiet until an explicit action.
+        if vault.key.is_empty() && !vault.background_key() {
             s.availability.error = "Press ⌘R to unlock saved links"
             s.check_pending = false
             s.changed = true

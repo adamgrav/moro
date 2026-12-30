@@ -383,8 +383,10 @@ fn check_direct_parts(mut ui: Window, mut s: Session, db: Store, mut vault: Vaul
         ui.click(mut s, bus, db, mut vault, START_SAVED)?
         assert s.q.jobs.len() == 3
     } else if save || overlap {
+        s.availability.last_pass = seconds()
         assert ui.keyboard(s, test_key(ui.id, 9, true, false)) && pop_action() == PASTE
         ui.handle(mut s, bus, db, mut vault, PASTE)?
+        assert ui.list.stash && s.availability.last_pass == 0
     } else { paste_fixture(ui) }
     if overlap {
         // Both keys arrive before the first reply reaches the session.
@@ -630,7 +632,7 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     } else if mode == "denied-refresh" {
         denied_refresh(mut ui, mut s, bus, db, mut vault)?
     } else if mode.starts_with("locked-") {
-        unlock_refresh(mut ui, mut s, bus, db, mut vault, mode == "locked-restored")?
+        unlock_refresh(mut ui, mut s, bus, db, mut vault, mode)?
     } else if mode == "availability" {
         availability_walk(mut ui, mut s, bus, db, mut vault, folder)?
     } else {

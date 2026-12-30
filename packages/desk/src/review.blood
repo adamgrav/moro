@@ -254,7 +254,15 @@ fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac }
 fn Sheet.chosen(p: Sheet, batch: Batch) -> Vec<Item> {
     let out: Vec<Item> = Vec.new()
     let counts = Vec.filled<u64>(p.keep.len() + 1, 0)
-    for group in p.families { counts[group] += 1 }
+    // Different mirrors and spelling variants can describe the same
+    // volume. Count distinct positions within each source family.
+    let seen = Set.new<str>()
+    for i in 0..p.families.len() {
+        let group = p.families[i]
+        if group == 0 { continue }
+        let .Some(v) = moro.volume(batch.items[i].name) else { continue }
+        if seen.insert("$group/${v.number}") { counts[group] += 1 }
+    }
     for i in 0..batch.items.len() {
         if !p.keep[i] || !batch.items[i].eligible() { continue }
         let item = batch.items[i].clone()

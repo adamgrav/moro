@@ -125,6 +125,34 @@ fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
     third.source.id = "File0004"
     s.scan_done(bus, db, mut vault, Batch { items: [third], errors: Vec.new() })
     assert s.q.stash.len() == 3 && db.load(path)?.stash.len() == 3 && bus.jobs.len() == 0
+
+    // Keep a different folder alive after starting only one child.
+    // The late reply includes both that child and a returning sibling.
+    // Clear the title and category too, since curated bookmarks are kept.
+    s.q.organize(db, s.q.stash[0].token(), "", "", false)?
+    assert !s.q.card(s.q.stash[0]).keep()
+    let both = Set.new<u64>()
+    let _ = both.insert(first)
+    let _ = both.insert(second)
+    list.refresh(s.q)
+    list.pick(s.q, [0, 1], false)
+    let _ = s.recheck(bus, db, mut vault, both)?
+    assert next_reference(bus)? == root
+    s.scan_done(bus, db, mut vault, Batch { items: [one.clone()], errors: Vec.new() })
+    list.query = "two.png"
+    list.refresh(s.q)
+    assert list.checked.contains(first) && !list.checked.contains(second) && list.hidden == 1
+    let _ = s.recheck(bus, db, mut vault, both)?
+    assert next_reference(bus)? == root
+    s.start_saved(db, mut vault, list.checked, "", Location {})?
+    s.scan_done(bus, db, mut vault, Batch { items: [one, two], errors: Vec.new() })
+    list.refresh(s.q)
+    let moved = db.load(path)?
+    assert moved.jobs.len() == 2
+    assert moved.stash.len() == 2
+    assert list.checked.is_empty()
+    assert moved.stash[0].id == second && moved.stash[0].state == .Ready
+    assert bus.tools.len() == 0 && bus.jobs.len() == 0
 }
 
 fn check_lookup_delay(path: str, api: str) needs { Library, Work } fails { Fault } {
