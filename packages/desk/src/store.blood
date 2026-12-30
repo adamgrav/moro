@@ -18,7 +18,7 @@ pub shareable extern service SQL {
 enum Phase { Queued, Busy, Paused, Waiting, Publishing, Done, Failed }
 
 @derive(std.Json, Copy, Eq)
-enum WaitReason { Other, Transport, Provider, Volume, Storage, Writer, Partial, Proxy }
+enum WaitReason { Other, Transport, Provider, Volume, Storage, Writer, Partial, Proxy, ProxyDelay }
 
 @derive(std.Json)
 struct Job {

@@ -309,12 +309,16 @@ fn Queue.restore_transfer(mut q: Queue, db: Store, i: u64) needs { Library } fai
     q.jobs[i] = move job
 }
 
-fn Fault.provider_wait(issue: Fault) -> bool {
+fn Job.server_wait(j: Job) -> bool {
+    j.wait_reason == .Provider || j.wait_reason == .ProxyDelay
+}
+
+fn Fault.server_wait(issue: Fault) -> bool {
     issue.retry && issue.wait > 0 && issue.reason != .Volume && issue.reason != .Storage
 }
 
 fn Job.honor_wait(mut job: Job, issue: Fault, now: u64) {
-    job.wait_reason = .Provider
+    job.wait_reason = if issue.reason == .Proxy { .ProxyDelay } else { .Provider }
     job.after = now + issue.wait
     job.issue = issue.message.clone()
 }
@@ -328,14 +332,14 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     if !problem.retry { return }
     // Keep an explicit server deadline even when automatic retries are
     // exhausted. A manual retry should still honor the response.
-    if problem.provider_wait() { job.honor_wait(problem, now) }
+    if problem.server_wait() { job.honor_wait(problem, now) }
     let local = problem.reason == .Volume || problem.reason == .Storage
     if !problem.quota && !local {
         if job.failures >= 5 { return }
         job.failures += 1
     }
     job.phase = .Waiting
-    if job.wait_reason == .Provider { return }
+    if job.server_wait() { return }
     let delay = if problem.wait > 0 { problem.wait } else {
         match job.failures { 1 => 3, 2 => 10, 3 => 30, 4 => 90, _ => 300 }
     }

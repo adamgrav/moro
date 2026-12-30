@@ -56,7 +56,9 @@ fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
         407 => "Proxy authentication is required"
         _ => "Proxy refused the connection (HTTP $code)"
     }
-    fail Fault { message, retry: code < 0 || code == 408 || code >= 500, reason: .Proxy }
+    let retry = code < 0 || code == 408 || code == 429 || code >= 500
+    let wait = if retry && code > 0 { std.num.min(Curl.proxy_delay(w.raw), 86400) } else { 0 }
+    fail Fault { message, retry, wait, reason: .Proxy }
 }
 
 // Changes apply only to future additions. An already-running attempt

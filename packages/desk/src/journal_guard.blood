@@ -74,15 +74,15 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
         // A changed file remains a manual recovery decision. Keep the
         // provider deadline alongside that error, never auto-start it.
         if j.phase == .Failed {
-            if old.wait_reason == .Provider && old.after > j.after {
+            if old.server_wait() && old.after > j.after {
                 j.after = old.after
-                if j.wait_reason != .Partial { j.wait_reason = .Provider }
+                if j.wait_reason != .Partial { j.wait_reason = old.wait_reason }
                 db.save(j)?
             }
             continue
         }
         if !paused && j.phase != .Queued && j.phase != .Waiting { continue }
-        if (old.wait_reason == .Provider || (!paused && old.local_wait())) && old.after > j.after {
+        if (old.server_wait() || (!paused && old.local_wait())) && old.after > j.after {
             j.after = old.after
             j.issue = old.issue.clone()
             if !paused { j.phase = if old.phase == .Failed { .Failed } else { .Waiting } }

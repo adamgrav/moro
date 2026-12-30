@@ -101,10 +101,10 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
 @derive(Copy, Eq)
 enum Control { Pause, Resume, Promote, Clear }
 
-// Storage or network retries may be requested immediately. A provider
-// timer must run its course, so offer Pause until admission is allowed.
+// Ordinary transport retries can be requested immediately. An explicit
+// delay from a server or proxy must run its course, so offer Pause.
 fn Job.primary_control(j: Job) -> Control {
-    if j.phase == .Paused || j.phase == .Failed || (j.phase == .Waiting && j.wait_reason != .Provider) { .Resume }
+    if j.phase == .Paused || j.phase == .Failed || (j.phase == .Waiting && !j.server_wait()) { .Resume }
     else { .Pause }
 }
 
@@ -126,7 +126,7 @@ fn Job.control(mut j: Job, action: Control) -> bool {
         j.wait_reason = .Provider
         j.issue = "Waiting for the server"
     }
-    if j.wait_reason == .Provider && j.after != 0 {
+    if j.server_wait() && j.after != 0 {
         if action != .Pause { j.phase = .Waiting }
     } else {
         j.after = 0
@@ -381,7 +381,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             // A reply already in flight can carry Retry-After even when
             // Pause or Remove has just been committed. Record the wait
             // before the acknowledgement saves the paused row.
-            if bus.stopped(id) && issue.provider_wait() && s.q.find(id) is .Some(i) {
+            if bus.stopped(id) && issue.server_wait() && s.q.find(id) is .Some(i) {
                 s.q.jobs[i].honor_wait(issue, seconds() + 1)
             }
             if s.acknowledge(bus, db, id)? is .Some(i) {

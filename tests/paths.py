@@ -1,5 +1,6 @@
 """Instrument the *same* local response behind three paths. No socket forwards traffic."""
 import contextlib
+from email.utils import formatdate
 import json
 import os
 from pathlib import Path
@@ -51,7 +52,14 @@ def handshake(sock, state, path):
             state.release.wait(5)
             return False
         if state.refuse:
-            sock.sendall(f"HTTP/1.1 {state.refuse} No\r\nRetry-After: 9999\r\nContent-Length: 0\r\n\r\n".encode())
+            wait = "9999"
+            if state.mode == "date":
+                wait = formatdate(time.time()+120, usegmt=True)
+            elif state.mode == "malformed":
+                wait = "not-a-deadline"
+            elif state.mode == "duplicate":
+                wait = "97\r\nRetry-After: 98"
+            sock.sendall(f"HTTP/1.1 {state.refuse} No\r\nRetry-After: {wait}\r\nContent-Length: 0\r\n\r\n".encode())
             return False
         sock.sendall(b"HTTP/1.1 200 Established\r\nRetry-After: 9999\r\n\r\n")
     else:
@@ -223,6 +231,8 @@ def run(binary, s, kind, paths, *, err="", file=None, changed=False):
         assert not s.failures, s.failures
         if err:
             assert p.returncode == 1 and err.encode() in p.stderr and not outputs, (kind, paths, p)
+            if s.mode == "date":
+                assert 110 <= int(p.stderr.split()[2]) <= 120, p
             if err == "Canceled":
                 elapsed = int(p.stderr.split()[1])
                 assert 155 <= elapsed < 480, elapsed
@@ -260,7 +270,11 @@ def verify(binary):
             assert s.handshakes == [(kind, s.host)] and s.transfer[0][0] == kind
     for code in [407, 429, 503, 509]:
         with servers(refuse=code) as s:
-            run(binary, s, "web", ["connect"], err="Proxy " + ("true" if code >= 500 else "false"))
+            run(binary, s, "web", ["connect"], err="Proxy false 0 " if code == 407 else "Proxy true 9999 ")
+            assert not s.transfer and len(s.handshakes) == 1
+    for mode in ["date", "malformed", "duplicate"]:
+        with servers(mode, refuse=503) as s:
+            run(binary, s, "web", ["connect"], err="Proxy true " if mode == "date" else "Proxy true 0 ")
             assert not s.transfer and len(s.handshakes) == 1
     with servers(refuse=1) as s:
         run(binary, s, "web", ["socks5h"], err="Proxy true")
@@ -312,7 +326,7 @@ def verify(binary):
             events = run(binary, s, "mega", ["socks5h"], file=large, err="Quota 115" if code == 509 else "Retry 72")
             assert len(events) == 2 and all(e[0] == "socks5h" for e in events)
     with servers(refuse=509, file=small) as s:
-        run(binary, s, "mega", ["connect"], file=small, err="Proxy true")
+        run(binary, s, "mega", ["connect"], file=small, err="Proxy true 9999 ")
         assert not s.transfer
     with servers("stall", file=large) as s:
         run(binary, s, "mega-cancel", ["socks5h"], file=large, err="Canceled")

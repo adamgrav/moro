@@ -159,8 +159,8 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
             let info = read_ticket(obj, FileKey.open(raw.view_of())?)?
             let source = Source { id: share.handle.clone(), key: share.key.clone() }
             b.push(Item { source, host: "mega.nz", name: info.name, size: info.size }, mut seen)?
-        } catch { Fault { message, quota: limited, retry, wait, .. } => {
-            b.remember_wait(limited, retry, wait)
+        } catch { Fault { message, quota: limited, reason, retry, wait, .. } => {
+            b.remember_wait(limited, retry && reason != .Proxy, wait)
             b.miss("https://mega.nz/file/${share.handle}#${share.key}", message)
         } }
     }
@@ -169,8 +169,8 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
 fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<WorkerState>, mut seen: Set<str>) needs { Work } {
     if pending.is_empty() { return }
     b.files(api, pending, cancel, mut seen) catch {
-        Fault { message, quota: limited, retry, wait, .. } => {
-            b.remember_wait(limited, retry, wait)
+        Fault { message, quota: limited, reason, retry, wait, .. } => {
+            b.remember_wait(limited, retry && reason != .Proxy, wait)
             for share in pending { b.miss("https://mega.nz/file/${share.handle}#${share.key}", message) }
         }
     }
@@ -228,8 +228,8 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                 b.flush(api, mut pending, cancel, mut seen)
                 b.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
             }
-        } catch { Fault { message, quota: limited, retry, wait, .. } => {
-            b.remember_wait(limited, retry, wait)
+        } catch { Fault { message, quota: limited, reason, retry, wait, .. } => {
+            b.remember_wait(limited, retry && reason != .Proxy, wait)
             b.miss(link, message)
         } }
         if b.items.len() >= MAX_ROWS && i + 1 < links.len() {

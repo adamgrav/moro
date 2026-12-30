@@ -330,6 +330,19 @@ long moro_net_proxy_failure(Stream *s) {
     }
 }
 
+// libcurl's ordinary retry counter excludes proxy CONNECT. Fetch only
+// the last CONNECT block, never an origin, redirect or trailer. libcurl
+// already trims field values. Return the delay, not the header contents.
+uint64_t moro_net_proxy_delay(Stream *s) {
+    struct curl_header *h = NULL;
+    if (curl_easy_header(s->easy, "Retry-After", 0, CURLH_CONNECT, -1, &h) != CURLHE_OK ||
+        !h || h->amount != 1 || !*h->value) return 0;
+    const char *value = h->value;
+    if (!value[strspn(value, "0123456789")]) return strtoull(value, NULL, 10);
+    time_t when = curl_getdate(value, NULL), now = time(NULL);
+    return now >= 0 && when > now ? (uint64_t)(when - now) : 0;
+}
+
 long moro_net_status(Stream *s) {
     if (!s->headers_complete && !s->done) return 0;
     long status = 0;
