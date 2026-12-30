@@ -132,4 +132,65 @@ fn check_store_pressure(path: str) needs { Library } fails { Fault } {
     let reloaded = db.load(path)?.jobs[1].clone()
     assert reloaded.phase == .Paused && reloaded.wait_reason == .Provider && reloaded.after > seconds() + 1700
     s.forget(bus, db, 1)?
+
+    // A disconnected volume also schedules a local check. Reconnecting
+    // it must not erase a shorter, independent server or CONNECT delay.
+    let folder = "$path/Delayed"
+    io(try std.sys.Fs.create_dir(folder))?
+    for proxy in [false, true] {
+        let path_kind: PathKind = if proxy { .Connect } else { .Direct }
+        s.default_path(DownloadPath { kind: path_kind, port: if proxy { 3128 } else { 0 } })?
+        assert s.q.add_to(db, mut vault, [items[1].clone()], folder, Location.read(folder)?)? == 1
+        s.schedule = true
+        s.tick(bus, db, mut vault)?
+        let id = s.q.jobs[1].id
+        assert s.writers.contains(id)
+        s.freeze(bus, fault("Queue unavailable"))
+        io(try std.sys.Fs.rename(folder, "$path/Delayed-away"))?
+        let issue = Fault { reason: if proxy { .Proxy } else { .Provider }, message: "Later", wait: 25, retry: true }
+        tell(bus.updates, .Problem { id, issue })
+        s.drain(bus)
+        let deadline = s.q.jobs[1].after
+        assert deadline >= seconds() + 25 && s.q.jobs[1].server_wait()
+        s.reopen_at = 0
+        s.tick(bus, db, mut vault)?
+        assert !s.blocked() && s.writers.is_empty()
+        io(try std.sys.Fs.rename("$path/Delayed-away", folder))?
+        s.volumes_changed = true
+        s.recheck_disks()
+        assert s.q.choose(seconds()).is_none()
+        let saved = db.load(path)?.jobs[1].clone()
+        let expected: WaitReason = if proxy { .ProxyDelay } else { .Provider }
+        assert saved.wait_reason == expected && saved.after == deadline && saved.phase == .Waiting
+        s.control(bus, db, [1], .Pause)?
+        s.reload(db)?
+        s.control(bus, db, [1], .Resume)?
+        s.network(bus, Connection { changed_route: true })
+        s.tick(bus, db, mut vault)?
+        assert s.writers.is_empty() && s.wake == deadline && db.load(path)?.jobs[1].after == deadline
+        assert s.q.choose(deadline) == .Some(1)
+        s.forget(bus, db, 1)?
+    }
+
+    // When the stage also disappears, Start Over must retain the
+    // kind of delay, not just its timestamp.
+    s.default_path(DownloadPath { kind: .Connect, port: 3128 })?
+    assert s.q.add(db, mut vault, [items[1].clone()])? == 1
+    s.schedule = true
+    s.tick(bus, db, mut vault)?
+    let lost = s.q.jobs[1].id
+    assert s.writers.contains(lost)
+    s.freeze(bus, fault("Queue unavailable"))
+    s.q.jobs[1].stage.discard()
+    tell(bus.updates, .Problem { id: lost, issue: Fault { message: "Later", reason: .Proxy, wait: 1800, retry: true } })
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    s.reload(db)?
+    let broken = s.q.jobs[1].clone()
+    assert broken.damaged() && broken.after > seconds() + 1700
+    s.start_over(db, 1)?
+    let during = db.load(path)?.jobs[1].clone()
+    assert during.phase == .Waiting && during.after == broken.after
+    assert during.wait_reason == .ProxyDelay
+    s.forget(bus, db, 1)?
 }

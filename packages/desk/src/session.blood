@@ -120,11 +120,12 @@ fn Job.control(mut j: Job, action: Control) -> bool {
         j.phase = .Queued
         j.failures = 0
     }
-    // A failed partial can also carry a server delay recovered after a
-    // journal outage. Retry and Start Over must both observe it.
-    if j.wait_reason == .Partial && j.after != 0 {
-        j.wait_reason = .Provider
-        j.issue = "Waiting for the server"
+    // A damaged partial can also carry an explicit delay. Resolve the
+    // local issue first, then restore the original kind of wait.
+    if j.partial_issue() && j.after != 0 {
+        let proxy = j.wait_reason == .PartialProxyDelay
+        j.wait_reason = if proxy { .ProxyDelay } else { .Provider }
+        j.issue = if proxy { "Waiting for the proxy" } else { "Waiting for the server" }
     }
     if j.server_wait() && j.after != 0 {
         if action != .Pause { j.phase = .Waiting }
@@ -136,8 +137,12 @@ fn Job.control(mut j: Job, action: Control) -> bool {
     true
 }
 
+fn Job.partial_issue(j: Job) -> bool {
+    j.wait_reason == .Partial || j.wait_reason == .PartialProxyDelay
+}
+
 fn Job.damaged(j: Job) -> bool {
-    j.phase == .Failed && j.wait_reason == .Partial && !j.removing && !j.sealed.is_empty()
+    j.phase == .Failed && j.partial_issue() && !j.removing && !j.sealed.is_empty()
 }
 
 // Explicit user choice only. Leave the old bytes alone. Keep the existing

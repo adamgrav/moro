@@ -66,6 +66,7 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
         if previous.trashed && previous.holding is .Some(prior) && prior.dir == h.dir { j.trashed = true }
     }
     restored.recover(db)?
+    let now = seconds()
     for j in mut restored.jobs {
         let paused = j.phase == .Paused
         if j.phase == .Done || j.removing { continue }
@@ -76,13 +77,22 @@ fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
         if j.phase == .Failed {
             if old.server_wait() && old.after > j.after {
                 j.after = old.after
-                if j.wait_reason != .Partial { j.wait_reason = old.wait_reason }
+                // The user still has to resolve the partial first.
+                if j.partial_issue() {
+                    j.wait_reason = if old.wait_reason == .ProxyDelay { .PartialProxyDelay } else { .Partial }
+                } else { j.wait_reason = old.wait_reason }
                 db.save(j)?
             }
             continue
         }
         if !paused && j.phase != .Queued && j.phase != .Waiting { continue }
-        if (old.server_wait() || (!paused && old.local_wait())) && old.after > j.after {
+        // A disk event or manual resume can clear a local retry at any
+        // time. Always retain a live server delay in preference to it,
+        // even when a missing volume scheduled a later mount check.
+        // Admission checks the volume again after the deadline.
+        let server = old.server_wait() && (old.after > j.after || (old.after > now && !j.server_wait()))
+        let local = !paused && old.local_wait() && !j.server_wait() && old.after > j.after
+        if server || local {
             j.after = old.after
             j.issue = old.issue.clone()
             if !paused { j.phase = if old.phase == .Failed { .Failed } else { .Waiting } }
