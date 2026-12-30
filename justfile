@@ -49,6 +49,12 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Real-time retries and three six-hour refreshes in a disposable AppKit Stash.
+endurance-stash: native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/endurance-stash
+    python3 -Bu tests/availability.py .work/endurance-stash --extended
+
 # Read and verify high HTTP offsets with a sparse 50 GB logical file.
 test-large-resume: native
     mkdir -p .work

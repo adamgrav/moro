@@ -798,6 +798,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) needs { Work, Interface, std.tasks.Tasks } fails { Fault } {
     supervise(Origins { mega: origin.clone(), snahp: origin.clone(), notify: true }, jobs, tools, updates, answers, cancel) {
         if mode == "power" { try power_check(mut s) }
+        else if mode == "outline-watch" { try watch_stash(mut ui, mut s, bus, db, mut vault) }
         else if mode == "endurance" { try window_endurance(mut ui, mut s, bus, db, mut vault) }
         else if mode.starts_with("extract-progress-") { try check_extract_progress(mut ui, mut s, bus, db, mut vault, mode) }
         else if mode == "shift" { try check_shifted_row(mut ui, mut s, bus, db, mut vault, origin) }
