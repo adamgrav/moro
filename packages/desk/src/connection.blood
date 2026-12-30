@@ -100,7 +100,14 @@ fn Session.watch_route(mut s: Session, bus: Bus, now: u64) {
     for id in s.writers.items_view() {
         // Include setup for stale-generation error handling. The timer
         // below only runs after the first payload sample.
-        if bus.stopped(id) || s.watching.contains(id) { continue }
+        if bus.stopped(id) { continue }
+        if s.watching.lookup(id) is .Some(watch) {
+            // A second possible switch needs its own evidence of recovery.
+            // Keep the last actual progress time. Repeated notifications
+            // alone must never postpone a stall timeout.
+            s.watching.insert(id, RouteWatch { since: now, progress: watch.progress, limited: watch.limited })
+            continue
+        }
         s.watching.insert(id, RouteWatch { since: now, progress: now, limited })
     }
 }
@@ -110,7 +117,7 @@ fn Session.route_progress(mut s: Session, id: u64, now: u64) {
     // A buffered sample or a single late burst is not proof of recovery.
     // Require three advances spanning at least four seconds. Slow, bursty
     // delivery still counts if every increase arrives within the grace.
-    if watch.limited || now <= watch.progress { return }
+    if watch.limited || now <= watch.progress || now <= watch.since { return }
     if watch.first == 0 || now - watch.progress >= HANDOFF_GRACE { watch.first = now }
     if watch.progress > watch.first && now - watch.first >= HANDOFF_GRACE / 2 {
         let _ = s.watching.remove(id)

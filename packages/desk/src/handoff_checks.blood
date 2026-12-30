@@ -67,6 +67,23 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     s.watch_route(bus, begun)
     for k in 1..=6 { s.route_progress(id, begun + k * 1000000000) }
     assert s.watching.is_empty()
+    // A buffered pulse after a second route change must not borrow
+    // earlier increases as proof that the new socket is still healthy.
+    s.watch_route(bus, begun)
+    s.route_progress(id, begun + 100000000)
+    s.route_progress(id, begun + 2900000000)
+    s.watch_route(bus, begun + 3000000000)
+    s.route_progress(id, begun + 2950000000)
+    assert (s.watching.get(id) ?? fail bad_key()).progress == begun + 2900000000
+    s.route_progress(id, begun + 4100000000)
+    assert s.watching.contains(id)
+    s.check_route(bus, begun + 4100000000 + HANDOFF_GRACE - 1)
+    assert !bus.stopped(id)
+    s.check_route(bus, begun + 4100000000 + HANDOFF_GRACE)
+    assert s.interrupted.contains(id) && bus.stopped(id)
+    bus.clear(id)
+    let _ = s.interrupted.remove(id)
+    assert s.route_retries.remove(id)
     pump.environment(mut s, bus, db, 4)?
     let watch = s.watching.get(id) ?? fail fault("Missing watch")
     pump.environment(mut s, bus, db, 4)?
