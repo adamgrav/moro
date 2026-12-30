@@ -21,8 +21,9 @@ def log(*args):
     print(datetime.now(timezone.utc).isoformat(timespec="seconds"), *args, flush=True)
 
 
-def nested(binary):
+def nested(binary, wait=0):
     sample = File(111)
+    stamps = []
     calls = []
     errors = []
     listings = {}
@@ -51,6 +52,9 @@ def nested(binary):
                 errors.append("Expected only a folder listing")
                 return self._send(400, {})
             calls.append(name)
+            stamps.append(time.monotonic())
+            if wait and len(calls) == 1:
+                return self._send(429, {"Retry-After": str(wait)})
             tree = listings[name]
             if name == "Tree1000" and calls.count(name) == 1:
                 tree = [e for e in tree if e["h"] != "Leaf1000"]
@@ -68,6 +72,10 @@ def nested(binary):
             run = subprocess.run([binary, folder, url, "", "outline-watch"], capture_output=True, timeout=30)
             assert run.returncode == 0 and not errors, (errors, calls, run.stderr[-650:])
             assert len(calls) == 12, calls
+            if wait:
+                elapsed = stamps[1] - stamps[0]
+                assert elapsed >= wait, ("early metadata request", elapsed)
+                log("PASS automatic resumption after a", wait, "second host wait, next request at", round(elapsed, 3))
             for part in (calls[:6], calls[6:]):
                 assert set(part[:2]) == {"Tree1001", "Tree1004"} and set(part) == set(listings), calls
             with sqlite3.connect(folder / "store") as db:
@@ -206,4 +214,5 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not args.extended and not args.full:
         nested(args.binary)
+        nested(args.binary, wait=2)
     verify(args.binary, args.extended, args.full)
