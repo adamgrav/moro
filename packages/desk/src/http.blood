@@ -194,7 +194,9 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
         let total = expected ?? 0
         stage.check_space(total, offset)?
         progress(offset, total)
-        let reported = std.sys.Clock.now()
+        // A resumed socket can deliver a burst and stall entirely between
+        // speed samples. Report the first new bytes before blocking again.
+        let report_at = if status == 206 { 0 } else { std.sys.Clock.now() + 125000000 }
         // Pause, stop and ordinary disconnects preserve the exact offset.
         // On a process kill the last committed checkpoint is still usable.
         let budget: u64 = 0
@@ -228,9 +230,9 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
                 record.mark(stage, crc, offset)?
             }
             let now = std.sys.Clock.now()
-            if now - reported >= 125000000 {
+            if now >= report_at {
                 progress(offset, total)
-                reported = now
+                report_at = now + 125000000
             }
             n = match move (try wire.read_payload(mut buf, check)) {
                 .Ok(value) => value

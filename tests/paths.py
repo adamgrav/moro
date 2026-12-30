@@ -87,7 +87,7 @@ def handshake(sock, state, path):
 
 
 @contextlib.contextmanager
-def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1", span=PREFIX):
+def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1", span=PREFIX, cuts=3):
     state = SimpleNamespace(mode=mode, transfer=[], handshakes=[], failures=[], release=threading.Event(),
                             host=host, refuse=refuse, seq=0, drop=False, transferred=0, peer=threading.Event())
     lock = threading.Lock()
@@ -162,6 +162,19 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 return self._send(302, {"Location": "/other", "Retry-After": "888"})
             if mode.startswith("error-"):
                 return self._send(int(mode[6:]), {"Retry-After": "72", "X-MEGA-Time-Left": "115"})
+            if mode == "handoff" and self.path == "/burst":
+                start = int(self.headers["Range"][6:-1]) if "Range" in self.headers else 0
+                headers = {"ETag": ETAG}
+                if start:
+                    assert self.headers["If-Range"] == ETAG
+                    headers["Content-Range"] = f"bytes {start}-{len(file.data)-1}/{len(file.data)}"
+                end = start + span if start < cuts * span else len(file.data)
+                self._send(206 if start else 200, headers, file.data[start:end], length=len(file.data)-start)
+                if end < len(file.data):
+                    self.close_connection = True
+                    self.connection.settimeout(23)
+                    assert not self.connection.recv(1)
+                return
             if file:
                 assert self.path.startswith("/storage/")
                 assert not self.headers.get("Content-Type") and not self.headers.get("Cookie")
@@ -172,7 +185,7 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                     payload = bytes([payload[0] ^ 1]) + payload[1:]
                 if mode == "handoff":
                     ticket = int(self.path.split("/")[2])
-                    if ticket <= 3:
+                    if ticket <= cuts:
                         cut = (ticket - 1) * (span // 16 * 16) + span
                         if hi < cut:
                             return self._send(200, {}, payload)
@@ -423,6 +436,24 @@ def verify(binary):
             assert min(int(e[1].split("/")[-1].split("-")[0]) for e in ranges) == PREFIX//16*16
             assert len(set(e[2] for e in events)) >= 3
     print("MEGA tickets, origin waits, cache separation, fresh retry, aligned resume and tamper rejection passed")
+
+
+def successive_routes(binary):
+    data = File(MIB + 33, "moving.bin")
+    with servers("handoff", file=data, cuts=2) as s, tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "test-key").write_bytes(os.urandom(32))
+        (folder / "key").write_text("/file/xxxxxxxx#" + data.key)
+        result = subprocess.run([binary, s.base, folder, "path-bursts"], capture_output=True, timeout=30)
+        web = [r[3] for r in s.transfer if r[1] == "/burst"]
+        storage = [int(r[1].split("/")[-1].split("-")[0]) for r in s.transfer if r[1].startswith("/storage/")]
+        assert not result.returncode, (web, storage, result.stderr)
+        assert web == [None, "bytes=195147-", "bytes=390294-"], web
+        assert storage == [0, 195136, 390272], storage
+        assert sum(r[1] == "ticket" for r in s.transfer) == 3
+        assert (folder / "web.bin").read_bytes() == (folder / "moving.bin").read_bytes() == data.data
+        assert not list(folder.glob(".moro-*"))
+    return "Two consecutive online changes after sub-second bursts resumed HTTP and MEGA on fresh connections"
 
 
 def moving_mega(binary, *, deep=False):

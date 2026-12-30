@@ -178,7 +178,9 @@ fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, 
     let size = info.size
     stage.check_space(size, if existing <= size { existing } else { 0 })?
     let target = std.num.min(step, size)
-    let reported = std.sys.Clock.now()
+    // On resume, announce the first new bytes without waiting for a full
+    // sampling period. Replaying a block boundary alone is not progress.
+    let report_at = if existing > 0 && existing < size { 0 } else { std.sys.Clock.now() + 125000000 }
     // Rebuild the tag from disk. No untrusted saved cryptographic state.
     while pos < size && pos + target <= existing && existing <= size {
         if check(.Poll).stopped { fail canceled() }
@@ -241,9 +243,9 @@ fn fetch_mega(w: Wire, api: str, source: Source, stage: Stage, plan: RangePlan, 
                 }
             }
             let now = std.sys.Clock.now()
-            if now - reported >= 125000000 {
+            if now >= report_at && (report_at != 0 || pos + fill > existing) {
                 progress(pos + fill, size)
-                reported = now
+                report_at = now + 125000000
             }
             n = storage.read(streams.view_of(), mut buf, check)?
         }

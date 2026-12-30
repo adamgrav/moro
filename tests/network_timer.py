@@ -146,6 +146,7 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = [pool.submit(silent_storage, sys.argv[1]), pool.submit(same_interface, sys.argv[1])]
         jobs.append(pool.submit(same_interface, sys.argv[1], bursts=True))
+        jobs.append(pool.submit(paths.successive_routes, sys.argv[1]))
         movement = pool.submit(paths.moving_mega, sys.argv[1])
         parallel = pool.submit(paths.moving_mega, sys.argv[1], deep=True)
         proxy = pool.submit(paths.automatic, sys.argv[1], True)

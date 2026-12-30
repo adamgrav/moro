@@ -88,6 +88,7 @@ fn exercise_quota(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs {
 fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
     if mode.starts_with("pace-") { exercise_limit(mut s, bus, db, mut vault, base, mode)?; return }
     if mode.starts_with("path-auto-") { exercise_routes(mut s, bus, db, mut vault, base, mode[10..])?; return }
+    if mode == "path-bursts" { exercise_bursts(mut s, bus, db, mut vault, base)?; return }
     if mode == "path-handoff" || mode == "path-handoff-deep" {
         exercise_mega_handoff(mut s, bus, db, mut vault, mode == "path-handoff-deep")?
         return

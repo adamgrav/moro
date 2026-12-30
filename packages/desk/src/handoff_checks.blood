@@ -113,6 +113,10 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     s.dispatch(bus, db, mut vault)?
     let .Ok(last) = bus.jobs.try_recv() else { fail fault("Missing final worker") }
     assert last.plan.route != next.plan.route && last.id == id
+    // A restart from the previous block must pass the saved twelve
+    // bytes before another immediate route retry becomes possible.
+    s.progress(0, 0, 42, std.sys.Clock.now())
+    s.progress(0, 11, 42, std.sys.Clock.now())
     s.progress(0, 12, 42, std.sys.Clock.now())
     pump.environment(mut s, bus, db, 4)?
     let later = std.sys.Clock.now() + HANDOFF_GRACE + 1
@@ -284,6 +288,40 @@ fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault, 
             if lap == 0 { pump.environment(mut s, bus, db, 4)? }
             else if lap == 1 { pump.environment(mut s, bus, db, 20)? }
             else { pump.environment(mut s, bus, db, 18)? }
+            lap += 1
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+// Both sockets stall after a short burst, twice in a row. A fast local
+// response can reach the second stop before the next 125 ms speed sample.
+fn exercise_bursts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let path = std.sys.Fs.read_text("$dir/key") ?? fail bad_key()
+    let .Some(share) = moro.share(path) else { fail bad_key() }
+    let source = Source { id: share.handle.clone(), key: share.key.clone() }
+    let mega = Item { name: "moving.bin", source, host: "mega.nz" }
+    let web = Item { name: "web.bin", source: Source { url: "$base/burst" }, host: "127.0.0.1" }
+    assert s.q.add(db, mut vault, [mega, web])? == 2
+    let pump = EventPump {}
+    let started = std.sys.Clock.now()
+    let lap: u64 = 0
+    loop {
+        if std.sys.Clock.now() - started > 26000000000 { fail fault("Second change did not resume both bursts") }
+        s.tick(bus, db, mut vault)?
+        let a = s.q.jobs[0]
+        let b = s.q.jobs[1]
+        assert a.failures == 0 && b.failures == 0
+        if a.phase == .Done && b.phase == .Done {
+            assert lap == 2 && s.route_retries.is_empty()
+            return
+        }
+        if lap < 2 && a.phase == .Busy && b.phase == .Busy &&
+            s.rates.contains(a.id) && s.rates.contains(b.id) &&
+            present("${a.stage.dir}/partial") is .Some(x) && x.len >= (lap + 1) * 195136 + 11 &&
+            present("${b.stage.dir}/partial") is .Some(y) && y.len >= (lap + 1) * 195147 {
+            pump.environment(mut s, bus, db, 4)?
             lap += 1
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })

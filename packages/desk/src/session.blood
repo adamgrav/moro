@@ -4,6 +4,7 @@ namespace desk
 struct Meter {
     since: u64
     last: u64
+    resumed_from: u64 = 0
     rate: u64 = 0
 }
 
@@ -91,7 +92,10 @@ fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
 fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
     let id = s.q.jobs[i].id
     let previous = s.q.jobs[i].bytes
-    if !s.route_retries.is_empty() && bytes > previous && s.rates.contains(id) {
+    // An aligned restart can reread bytes below the saved offset. Neither
+    // that overlap nor a repeated prefix grants a second free reconnect.
+    let meter = s.rates.lookup(id)
+    if !s.route_retries.is_empty() && bytes > previous && meter is .Some(prior) && bytes > prior.resumed_from {
         let _ = s.route_retries.remove(id)
     }
     if !s.watching.is_empty() {
@@ -102,7 +106,7 @@ fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
         } else if bytes > previous { s.route_progress(id, now) }
     }
     s.speeds.record(now, if s.rates.contains(id) && bytes >= previous { bytes - previous } else { 0 })
-    let m = s.rates.lookup(id) ?? Meter { since: now, last: bytes }
+    let m = meter ?? Meter { since: now, last: bytes, resumed_from: previous }
     if now > m.since + 100000000 && bytes >= m.last {
         let span = (now - m.since) / 1000
         let sample = (bytes - m.last) * 1000000 / span
