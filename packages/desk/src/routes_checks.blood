@@ -159,10 +159,24 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     db.run(c"DROP TRIGGER reject_switch")?
     assert s.connection_failure(db, 0, lost)?
     assert s.q.jobs[0].path == backup && s.q.jobs[0].on_backup && s.q.jobs[0].backup.is_none()
+    // The port can remain configured while permission for this host is
+    // revoked. Honor the new rule before opening a socket, even on Retry.
+    let exclude = Routing { primary, backup: .Some(backup), rule: .Except, hosts: "files.test" }
+    p.routing = exclude.clone()
+    db.settings(p)?
+    s.configure_routes(exclude)
+    s.dispatch(bus, db, mut vault)?
+    let stopped = db.load(dir)?
+    assert !stopped.permits(backup, "files.test") && stopped.permits(backup, "other.test")
+    assert stopped.jobs[0].phase == .Failed && stopped.jobs[0].issue == revoked_backup().message
+    assert stopped.jobs[0].path == backup && stopped.jobs[0].on_backup && s.writers.is_empty() && bus.jobs.len() == 0
+    assert s.can_change(stopped.jobs[0]) && stopped.jobs[0].connection_note(stopped) == "${backup.label()} · No longer allowed"
+    s.control(bus, db, [0], .Resume)?
     // Disabling a route cannot expose a pending transfer on another path.
     s.configure_routes(Routing {})
     s.dispatch(bus, db, mut vault)?
     assert s.q.jobs[0].phase == .Failed && s.q.jobs[0].wait_reason == .Proxy && s.writers.is_empty()
+    assert s.q.jobs[0].issue == missing_path().message && bus.jobs.len() == 0
     assert (try s.bind_path(db, 0, primary)).is_err()
     s.bind_path(db, 0, DownloadPath { kind: .Direct })?
     assert s.q.jobs[0].phase == .Failed && !s.q.jobs[0].on_backup
@@ -201,6 +215,12 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     let switched = db.load(dir)?.jobs[1].clone()
     assert switched.path == backup && switched.on_backup && switched.backup.is_none()
     assert switched.phase == .Queued && s.writers.is_empty()
+    let without = rule.clone()
+    without.mega = false
+    s.configure_routes(without)
+    s.dispatch(bus, db, mut vault)?
+    assert s.q.jobs[1].phase == .Failed && s.q.jobs[1].issue == revoked_backup().message
+    assert s.q.jobs[1].path == backup && s.writers.is_empty() && bus.jobs.len() == 0
     s.q.jobs[1] = kept.clone()
     kept.stage.discard()
     s.q.jobs[1].phase = .Busy

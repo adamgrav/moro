@@ -8,7 +8,7 @@ fn Session.can_change(s: Session, j: Job) -> bool {
 
 fn Job.connection_note(j: Job, q: Queue) -> str {
     let path = j.path.label()
-    if !q.permits(j.path, j.host) { return "$path · No longer configured" }
+    if !q.permits(j.path, j.host) { return "$path · No longer allowed" }
     if j.on_backup { return "$path · Using backup" }
     if j.path == q.path && j.backup is .Some(other) && j.backup == q.alternative(j.host) {
         return "$path · Backup ${other.label()}"

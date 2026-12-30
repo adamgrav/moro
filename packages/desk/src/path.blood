@@ -47,6 +47,10 @@ fn missing_path() -> Fault {
     Fault { message: "This download needs its original proxy", reason: .Proxy }
 }
 
+fn revoked_backup() -> Fault {
+    Fault { message: "Backup no longer allowed. Change the connection for this file.", reason: .Proxy }
+}
+
 fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
     if count >= -1 { return }
     let code = Curl.proxy_failure(w.raw)

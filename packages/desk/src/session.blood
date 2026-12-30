@@ -340,7 +340,10 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
         }
         let path = s.q.jobs[i].path
         if !s.q.permits(path, s.q.jobs[i].host) {
-            s.failed(db, i, missing_path())?
+            let issue = if s.q.prefs.routing.backup == .Some(path) {
+                revoked_backup()
+            } else { missing_path() }
+            s.failed(db, i, issue)?
             s.schedule = true
             continue
         }
