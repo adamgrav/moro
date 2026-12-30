@@ -7,8 +7,24 @@ struct Endurance {
     accepted: u64 = 0
 }
 
-fn Session.test_path(mut s: Session, dir: str) needs { std.sys.Fs, Disk } fails { Fault } {
-    if !absent("$dir/DownloadPath") { s.default_path(lab_path(dir)?)? }
+// Use the same persisted settings and dispatch rules as the application.
+// A reloaded queue must select its own connection without an override.
+fn Session.test_path(mut s: Session, bus: Bus, db: Store, dir: str) needs { std.sys.Fs, Disk, SQL } fails { Fault } {
+    if absent("$dir/DownloadPath") { return }
+    let path = lab_path(dir)?
+    let rule = Routing { primary: path }
+    if !absent("$dir/Primary") {
+        let entry = std.sys.Fs.read_text("$dir/Primary") ?? fail missing_path()
+        let primary = DownloadPath.parse(entry) ?? fail missing_path()
+        rule = Routing { primary, backup: .Some(path), mega: true }
+    }
+    assert rule.valid()
+    if s.q.jobs.is_empty() {
+        let prefs = s.q.prefs.clone()
+        prefs.routing = rule.clone()
+        s.archive_settings(bus, db, prefs)?
+        s.configure_routes(rule)
+    } else { assert s.q.path == rule.primary && s.q.prefs.routing == rule }
 }
 
 fn Endurance.ready(mut run: Endurance, s: Session) -> bool needs { Library } fails { Fault } {
@@ -43,7 +59,7 @@ fn Endurance.input(run: Endurance) -> Option<str> needs { Library } fails { Faul
 // between batches. A killed process needs only its journal and test key.
 fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     let run = Endurance { dir: s.q.prefs.destination.clone() }
-    s.test_path(run.dir)?
+    s.test_path(bus, db, run.dir)?
     loop {
         s.tick(bus, db, mut vault)?
         if s.result is .Some(batch) {
@@ -68,7 +84,7 @@ fn window_endurance(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
     set(ui.id, c"setIgnoresMouseEvents:", 1)
     set(ui.id, c"orderFront:", 0)
     let run = Endurance { dir: s.q.prefs.destination.clone() }
-    s.test_path(run.dir)?
+    s.test_path(bus, db, run.dir)?
     loop {
         let pool = Mac.pool()
         defer Mac.pop(pool)

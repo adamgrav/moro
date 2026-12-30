@@ -127,8 +127,22 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     assert !s.connection_failure(db, 0, lost)?
     let _ = s.writers.remove(id)
     // A user revocation between launch and a failure takes precedence.
-    s.configure_routes(Routing { primary })
-    assert !s.connection_failure(db, 0, lost)?
+    let changed = DownloadPath { kind: .Socks5h, port: 3128 }
+    let alternate = DownloadPath { kind: .Connect, port: 1080 }
+    let other_port = DownloadPath { kind: .Socks5h, port: 1081 }
+    for revoked in [
+        Routing { primary },
+        Routing { primary: changed, backup: .Some(backup) },
+        Routing { primary, backup: .Some(alternate) },
+        Routing { primary, backup: .Some(other_port) },
+        Routing { primary, backup: .Some(backup), rule: .Except, hosts: "files.test" }
+    ] {
+        assert revoked.valid()
+        s.configure_routes(revoked)
+        assert !s.connection_failure(db, 0, lost)?
+        assert s.q.jobs[0].path == primary && db.load(dir)?.jobs[0].path == primary
+    }
+    // Restoring the identical policy reauthorizes the existing pair.
     s.configure_routes(rule)
     db.run(c"CREATE TRIGGER reject_switch BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
     assert (try s.connection_failure(db, 0, lost)).is_err()
@@ -165,4 +179,19 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     assert kept.phase == .Queued && kept.failures == 0 && !kept.on_backup
     assert kept.path == primary && kept.backup == .Some(backup) && s.watching.is_empty()
     kept.stage.discard()
+    s.q.jobs[1].phase = .Busy
+    let opt_out = rule.clone()
+    opt_out.mega = false
+    s.configure_routes(opt_out)
+    assert !s.connection_failure(db, 1, lost)? && s.q.jobs[1].path == primary
+    // A real 0.6 JSON record has no binding or backup. Opting in for new
+    // jobs must never silently rebind this one in either direction.
+    db.run(c"UPDATE queue SET payload=json_remove(payload,'$.path','$.backup','$.on_backup') WHERE id>0")?
+    p.routing = rule.clone()
+    db.settings(p)?
+    let upgraded = db.load(dir)?
+    let legacy = upgraded.jobs[1]
+    assert legacy.path.kind == .Environment && legacy.backup.is_none() && !legacy.on_backup
+    assert upgraded.path == primary && upgraded.permits(legacy.path, legacy.host)
+    assert legacy.connection_note(upgraded) == "Previous default"
 }

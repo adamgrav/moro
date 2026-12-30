@@ -14,6 +14,7 @@ import io
 import json
 from pathlib import Path
 import secrets
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -162,6 +163,14 @@ def exercise(args, folder):
         if args.route:
             setting = "direct" if args.route == "direct" else f"{args.route}:{listen(True)}"
             (folder / "DownloadPath").write_text(setting)
+            if args.failover:
+                # A private bound socket with no listener refuses every
+                # primary connection. Only the application can choose the
+                # healthy backup. No other process can acquire this port.
+                blocked = stack.enter_context(socket.socket())
+                blocked.bind(("127.0.0.1", 0))
+                primary = "connect" if args.route == "socks5h" else "socks5h"
+                (folder / "Primary").write_text(f"{primary}:{blocked.getsockname()[1]}")
         process = launch()
         start = time.time()
         log("starting", args.cycles, "mixed batches")
@@ -243,6 +252,10 @@ def exercise(args, folder):
         assert all(row["path"]["kind"] == kind for row in rows), rows[0]["path"]
         if args.route != "direct":
             assert binding.handshakes and all(row["path"]["port"] == int(setting.split(":")[1]) for row in rows)
+        assert all(bool(job.get("on_backup")) == args.failover for job in rows)
+        if args.failover:
+            assert all(job.get("backup") is None for job in rows)
+            log("one switch per file on", len(rows), "jobs. The primary listener was unavailable")
         assert traffic["inspect"] == len(seen) and traffic["post"] == (3*len(seen) if args.posts else 0)
         assert traffic["ticket"] == 2*len(seen) and traffic["body"] == 4*len(seen) + len(seen)//2
         log("route", args.route, "tunnels", len(binding.handshakes), "verified", dict(traffic))
@@ -257,6 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("extractor")
     parser.add_argument("--route", choices=("direct", "connect", "socks5h"), help="instrument the download path")
+    parser.add_argument("--failover", action="store_true", help="use the selected tunnel as a backup to a refused port")
     parser.add_argument("--window", action="store_true", help="use desk.smoke with an invisible AppKit window")
     parser.add_argument("--posts", action="store_true", help="pass every link through a local protected post")
     parser.add_argument("--cycles", type=int, default=3)
@@ -265,6 +279,8 @@ if __name__ == "__main__":
     parser.add_argument("--observe-every", type=int, default=0, help="sample RSS and descriptor counts every N batches")
     parser.add_argument("--until", type=float, help="optional Unix time limit")
     options = parser.parse_args()
+    if options.failover and options.route not in ("socks5h", "connect"):
+        parser.error("--failover needs a working --route socks5h or --route connect")
     if options.posts and not options.window:
         parser.error("--posts needs the window host and its local post server")
     assert 0 < options.cycles <= 6000 and options.interval >= 0
