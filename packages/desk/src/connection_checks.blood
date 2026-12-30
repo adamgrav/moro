@@ -345,6 +345,27 @@ fn check_connections(path: str) needs { Library } fails { Fault } {
     s.network(bus, Connection { changed_route: true })
     s.dispatch(bus, db, mut vault)?
     assert bus.jobs.len() == 1 && s.wake == deadline && s.q.prefs.mega_after == reset
+    // Simulate an interrupted write between recording a provider limit
+    // and acknowledging a manual pause. All other jobs must still wait.
+    s.q.prefs.mega_after = 0
+    db.settings(s.q.prefs)?
+    s.q.jobs[2].phase = .Busy
+    let _ = s.writers.insert(probe)
+    s.control(bus, db, [2], .Pause)?
+    db.run(c"CREATE TRIGGER reject_pause BEFORE UPDATE ON queue WHEN NEW.id>0 BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    assert (try s.apply(bus, db, mut vault, .Problem { id: probe, issue: quota(7200) })).is_err()
+    assert db.load(path)?.prefs.mega_after >= seconds() + 7200
+    db.run(c"DROP TRIGGER reject_pause")?
+    // A failed settings write must also retire the finished worker.
+    s.q.jobs[2].phase = .Busy
+    let _ = s.writers.insert(probe)
+    s.control(bus, db, [2], .Pause)?
+    db.run(c"CREATE TRIGGER reject_limit BEFORE UPDATE ON queue WHEN NEW.id=0 BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    assert (try s.apply(bus, db, mut vault, .Problem { id: probe, issue: quota(10800) })).is_err()
+    assert !s.writers.contains(probe) && !bus.stopped(probe)
+    db.run(c"DROP TRIGGER reject_limit")?
+    s.reload(db)?
+    assert db.load(path)?.prefs.mega_after >= seconds() + 10800
     for j in s.q.jobs { j.stage.discard() }
 }
 

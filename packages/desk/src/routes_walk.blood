@@ -89,5 +89,8 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     ui.file_action(mut s, bus, db, mut vault, 0, INFO)?
     assert visible_label(ui.sheet.pane, "SOCKS5 · 1080")
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    s.q.failed(db, 0, Fault { reason: .Transport, retry: true, loss: .Unreachable, message: "Later" })?
+    ui.file_action(mut s, bus, db, mut vault, 0, PAUSE_RETRY)?
+    assert db.load(".")?.jobs[0].phase == .Paused
     assert bus.jobs.len() == 0 && bus.tools.len() == 0
 }

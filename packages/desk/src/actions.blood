@@ -241,6 +241,8 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut v
         reveal(job.target)
     } else if action == OPEN_OUTPUT {
         reveal(job.extracted)
+    } else if action == PAUSE_RETRY {
+        if job.phase == .Waiting && !job.server_wait() { s.control(bus, db, [i], .Pause)? }
     } else if action == CHANGE_ROUTE {
         if s.can_change(job) { ui.present(change_sheet(theme(ui.dark), s, job)) }
     } else if action == INFO {
@@ -399,7 +401,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action >= SORT && action < SORT + 4 {
         ui.list.sort = action - SORT
         ui.list.scroll_to(0.0)
-    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == REFRESH_SHARE || action == FETCH_PARTS || action == CHANGE_ROUTE {
+    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == REFRESH_SHARE || action == FETCH_PARTS || action == CHANGE_ROUTE || action == PAUSE_RETRY {
         if ui.list.selection(s.q) is .Some(index) { ui.outline_action(mut s, bus, db, mut vault, index, action)? }
     }
 }

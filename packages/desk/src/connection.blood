@@ -5,6 +5,7 @@ struct Connection {
     disconnected: bool = false
     sleeping: bool = false
     changed_route: bool = false
+    initial: bool = false
 }
 
 fn Session.offline(s: Session) -> bool { s.disconnected || s.sleeping }
@@ -31,7 +32,7 @@ fn Session.hold_network(mut s: Session, bus: Bus) {
 // Only an ordinary transport delay can be cut short by a route change.
 // A provider deadline, failed transfer or user pause survives these events.
 fn Session.network(mut s: Session, bus: Bus, state: Connection) needs { std.sys.Clock } {
-    let Connection { disconnected, sleeping, changed_route } = state
+    let Connection { disconnected, sleeping, changed_route, initial } = state
     let was_offline = s.offline()
     if s.disconnected == disconnected && s.sleeping == sleeping && !changed_route { return }
     s.disconnected = disconnected
@@ -50,7 +51,7 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) needs { std.sys.
             // Let the first route change shorten one ordinary retry.
             // Repeated reevaluations must not reset a failing origin's
             // budget. An actual reconnect still wakes a waiting transfer.
-            if j.phase == .Waiting && j.wait_reason == .Transport && (was_offline || j.failures == 1) {
+            if !initial && j.phase == .Waiting && j.wait_reason == .Transport && (was_offline || j.failures == 1) {
                 j.after = 0
             }
         }
@@ -86,22 +87,31 @@ fn Session.accept_probe(mut s: Session, db: Store, id: u64) needs { SQL } fails 
 const HANDOFF_GRACE: u64 = 8000000000
 
 @derive(Copy)
-struct RouteWatch { since: u64, progress: u64 }
+struct RouteWatch {
+    since: u64
+    progress: u64
+    first: u64 = 0
+    limited: bool = false
+}
 
 fn Session.watch_route(mut s: Session, bus: Bus, now: u64) {
-    if s.limit() != 0 { return }
+    let limited = s.limit() != 0
     for id in s.writers.items_view() {
-        if !s.rates.contains(id) || bus.stopped(id) || s.watching.contains(id) { continue }
-        s.watching.insert(id, RouteWatch { since: now, progress: now })
+        // Include setup for stale-generation error handling. The timer
+        // below only runs after the first payload sample.
+        if bus.stopped(id) || s.watching.contains(id) { continue }
+        s.watching.insert(id, RouteWatch { since: now, progress: now, limited })
     }
 }
 
 fn Session.route_progress(mut s: Session, id: u64, now: u64) {
     let watch = s.watching.get(id) ?? return
-    // A buffered sample from before the event is not a heartbeat. Once
-    // payload has moved for several more seconds the path is healthy.
-    if now <= watch.progress { return }
-    if now - watch.since >= HANDOFF_GRACE / 2 {
+    // A buffered sample or a single late burst is not proof of recovery.
+    // Require four seconds of sustained delivery, renewing the grace
+    // period with every genuine increase in the meantime.
+    if watch.limited || now <= watch.progress { return }
+    if watch.first == 0 || now - watch.progress > HANDOFF_GRACE / 4 { watch.first = now }
+    if now - watch.first >= HANDOFF_GRACE / 2 {
         let _ = s.watching.remove(id)
     } else {
         watch.progress = now
@@ -111,10 +121,19 @@ fn Session.route_progress(mut s: Session, id: u64, now: u64) {
 
 fn Session.check_route(mut s: Session, bus: Bus, now: u64) {
     if s.watching.is_empty() { return }
-    if s.offline() || s.limit() != 0 { s.watching.clear(); return }
+    if s.offline() { s.watching.clear(); return }
+    let limited = s.limit() != 0
     let elapsed = Vec.new<u64>()
-    for id in s.watching.keys_view() {
+    for id in s.writers.items_view() {
         let watch = s.watching.get(id) ?? continue
+        if !s.rates.contains(id) { continue }
+        if limited != watch.limited {
+            // A rate cap may intentionally hold the socket. Start a fresh
+            // grace period when it lifts even without another path event.
+            s.watching.insert(id, RouteWatch { since: now, progress: now, limited })
+            continue
+        }
+        if limited { continue }
         if now >= watch.progress && now - watch.progress >= HANDOFF_GRACE { elapsed.push(id) }
     }
     for id in elapsed {

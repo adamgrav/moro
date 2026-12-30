@@ -9,6 +9,7 @@ const FORGET: u64 = 35
 const PAUSE_PARTS: u64 = 36
 const START_PARTS: u64 = 37
 const OPEN_OUTPUT: u64 = 38
+const PAUSE_RETRY: u64 = 94
 const ORIGINAL_ORDER: u64 = 49
 const SORT: u64 = 50
 
@@ -208,6 +209,7 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac, std.s
     let list = menu("Download")
     let (_, action) = row_button(job, s.extracting(job))
     item(list, action, PRIMARY)
+    if job.phase == .Waiting && !job.server_wait() { item(list, "Pause Retries", PAUSE_RETRY) }
     if moro.volume(job.name).is_some() {
         let count = s.q.available_parts(s.q.find(job.id) ?? return).len()
         if count > 0 { item(list, "Download Remaining Parts ($count)…", FETCH_PARTS) }

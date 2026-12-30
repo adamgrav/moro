@@ -17,17 +17,43 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     let .Ok(first) = bus.jobs.try_recv() else { fail fault("Missing first worker") }
     let id = first.id
     pump.environment(mut s, bus, db, 4)?
-    assert s.watching.is_empty() && s.route == first.plan.route + 1
+    assert s.watching.contains(id) && s.route == first.plan.route + 1
+    s.check_route(bus, std.sys.Clock.now() + HANDOFF_GRACE + 1)
+    assert !bus.stopped(id)
     if true {
         let fd = s.q.jobs[0].stage.open()?
         defer std.sys.Fs.close_quiet(move fd)
         write_block(fd, 0, std.bytes.of_str("twelve bytes"))?
     }
-    s.progress(0, 3, 42, std.sys.Clock.now())
+    let begun = std.sys.Clock.now() + HANDOFF_GRACE
+    s.progress(0, 3, 42, begun)
+    // One late burst after nearly eight seconds cannot prove recovery.
+    let pulse = begun + HANDOFF_GRACE - 100000000
+    s.progress(0, 4, 42, pulse)
+    assert s.watching.contains(id)
+    s.check_route(bus, pulse + HANDOFF_GRACE - 1)
+    assert !bus.stopped(id)
+    s.check_route(bus, pulse + HANDOFF_GRACE)
+    assert bus.stopped(id) && s.interrupted.contains(id)
+    bus.clear(id)
+    let _ = s.interrupted.remove(id)
     s.q.prefs.bandwidth = 8192
-    pump.environment(mut s, bus, db, 4)?
-    assert s.watching.is_empty()
+    s.watch_route(bus, begun)
+    s.check_route(bus, begun + 10 * HANDOFF_GRACE)
+    assert !bus.stopped(id)
     s.q.prefs.bandwidth = 0
+    // Re-arm when the cap is removed without another path notification.
+    let release = begun + 11 * HANDOFF_GRACE
+    s.check_route(bus, release)
+    s.check_route(bus, release + HANDOFF_GRACE - 1)
+    assert s.watching.contains(id) && !bus.stopped(id)
+    s.check_route(bus, release + HANDOFF_GRACE)
+    assert bus.stopped(id)
+    bus.clear(id)
+    let _ = s.interrupted.remove(id)
+    s.watch_route(bus, begun)
+    for k in 1..=6 { s.route_progress(id, begun + k * 1000000000) }
+    assert s.watching.is_empty()
     pump.environment(mut s, bus, db, 4)?
     let watch = s.watching.get(id) ?? fail fault("Missing watch")
     pump.environment(mut s, bus, db, 4)?
@@ -74,7 +100,17 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     let saved = restored.jobs[0]
     assert saved.phase == .Waiting && saved.failures == 5 && saved.bytes == 12
     assert saved.wait_reason == .Transport && saved.after >= seconds() + 295
-    let j = saved.clone()
+    // The pending path on launch is not a real outage. Do not spend a
+    // retry on every cold launch just because the first callback arrived.
+    let loaded = Session.new(move restored, Decoder { bin: "", profile: "" })
+    let start = EventPump { initial_until: std.sys.Clock.now() + 1500000000 }
+    start.environment(mut loaded, bus, db, 128)?
+    assert loaded.offline()
+    start.environment(mut loaded, bus, db, 0)?
+    assert !loaded.offline() && loaded.q.jobs[0].after >= seconds() + 295
+    loaded.dispatch(bus, db, mut vault)?
+    assert loaded.wake == loaded.q.jobs[0].after && bus.jobs.len() == 0
+    let j = loaded.q.jobs[0].clone()
     j.bytes = 0
     j.problem(absent, seconds())
     assert j.phase == .Failed

@@ -91,7 +91,10 @@ fn EventPump.environment(mut pump: EventPump, mut s: Session, bus: Bus, db: Stor
     let down = bits & 1 != 0 || unknown
     let asleep = bits & 2 != 0
     if bits & 16 != 0 && !s.offline() { s.network(bus, Connection { disconnected: true, sleeping: asleep }) }
-    s.network(bus, Connection { disconnected: down, sleeping: asleep, changed_route: bits & 4 != 0 })
+    // Waiting for the first NWPath callback at cold launch must not
+    // shorten a persisted backoff. A real offline edge still wakes it.
+    let initial = pump.initial_until != 0 && bits & 16 == 0 && !s.sleeping
+    s.network(bus, Connection { disconnected: down, sleeping: asleep, initial, changed_route: bits & 4 != 0 })
     if bits & 8 != 0 { s.volumes_changed = true }
     if bits & 96 != 0 { s.awaiting_alerts = false }
     if bits & (32 + 512) != 0 && s.q.prefs.notifications { s.undelivered(bits & 32 != 0) }

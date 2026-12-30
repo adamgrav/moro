@@ -145,4 +145,23 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     assert s.q.jobs[0].id == id && s.q.jobs[0].backup.is_none()
     db.run(c"UPDATE queue SET payload=json_remove(payload,'$.routing') WHERE id=0")?
     assert db.load(dir)?.path.kind == .Direct
+    // A replacement exit may break a ticket or a prefix read before the
+    // first sample. Never interrupt the setup work on a timer, or spend
+    // this user's backup for a stale socket from the previous route.
+    let item2 = Item { name: "opening.bin", source: Source { url: "https://example.net/setup" }, host: "mega.nz" }
+    s.configure_routes(rule)
+    assert s.q.add(db, mut vault, [item2])? == 1
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(task) = bus.jobs.try_recv() else { fail missing_path() }
+    assert task.id == s.q.jobs[1].id
+    let stale = lost.clone()
+    stale.generation = .Some(task.plan.route)
+    s.network(bus, Connection { changed_route: true })
+    s.check_route(bus, std.sys.Clock.now() + HANDOFF_GRACE + 1)
+    assert !bus.stopped(task.id)
+    s.apply(bus, db, mut vault, .Problem { id: task.id, issue: stale })?
+    let kept = db.load(dir)?.jobs[1].clone()
+    assert kept.phase == .Queued && kept.failures == 0 && !kept.on_backup
+    assert kept.path == primary && kept.backup == .Some(backup) && s.watching.is_empty()
+    kept.stage.discard()
 }
