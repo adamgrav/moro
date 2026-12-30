@@ -137,3 +137,54 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     s.q.jobs[1].stage.discard()
     assert bus.jobs.len() == 0 && bus.tools.len() == 0
 }
+
+// A real HTTP transfer through two independent loopback tunnels. Pause
+// before rebinding and require an explicit resume on the selected route.
+fn live_route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Interface } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let primary = lab_path(dir)?
+    let entry = std.sys.Fs.read_text("$dir/backup") ?? fail missing_path()
+    let backup = DownloadPath.parse(entry) ?? fail missing_path()
+    let rule = Routing { primary, backup: .Some(backup) }
+    assert rule.valid()
+    let prefs = s.q.prefs.clone()
+    prefs.routing = rule.clone()
+    s.archive_settings(bus, db, prefs)?
+    s.configure_routes(rule)
+    let item = Item { name: "transfer.bin", host: "127.0.0.1", source: Source { url: "$base/file" } }
+    assert s.q.add(db, mut vault, [item])? == 1
+    let began = std.sys.Clock.now()
+    let paused = false
+    let switched = false
+    loop {
+        if std.sys.Clock.now() - began > 17000000000 { fail fault("Time limit in Change Connection") }
+        s.tick(bus, db, mut vault)?
+        ui.show(mut s)
+        let j = s.q.jobs[0]
+        if j.phase == .Failed { fail fault(j.issue) }
+        if j.phase == .Done {
+            assert switched && j.path == backup && !j.on_backup && j.backup.is_none()
+            assert db.load(dir)?.jobs[0].phase == .Done
+            return
+        }
+        if !paused && j.phase == .Busy && present("${j.stage.dir}/partial") is .Some(file) && file.len == 1359715 {
+            ui.file_action(mut s, bus, db, mut vault, 0, PRIMARY)?
+            paused = true
+        } else if paused && !switched && s.writers.is_empty() {
+            assert j.phase == .Paused && j.bytes == 1359715 && j.path == primary
+            ui.file_action(mut s, bus, db, mut vault, 0, CHANGE_ROUTE)?
+            assert ui.sheet.mode == .Connection && ui.sheet.connections[1] == backup
+            set(ui.sheet.category, c"selectItemAtIndex:", 2)
+            ui.questions(mut s)
+            ui.click(mut s, bus, db, mut vault, ACCEPT)?
+            s.tick(bus, db, mut vault)?
+            let saved = db.load(dir)?
+            assert saved.jobs[0].phase == .Paused && saved.jobs[0].path == backup
+            assert saved.jobs[0].backup.is_none() && saved.jobs[0].bytes == 1359715
+            assert s.writers.is_empty() && saved.prefs.routing == rule
+            ui.file_action(mut s, bus, db, mut vault, 0, PRIMARY)?
+            switched = true
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 10000000 })
+    }
+}

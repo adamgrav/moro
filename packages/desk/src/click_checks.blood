@@ -801,6 +801,7 @@ fn check_controls(mut ui: Window, origin: str, mode: str, mut s: Session, bus: B
         else if mode == "endurance" { try window_endurance(mut ui, mut s, bus, db, mut vault) }
         else if mode.starts_with("extract-progress-") { try check_extract_progress(mut ui, mut s, bus, db, mut vault, mode) }
         else if mode == "shift" { try check_shifted_row(mut ui, mut s, bus, db, mut vault, origin) }
+        else if mode == "change-live" { try live_route_walk(mut ui, mut s, bus, db, mut vault, origin) }
         else if mode == "status" { try status_check(mut ui, mut s, bus, db, mut vault, origin) }
         else if mode == "active" || mode == "small" {
             try active_check(mut ui, mut s, bus, db, mut vault, origin, mode == "small")
