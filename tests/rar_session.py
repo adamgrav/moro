@@ -73,5 +73,5 @@ def check(binary, decoder, corpus, name, mode):
 
 if __name__ == "__main__":
     for kind in SETS:
-        for case in ("parts", "parts-correct", "parts-retry", "parts-late-rar"):
+        for case in ("parts", "parts-correct", "parts-retry", "parts-late-rar", "parts-arrive-rar"):
             check(sys.argv[1], sys.argv[2], Path(sys.argv[3]), kind, case)

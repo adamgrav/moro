@@ -123,6 +123,11 @@ fn Session.unpack(mut s: Session, bus: Bus, db: Store, mut vault: Vault, i: u64,
     let members: Set<u64> = Set.new()
     for part in archive.parts { let _ = members.insert(part.id) }
     let secret = s.answer_for(mut vault, db, archive, password)?
+    if !secret.is_empty() && !s.attempt.recalled && !s.q.jobs[i].collection.is_empty() &&
+        !s.q.jobs[i].wait_group().is_empty() {
+        let permission = if s.attempt.payload.is_empty() { 0 } else { s.password_epoch }
+        s.attempt.continuing = .Some(ArchiveAnswer { value: secret.clone(), permission })
+    }
     s.pending.retain({ other => !members.contains(other) })
     s.unpacking = id
     s.unpack_serial += 1

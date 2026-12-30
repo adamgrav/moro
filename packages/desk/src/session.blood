@@ -484,6 +484,13 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             else {
                 if issue.password && attempt.recalled { db.save_answer(attempt.token, "")? }
                 s.archive_problem(db, id, issue)?
+                // This is the same unfulfilled request. Do not copy a
+                // remembered answer to an expanded member set, replace a
+                // newer answer, or persist anything on an incomplete run.
+                if issue.gap && attempt.continuing is .Some(answer) && !s.passwords.contains(id) &&
+                    s.q.find(id) is .Some(i) && s.q.jobs[i].pending && s.q.jobs[i].issue == INCOMPLETE_PARTS {
+                    s.passwords.insert(id, ArchiveAnswer { value: answer.value.clone(), permission: answer.permission })
+                }
             }
         }
     }

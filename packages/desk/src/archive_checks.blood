@@ -246,7 +246,7 @@ fn delayed_decoder(root: str, related: bool) needs { Library } fails { Fault } {
         let _ = s.q.jobs[i].prepare(db, mut vault)?
         let id = s.q.jobs[i].id
         s.apply(bus, db, mut vault, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { size: 0, name: "" } })?
-        if i == 0 { assert s.unpack(bus, db, mut vault, 0, "")? }
+        if i == 0 { assert s.unpack(bus, db, mut vault, 0, "supplied answer")? }
     }
     let issue = Fault { message: INCOMPLETE_PARTS, gap: true }
     let .Ok(task) = bus.tools.try_recv() else { fail bad_key() }
@@ -256,8 +256,8 @@ fn delayed_decoder(root: str, related: bool) needs { Library } fails { Fault } {
     s.tick(bus, db, mut vault)?
     if related {
         let .Ok(next) = bus.tools.try_recv() else { fail fault("Missed the later part") }
-        let .Expand { id: again, archive, .. } = next else { fail bad_key() }
-        assert id == again && archive.parts.len() == 2
+        let .Expand { id: again, archive, password, .. } = next else { fail bad_key() }
+        assert id == again && archive.parts.len() == 2 && password == "supplied answer"
         s.apply(bus, db, mut vault, .Locked { id: again, issue })?
         s.tick(bus, db, mut vault)?
     }
@@ -303,6 +303,10 @@ fn late_archive_part(root: str) needs { Library } fails { Fault } {
     assert fresh.jobs[1].extracted.is_empty() && !fresh.jobs[1].pending && attention(fresh.jobs[1])
     assert (std.sys.Fs.read_text("$root/Set/file.txt") ?? "") == "original"
     let retry = Session.new(move fresh, Decoder { bin: "", profile: "" })
+    // Clear Completed must keep the original member available for the
+    // explicit retry offered on the unresolved late volume.
+    retry.control(bus, db, [0, 1], .Clear)?
+    assert retry.q.jobs.len() == 2 && db.load(root)?.jobs.len() == 2
     assert retry.pending.is_empty() && retry.unpack(bus, db, mut vault, 1, "")?
     let .Ok(next) = bus.tools.try_recv() else { fail fault("Manual retry missing") }
     let .Expand { id: again, archive, .. } = next else { fail fault("Unexpected task") }

@@ -101,6 +101,12 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
     if mode == "endurance" { exercise_endurance(mut s, bus, db, mut vault)?; return }
     if mode == "quota-session" { exercise_quota(mut s, bus, db, mut vault)?; return }
     if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
+    if mode == "parts-arrive-rar" {
+        exercise_late_parts(mut s, bus, db, mut vault, base, true)?
+        exercise_late_parts(mut s, bus, db, mut vault, base, true)?
+        assert s.locked == 0 && s.passwords.is_empty() && s.unpack_serial == 2
+        return
+    }
     if mode.starts_with("parts-late-") { exercise_late_parts(mut s, bus, db, mut vault, base, mode == "parts-late-rar")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
@@ -159,9 +165,10 @@ fn exercise_late_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ba
         db.settings(s.q.prefs)?
     } else {
         assert !s.q.prefs.automatic && s.q.jobs.len() == 1
+        let serial = s.unpack_serial
         for _ in 0..3 {
             s.tick(bus, db, mut vault)?
-            assert s.unpacking == 0 && s.pending.is_empty() && s.unpack_serial == 0
+            assert s.unpacking == 0 && s.pending.is_empty() && s.unpack_serial == serial
         }
     }
     let from = if first { 1u64 } else { 2u64 }

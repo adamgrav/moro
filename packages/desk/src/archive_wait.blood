@@ -155,9 +155,11 @@ fn Queue.deferred_members(q: Queue, selection: [u64]) -> Set<u64> {
     if selection.is_empty() {
         // Waiting for a part can precede the first expansion. A single
         // manual Extract is enough to protect every completed sibling.
+        // A late member can also need an explicit retry after an earlier
+        // set was published. It still needs the original members.
         let waiting: Set<str> = Set.new()
         for j in q.jobs {
-            if j.phase != .Done || !j.pending || j.expansion.is_some() { continue }
+            if j.phase != .Done || (!j.pending && j.issue.is_empty()) || j.expansion.is_some() { continue }
             let key = j.wait_group()
             if !key.is_empty() { let _ = waiting.insert(key) }
         }
