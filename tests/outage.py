@@ -22,7 +22,6 @@ from endurance import log
 from origin import _Handler, ThreadingHTTPServer, UNEVEN
 
 CUT = 852009
-SECOND = 1229113
 TAG = '"unchanged"'
 
 
@@ -46,7 +45,12 @@ def rows(folder):
             return [json.loads(r[0]) for r in db.execute("SELECT payload FROM queue WHERE id>0")]
 
 
-def exercise(binary, extractor, folder, periods):
+def exercise(binary, extractor, folder, periods, replacement):
+    # A new representation starts from zero. Its first durable checkpoint
+    # can be smaller than the old version's when the connection drops again.
+    second = 423773 if replacement else 1229113
+    data = UNEVEN[::-1] if replacement else UNEVEN
+    tag = '"replacement"' if replacement else TAG
     (folder / "test-key").write_bytes(secrets.token_bytes(32))
     (folder / "DownloadPath").write_text("direct")
     controls = {"one.bin": b"one", "two.bin": b"two"}
@@ -73,10 +77,14 @@ def exercise(binary, extractor, folder, periods):
                 origin.server_bind()
                 self._send(200, headers, UNEVEN[:CUT], length=len(UNEVEN))
                 return
-            start = CUT if len(requests) == 2 else SECOND
-            end = SECOND if start == CUT else len(UNEVEN)
-            headers["Content-Range"] = f"bytes {start}-{len(UNEVEN)-1}/{len(UNEVEN)}"
-            self._send(206, headers, UNEVEN[start:end], length=len(UNEVEN)-start)
+            headers["ETag"] = tag
+            if replacement and len(requests) == 2:
+                self._send(200, headers, data[:second], length=len(data))
+                return
+            start = CUT if len(requests) == 2 else second
+            end = second if start == CUT else len(data)
+            headers["Content-Range"] = f"bytes {start}-{len(data)-1}/{len(data)}"
+            self._send(206, headers, data[start:end], length=len(data)-start)
 
     def launch():
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
@@ -150,7 +158,7 @@ def exercise(binary, extractor, folder, periods):
         origin.handle_request()
         assert requests[1:] == [("/partial.bin", f"bytes={CUT}-", TAG)], requests
         assert time.time() + 1 >= previous, "retry before scheduled time"
-        log("cut the returning response at", SECOND)
+        log("cut the returning response at", second, "with", tag)
         limit = time.monotonic() + 6
         while True:
             retry, = [j for j in rows(folder) if j["name"] == "partial.bin"]
@@ -158,21 +166,21 @@ def exercise(binary, extractor, folder, periods):
                 break
             assert retry["phase"] != "Failed" and time.monotonic() < limit, retry["phase"]
             time.sleep(.025)
-        assert retry["bytes"] == SECOND and retry["failures"] == 1
+        assert retry["bytes"] == second and retry["failures"] == 1
         assert retry["wait_reason"] == "Transport" and 1 <= retry["after"] - int(time.time()) <= 4
         origin.timeout = 35
         origin.handle_request()
         assert time.time() + 1 >= retry["after"], "early retry on returning connection"
-        assert requests[2:] == [("/partial.bin", f"bytes={SECOND}-", TAG)], requests
+        assert requests[2:] == [("/partial.bin", f"bytes={second}-", tag)], requests
         (folder / "stop").touch()
         assert child.wait(timeout=35) == 0
         assert (folder / "done-1").is_file()
-        assert (folder / "partial.bin").read_bytes() == UNEVEN
+        assert (folder / "partial.bin").read_bytes() == data
         assert not list(folder.glob(".moro-*"))
         final = rows(folder)
         assert len(final) == 3 and all(j["phase"] == "Done" and not j.get("sealed") for j in final)
         assert sorted(others) == sorted(controls)
-        log("PASS", periods, "slow intervals, conditional resumes at", CUT, "and", SECOND, "after",
+        log("PASS", periods, "slow intervals, conditional resumes at", CUT, "and", second, "after",
             round(time.monotonic()-started), "seconds")
 
 
@@ -181,8 +189,9 @@ if __name__ == "__main__":
     parser.add_argument("binary")
     parser.add_argument("extractor")
     parser.add_argument("--periods", type=int, default=2)
+    parser.add_argument("--replacement", action="store_true", help="return HTTP 200 with a new ETag after the outage")
     args = parser.parse_args()
     if args.periods < 2:
         parser.error("Use two or more slow retry intervals")
     with tempfile.TemporaryDirectory() as root:
-        exercise(args.binary, args.extractor, Path(root).resolve(), args.periods)
+        exercise(args.binary, args.extractor, Path(root).resolve(), args.periods, args.replacement)

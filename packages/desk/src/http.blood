@@ -232,7 +232,20 @@ fn fetch_http(url: str, stage: Stage, path: DownloadPath, check: Claim -> Permit
                 progress(offset, total)
                 reported = now
             }
-            n = wire.read_payload(mut buf, check)?
+            n = match move (try wire.read_payload(mut buf, check)) {
+                .Ok(value) => value
+                .Err(issue) => {
+                    // A shorter, different representation can also be real
+                    // progress. Only count a committed, resumable new prefix.
+                    if issue.loss == .Interrupted && status == 200 && held == 0 && offset > 0 &&
+                        bytes > 0 && !validator.is_empty() && !record.tag.is_empty() &&
+                        (record.endpoint != previous.endpoint || record.tag != validator) {
+                        record.mark(stage, crc, offset)?
+                        issue.loss = .Replaced
+                    }
+                    fail move issue
+                }
+            }
         }
         if expected.is_some() && offset != total { fail temporary() }
         if held > 0 {

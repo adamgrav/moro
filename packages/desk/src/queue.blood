@@ -367,8 +367,8 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
         // A long outage can consume the retry budget. Renew it once if
         // the connection returned, advanced the partial and then dropped.
         // Another short body cannot renew it without a new outage.
-        if job.outage_at > 0 && problem.loss == .Interrupted && problem.disconnected() {
-            if job.bytes > job.outage_at { job.failures = 0 }
+        if job.outage_at > 0 && (problem.loss == .Interrupted || problem.loss == .Replaced) && problem.disconnected() {
+            if job.bytes > job.outage_at || (problem.loss == .Replaced && job.bytes > 0) { job.failures = 0 }
             job.outage_at = 0
         }
         if job.failures >= 5 {

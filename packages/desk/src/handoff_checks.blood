@@ -163,6 +163,17 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     let unchanged = loaded.q.jobs[0].clone()
     unchanged.problem(close, 200)
     assert unchanged.phase == .Failed
+    let changed = loaded.q.jobs[0].clone()
+    let newer = Fault { message: "Short body", retry: true, reason: .Transport, loss: .Replaced }
+    changed.bytes = 6
+    changed.problem(newer, 200)
+    assert changed.phase == .Waiting && changed.failures == 1 && changed.outage_at == 0 && changed.after == 203
+    for _ in 0..5 { changed.problem(newer, 210) }
+    assert changed.phase == .Failed
+    let empty = loaded.q.jobs[0].clone()
+    empty.bytes = 0
+    empty.problem(newer, 200)
+    assert empty.phase == .Failed
     let refused = loaded.q.jobs[0].clone()
     refused.bytes += 1
     refused.problem(Fault { message: "Busy", retry: true, wait: 1800 }, 200)

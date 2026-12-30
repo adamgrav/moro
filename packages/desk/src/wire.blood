@@ -25,7 +25,7 @@ pub shareable extern service Curl {
 // response, a certificate failure or a local error. Only a transport loss
 // can participate in automatic reconnection.
 @derive(Copy, Eq)
-enum LinkLoss { None, Interrupted, Unreachable }
+enum LinkLoss { None, Interrupted, Replaced, Unreachable }
 
 struct Fault {
     loss: LinkLoss = .None
