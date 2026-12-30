@@ -20,11 +20,14 @@ struct Batch {
 }
 
 // Metadata replies can carry the same provider wait as a transfer.
-// Retain results from the current reply, then stop probing other MEGA
-// links in this paste. Direct links are independent.
+// A quota on this endpoint holds both transfers and future metadata
+// lookups. A temporary metadata-only delay holds just the lookups.
+// Keep any successful siblings. Direct web links remain independent.
 priv fn Batch.remember_wait(mut b: Batch, limited: bool, retry: bool, wait: u64) needs { Timer } {
-    if limited { b.mega_after = std.num.max(b.mega_after, seconds() + wait + 1) }
-    else if retry && wait > 0 { b.lookup_after = std.num.max(b.lookup_after, seconds() + wait + 1) }
+    if !limited && (!retry || wait == 0) { return }
+    let deadline = seconds() + wait + 1
+    if limited { b.mega_after = std.num.max(b.mega_after, deadline) }
+    b.lookup_after = std.num.max(b.lookup_after, deadline)
 }
 
 fn Batch.miss(mut b: Batch, link: str, message: str) {

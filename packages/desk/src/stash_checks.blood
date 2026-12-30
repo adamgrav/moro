@@ -29,6 +29,18 @@ fn check_inspection_wait(folder: str, api: str, wait: u64) needs { Library, Work
     assert restarted.q.jobs[0].phase == .Queued && restarted.q.jobs[1].phase == .Busy
     let .Ok(web) = bus.jobs.try_recv() else { fail fault("Missing web transfer") }
     assert web.source.url.ends_with("/web.bin")
+
+    // A quota response to a metadata request applies to that endpoint
+    // too. Do not retry it on the next paste, including after relaunch.
+    let mixed = "https://mega.nz/folder/Next0000#AAAAAAAAAAAAAAAAAAAAAA\nhttps://example.net/another.bin"
+    restarted.inspect(bus, db, mut vault, mixed, false, 0)?
+    let .Ok(second) = bus.tools.try_recv() else { fail bad_key() }
+    let .Inspect { links: fresh, lookup_after: until } = second else { fail bad_key() }
+    assert until == s.q.prefs.mega_after
+    let more = preview(Origins { mega: api.clone() }, fresh, until, bus.updates, bus.answers, bus.cancel)
+    assert more.failed.len() == 1 && more.items.len() == 1 && more.items[0].name == "another.bin"
+    restarted.scan_done(bus, db, mut vault, move more)
+    assert bus.jobs.len() == 0 && restarted.q.prefs.mega_after == s.q.prefs.mega_after
 }
 
 // Take the worker message out of its channel. This lets us verify exactly
