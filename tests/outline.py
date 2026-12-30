@@ -30,10 +30,18 @@ def exercise(stages, extractor, *, refuse_key=False, encoded=False):
         subdir.mkdir(parents=True)
         existing = subdir / sample.name
         existing.write_bytes(b"untouched")
+        had_card = False
         for binary, stage in stages:
             if stage == "upgrade":
                 # Add a few non-default settings in the previous format.
                 with closing(sqlite3.connect(root / "store")) as db, db:
+                    # The 0.5 upgrade stage predates collections. A 0.6
+                    # fixture already has a pin. Exercise its unmodified
+                    # store separately, and model the older format here.
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='library'").fetchone():
+                        assert db.execute("SELECT count(*) FROM library").fetchone() == (1,)
+                        had_card = True
+                        db.execute("DELETE FROM library")
                     prefs = dict(destination=str(root), parallel=4, per_host=1, automatic=False)
                     db.execute("INSERT OR REPLACE INTO queue(id,payload) VALUES(0,?)", (json.dumps(prefs),))
             mode = "refusal" if refuse_key and stage == "save" else stage
@@ -54,12 +62,16 @@ def exercise(stages, extractor, *, refuse_key=False, encoded=False):
                 assert offsets == [0] and (subdir / "Frames-1.bin").read_bytes() == sample.data
             assert existing.read_bytes() == b"untouched"
             assert not (root / "Vault/Frames.bin").exists() and not (root / "unrequested").exists()
+        return had_card
 
 
 def check(binary, extractor, previous=None):
     if previous:
-        # Upgrade once with parked files and once after a collision-safe save.
-        exercise([(previous, "save"), (binary, "upgrade"), (binary, "start"), (binary, "done")], extractor)
+        legacy = [(previous, "save"), (binary, "upgrade"), (binary, "start"), (binary, "done")]
+        if exercise(legacy, extractor):
+            # The start stage checks the previously pinned title and collection.
+            exercise([(previous, "save"), (binary, "start"), (binary, "done")], extractor)
+            print("Unchanged pinned Stash, title and collection survived the build change")
         exercise([(previous, "save"), (previous, "start"), (binary, "done")], extractor)
         print("Stash upgrade before and after transfer, preferences, opt-in defaults and history passed")
         return

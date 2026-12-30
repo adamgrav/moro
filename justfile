@@ -49,6 +49,12 @@ endurance cycles="576" interval="150": native
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
 
+# Read and verify high HTTP offsets with a sparse 50 GB logical file.
+test-large-resume: native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/large-resume
+    python3 -Bu tests/large_resume.py .work/large-resume
+
 # Force a one-time switch for every new job. Only the backup is reachable.
 endurance-failover cycles="5" interval="0": native
     mkdir -p .work
