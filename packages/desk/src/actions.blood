@@ -109,7 +109,10 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     if mode == .Connection && ok {
         let .Some(choice) = ui.sheet.route_choice() else { return }
         let .Some(i) = s.q.find(ui.sheet.retry) else { ui.sheet.close(ui.id); return }
-        if !s.can_change(s.q.jobs[i]) { ui.sheet.update_choice(s); return }
+        if !s.can_change(s.q.jobs[i]) || ui.sheet.token != s.q.jobs[i].connection_note(s.q) {
+            ui.sheet.update_choice(s)
+            return
+        }
         s.bind_path(db, i, choice)?
     } else if mode == .Organize && ok {
         let title = label_value(ui.sheet.input)

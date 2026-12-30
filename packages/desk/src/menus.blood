@@ -239,6 +239,22 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac, std.s
 
 fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.sys.Clock } {
     let p = sheet(t, .Details, Point { x: 556.0, y: 444.0 }, "Download Details", j.title(), "Done")
+    p.retry = j.id
+    for i in 0..7 {
+        let y = 93.0 + i.to_f64() * 38.0
+        p.row.push(label(p.pane, frame(26.0, y, 105.0, 22.0), "", 13.0, 0.0, t.dim))
+        let text = label(p.pane, frame(142.0, y, 388.0, 22.0), "", 13.0, 0.12, t.ink)
+        set(text, c"setLineBreakMode:", 5)
+        set(text, c"setSelectable:", 1)
+        p.list.push(text)
+    }
+    p.update_details(s, j)
+    p
+}
+
+// A transfer can change its route, size or target while this sheet is
+// open. Refresh the original job by ID and leave selected text alone.
+fn Sheet.update_details(p: Sheet, s: Session, j: Job) needs { Mac, Timer, std.sys.Clock } {
     let folder = if j.group.is_empty() { j.folder.clone() } else { "${j.folder}/${j.group}" }
     let saved = if j.trashed { "Original archive moved to Trash" }
         else if j.original_missing { "Original changed or moved. Check the folder and Trash." }
@@ -254,14 +270,11 @@ fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.
     let values: Vec<str> = [host_name(j.host), j.connection_note(s.q), status, "${moro.size_text(j.bytes)} of $size", saved,
         if j.group.is_empty() { "—" } else { j.group.clone() }, note]
     for i in 0..labels.len() {
-        let y = 93.0 + i.to_f64() * 38.0
-        caption(p.pane, frame(26.0, y, 105.0, 22.0), labels[i], 13.0, 0.0, t.dim)
-        let text = label(p.pane, frame(142.0, y, 388.0, 22.0), values[i], 13.0, 0.12, t.ink)
-        set(text, c"setToolTip:", ns(values[i]))
-        set(text, c"setLineBreakMode:", 5)
-        set(text, c"setSelectable:", 1)
+        if label_value(p.row[i]) != labels[i] { set(p.row[i], c"setStringValue:", ns(labels[i])) }
+        if label_value(p.list[i]) == values[i] { continue }
+        set(p.list[i], c"setStringValue:", ns(values[i]))
+        set(p.list[i], c"setToolTip:", ns(values[i]))
     }
-    p
 }
 
 fn alert(title: str, message: str, button: str) -> bool needs { Mac } {

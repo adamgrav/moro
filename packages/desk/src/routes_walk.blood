@@ -16,7 +16,19 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     ui.questions(mut s)
     assert get(primary.group, c"isHidden") == 0 && get(backup.group, c"isHidden") == 1
     assert visible_label(ui.sheet.pane, "primary port") && get(ui.sheet.submit, c"isEnabled") == 0
-    set(primary.port, c"setStringValue:", ns("3128"))
+    // Enter real edits through AppKit while its field editor still
+    // owns focus. Save must validate the current text immediately.
+    set(ui.sheet.window, c"makeFirstResponder:", primary.port)
+    let edit = get(primary.port, c"currentEditor")
+    assert edit != 0
+    for value in ["007", "70000", "3128"] {
+        set(edit, c"selectAll:", 0)
+        set(edit, c"insertText:", ns(value))
+        ui.questions(mut s)
+        assert (get(ui.sheet.submit, c"isEnabled") != 0) == (value == "3128")
+    }
+    assert label_value(primary.port) == "3128" && get(primary.port, c"currentEditor") == edit
+    set(ui.sheet.window, c"makeFirstResponder:", 0)
     ui.questions(mut s)
     assert get(ui.sheet.submit, c"isEnabled") != 0
     set(mode, c"selectItemAtIndex:", 2)
@@ -53,8 +65,15 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     ui.sheet.tab(CONNECTION_TAB)
     assert ui.sheet.routes.read()? == cfg
     set(ui.sheet.routes.mega, c"setState:", 1)
+    set(ui.sheet.window, c"makeFirstResponder:", ui.sheet.routes.primary.port)
+    let active = get(ui.sheet.routes.primary.port, c"currentEditor")
+    assert active != 0
+    set(active, c"selectAll:", 0)
+    set(active, c"insertText:", ns("8081"))
+    ui.questions(mut s)
+    assert ui.sheet.routes.read()?.primary.port == 8081
     ui.click(mut s, bus, db, mut vault, DISMISS)?
-    assert s.q.prefs.routing == cfg
+    assert s.q.prefs.routing == cfg && db.load(".")?.prefs.routing == cfg
     let item = Item { name: "test.bin", host: "files.test", source: Source { url: "https://files.test/test" } }
     assert s.q.add(db, mut vault, [item])? == 1
     s.q.failed(db, 0, Fault { reason: .Proxy, retry: true, message: "Later", wait: 680 })?
@@ -66,7 +85,7 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     ui.handle(mut s, bus, db, mut vault, CHANGE_ROUTE)?
     assert ui.sheet.mode == .Connection && ui.sheet.retry == id
     assert get(ui.sheet.submit, c"isEnabled") == 0 && ui.sheet.connections.len() == 3
-    assert !ui.keyboard(s, test_key(ui.sheet.window, 36, true, false)) && pop_action() == 0
+    assert ui.keyboard(s, test_key(ui.sheet.window, 36, true, false)) && pop_action() == 0
     set(ui.sheet.category, c"selectItemAtIndex:", 3)
     ui.questions(mut s)
     assert visible_label(ui.sheet.pane, "own IP") && get(ui.sheet.submit, c"isEnabled") == 1
@@ -81,6 +100,8 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     assert s.q.jobs[0].path == cfg.primary
     let _ = s.writers.remove(id)
     ui.questions(mut s)
+    assert !ui.keyboard(s, test_key(ui.sheet.window, 36, false, false)) && pop_action() == 0
+    assert ui.keyboard(s, test_key(ui.sheet.window, 36, true, false)) && pop_action() == ACCEPT
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
     let q = db.load(".")?
     assert q.jobs[0].id == id && q.jobs[0].path == other && q.jobs[0].after == deadline
@@ -92,5 +113,27 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     s.q.failed(db, 0, Fault { reason: .Transport, retry: true, loss: .Unreachable, message: "Later" })?
     ui.file_action(mut s, bus, db, mut vault, 0, PAUSE_RETRY)?
     assert db.load(".")?.jobs[0].phase == .Paused
+    // A transfer can fail over while Details is open. Keep the same
+    // panel and update both the visible label and its tooltip by ID.
+    let live = Item { name: "live.bin", host: "files.test", source: Source { url: "https://files.test/live" } }
+    assert s.q.add(db, mut vault, [live])? == 1
+    s.schedule = true
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(task) = bus.jobs.try_recv() else { fail missing_path() }
+    assert s.q.jobs[1].id == task.id
+    ui.file_action(mut s, bus, db, mut vault, 1, INFO)?
+    let panel = ui.sheet.window
+    assert visible_label(ui.sheet.pane, "HTTP CONNECT · 3128")
+    s.progress(1, 2000000, 3000000, std.sys.Clock.now())
+    ui.show(mut s)
+    assert visible_label(ui.sheet.pane, moro.size_text(2000000))
+    let loss = Fault { reason: .Transport, message: "lost", loss: .Interrupted, retry: true }
+    s.apply(bus, db, mut vault, .Problem { id: task.id, issue: loss })?
+    ui.show(mut s)
+    assert ui.sheet.window == panel && visible_label(ui.sheet.pane, "SOCKS5 · 1080 · Using backup")
+    assert string(get(ui.sheet.list[1], c"toolTip")).contains("Using backup")
+    assert visible_label(ui.sheet.pane, "Trying the backup proxy")
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    s.q.jobs[1].stage.discard()
     assert bus.jobs.len() == 0 && bus.tools.len() == 0
 }

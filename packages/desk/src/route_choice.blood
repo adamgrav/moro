@@ -23,9 +23,12 @@ fn Sheet.route_choice(p: Sheet) -> Option<DownloadPath> needs { Mac } {
 }
 
 fn Sheet.update_choice(p: Sheet, s: Session) needs { Mac } {
-    let allowed = s.q.find(p.retry) is .Some(i) && s.can_change(s.q.jobs[i])
+    let current = if s.q.find(p.retry) is .Some(i) { s.q.jobs[i].connection_note(s.q) } else { "Removed" }
+    if label_value(p.dir) != current { set(p.dir, c"setStringValue:", ns(current)) }
+    let allowed = s.q.find(p.retry) is .Some(i) && s.can_change(s.q.jobs[i]) && current == p.token
     let valid = allowed && p.route_choice().is_some()
-    let message = if !allowed { "This file is no longer stopped. Pause it before changing its connection." }
+    let message = if current != p.token { "The connection changed. Close this sheet and choose again." }
+        else if !allowed { "This file is no longer stopped. Pause it before changing its connection." }
         else if p.route_choice() is .Some(choice) {
             if choice.kind == .Direct { "Without a proxy, this host may see your own IP address." }
             else { "This file will use only the selected proxy, even if it is unavailable." }
@@ -37,9 +40,11 @@ fn Sheet.update_choice(p: Sheet, s: Session) needs { Mac } {
 fn change_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac } {
     let p = sheet(t, .Connection, Point { x: 544.0, y: 334.0 }, "Change Download Connection?", j.title(), "Change")
     p.retry = j.id
-    set(p.submit, c"setKeyEquivalent:", ns(""))
+    set(p.submit, c"setKeyEquivalentModifierMask:", 1048576)
+    set(p.submit, c"setToolTip:", ns("Confirm with ⌘Return"))
     caption(p.pane, frame(26.0, 94.0, 121.0, 22.0), "Current", 13.0, 0.1, t.dim)
-    caption(p.pane, frame(153.0, 94.0, 365.0, 22.0), j.connection_note(s.q), 13.0, 0.12, t.ink)
+    p.token = j.connection_note(s.q)
+    p.dir = label(p.pane, frame(153.0, 94.0, 365.0, 22.0), p.token, 13.0, 0.12, t.ink)
     caption(p.pane, frame(26.0, 135.0, 121.0, 22.0), "Use for this file", 13.0, 0.15, t.ink)
     let choices_list: Vec<str> = ["Choose a connection…"]
     if s.q.path.required() && (j.path != s.q.path || j.backup.is_some() || j.on_backup) {

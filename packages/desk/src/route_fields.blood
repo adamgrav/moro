@@ -22,6 +22,7 @@ struct RouteFields {
     system: u64 = 0
     single: u64 = 0
     error: u64 = 0
+    scope: u64 = 0
 }
 
 fn route_group(parent: u64, y: f64, height: f64) -> u64 needs { Mac } {
@@ -87,6 +88,7 @@ fn Sheet.update_routes(p: Sheet) needs { Mac } {
         .Ok(_) => ""
         .Err(reason) => reason.message.clone()
     }
+    show_group(f.scope, error.is_empty())
     if label_value(f.error) != error { set(f.error, c"setStringValue:", ns(error)) }
     let active = get(p.tabs, c"selectedSegment") == CONNECTION_TAB
     let enabled = if !active || error.is_empty() { 1 } else { 0 }
@@ -122,8 +124,9 @@ fn connection_settings(pane: u64, t: Theme, r: Routing) -> RouteFields needs { M
     let all = label(automatic, frame(26.0, 39.0, 492.0, 21.0), "Try the backup once if the connection fails. Never switch to direct.", 12.0, 0.0, t.dim)
     let mega = setting(automatic, 69.0, "Allow MEGA downloads to switch to the backup", r.mega)
     caption(automatic, frame(45.0, 96.0, 472.0, 20.0), "Switching can change your public IP. Host limits and waits still apply.", 12.0, 0.0, t.dim)
+    let scope = label(pane, frame(26.0, 238.0, 492.0, 21.0), "Existing files keep their connection. Pause a file to change it.", 12.0, 0.0, t.dim)
     let error = label(pane, frame(26.0, 238.0, 492.0, 21.0), "", 12.0, 0.12, t.red)
     let _ = box(pane, frame(26.0, 265.0, 492.0, 1.0), t.rule, 0.0)
     caption(pane, frame(26.0, 277.0, 492.0, 21.0), "Link checks and Snahp forms always use your usual connection.", 12.0, 0.0, t.dim)
-    RouteFields { mode, primary, backup, automatic, rule, hosts, all, mega, system, single, error }
+    RouteFields { mode, primary, backup, automatic, rule, hosts, all, mega, system, single, error, scope }
 }

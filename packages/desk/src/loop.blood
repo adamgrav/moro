@@ -28,7 +28,7 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
             return true
         }
         if code == 53 || (cmd && code == 13) { send_action(DISMISS); return true }
-        if (code == 36 || code == 76) && ui.sheet.mode == .Connection { return false }
+        if (code == 36 || code == 76) && ui.sheet.mode == .Connection && !cmd { return false }
         if (code == 36 || code == 76) && (cmd || (ui.sheet.mode != .Paste && ui.sheet.mode != .Review)) {
             if !repeated && get(ui.sheet.submit, c"isEnabled") != 0 { send_action(ACCEPT) }
             return true

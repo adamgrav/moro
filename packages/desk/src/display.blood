@@ -506,6 +506,10 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
 }
 
 fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std.sys.Clock } {
+    if ui.sheet.mode == .Details {
+        if s.q.find(ui.sheet.retry) is .Some(i) { ui.sheet.update_details(s, s.q.jobs[i]) }
+        else { ui.sheet.close(ui.id) }
+    }
     let r = rect(ui.root, c"bounds")
     let query = label_value(ui.search).trim()
     let dark = dark_mode(ui.id)
