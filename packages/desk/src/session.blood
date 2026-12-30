@@ -61,6 +61,9 @@ struct Session {
     // A route loss or explicit Resume can set it. A later Pause clears it.
     interrupted: Set<u64> = Set.new()
     watching: Map<u64, RouteWatch> = Map.new()
+    // One free reconnect between actual advances. Repeated online path
+    // callbacks can otherwise keep a completely dead proxy in use forever.
+    route_retries: Set<u64> = Set.new()
     request_alerts: bool = false
     awaiting_alerts: bool = false
     posting: moro.Alerts = moro.Alerts {}
@@ -88,6 +91,9 @@ fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
 fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
     let id = s.q.jobs[i].id
     let previous = s.q.jobs[i].bytes
+    if !s.route_retries.is_empty() && bytes > previous && s.rates.contains(id) {
+        let _ = s.route_retries.remove(id)
+    }
     if !s.watching.is_empty() {
         if !s.rates.contains(id) {
             if s.watching.lookup(id) is .Some(watch) && now > watch.progress {
@@ -225,6 +231,7 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
     } else {
         for i in affected {
             let id = s.q.jobs[i].id
+            let _ = s.route_retries.remove(id)
             if owners.get_view(id) is .Some(owner) { s.q.group_pauses.insert(id, owner.to_owned()) }
             else { let _ = s.q.group_pauses.remove(id) }
             if s.q.jobs[i].phase != .Busy { let _ = s.q.jobs[i].control(action) }
@@ -276,6 +283,7 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
     }
     db.write(id, "")?
     if s.unpacking == id { bus.interrupt(id) }
+    let _ = s.route_retries.remove(id)
     let _ = s.passwords.remove(id)
     let _ = s.q.group_pauses.remove(id)
     let _ = s.q.jobs.remove(i) ?? return
@@ -291,6 +299,7 @@ fn Session.finish_worker(mut s: Session, bus: Bus, db: Store, id: u64, save_limi
     let _ = s.watching.remove(id)
     let _ = s.writers.remove(id)
     let resume = s.interrupted.remove(id)
+    if !resume { let _ = s.route_retries.remove(id) }
     if s.q.quota_probe == id { s.q.quota_probe = 0 }
     s.schedule = true
     // A late success may clear a network stop. A recorded removal still wins.
@@ -403,11 +412,11 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.quota_wait + 1)
             }
             // The old socket can fail before the grace period expires.
-            // Reacquire on the current route without charging an attempt.
+            // Reacquire once. Another failure without progress belongs
+            // to the normal wait, pause or approved failover policy.
             if s.watching.contains(id) && issue.disconnected() &&
                 (issue.generation ?? s.route) != s.route && !bus.stopped(id) {
-                let _ = s.interrupted.insert(id)
-                bus.interrupt(id)
+                s.retry_route(bus, id)
             }
             if !issue.canceled && (!issue.retry || (issue.reason != .Transport && issue.reason != .Proxy)) {
                 s.continue_result(bus, id)

@@ -13,6 +13,7 @@ fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { Timer, std.sys
         s.attempt = PasswordAttempt {}
         s.rates.clear()
         s.watching.clear()
+        s.route_retries.clear()
         s.interrupted.clear()
         s.q.quota_probe = 0
         s.outcome(.Failed)

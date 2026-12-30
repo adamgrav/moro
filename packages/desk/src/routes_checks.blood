@@ -178,6 +178,21 @@ fn check_route_policy(dir: str) needs { Library } fails { Fault } {
     let kept = db.load(dir)?.jobs[1].clone()
     assert kept.phase == .Queued && kept.failures == 0 && !kept.on_backup
     assert kept.path == primary && kept.backup == .Some(backup) && s.watching.is_empty()
+    // macOS may reevaluate a healthy interface more frequently than the
+    // kernel reports a failed connection. Repeated changes with no progress
+    // must not postpone an approved backup indefinitely.
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(second) = bus.jobs.try_recv() else { fail missing_path() }
+    assert second.id == task.id && second.path == primary
+    s.network(bus, Connection { changed_route: true })
+    s.network(bus, Connection { changed_route: true })
+    let refusal2 = Fault { reason: .Proxy, loss: .Unreachable, retry: true, message: "Local proxy unavailable",
+        generation: .Some(second.plan.route) }
+    s.apply(bus, db, mut vault, .Problem { id: second.id, issue: refusal2 })?
+    let switched = db.load(dir)?.jobs[1].clone()
+    assert switched.path == backup && switched.on_backup && switched.backup.is_none()
+    assert switched.phase == .Queued && s.writers.is_empty()
+    s.q.jobs[1] = kept.clone()
     kept.stage.discard()
     s.q.jobs[1].phase = .Busy
     let opt_out = rule.clone()

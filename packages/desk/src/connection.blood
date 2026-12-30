@@ -40,6 +40,7 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) needs { std.sys.
     s.changed = true
     if s.offline() {
         s.watching.clear()
+        s.route_retries.clear()
         s.hold_network(bus)
         return
     }
@@ -119,6 +120,13 @@ fn Session.route_progress(mut s: Session, id: u64, now: u64) {
     }
 }
 
+fn Session.retry_route(mut s: Session, bus: Bus, id: u64) {
+    if !s.route_retries.insert(id) { return }
+    let _ = s.interrupted.insert(id)
+    bus.interrupt(id)
+    s.changed = true
+}
+
 fn Session.check_route(mut s: Session, bus: Bus, now: u64) {
     if s.watching.is_empty() { return }
     if s.offline() { s.watching.clear(); return }
@@ -126,7 +134,7 @@ fn Session.check_route(mut s: Session, bus: Bus, now: u64) {
     let elapsed = Vec.new<u64>()
     for id in s.writers.items_view() {
         let watch = s.watching.get(id) ?? continue
-        if !s.rates.contains(id) { continue }
+        if !s.rates.contains(id) || s.route_retries.contains(id) { continue }
         if limited != watch.limited {
             // A rate cap may intentionally hold the socket. Start a fresh
             // grace period when it lifts even without another path event.
@@ -139,8 +147,6 @@ fn Session.check_route(mut s: Session, bus: Bus, now: u64) {
     for id in elapsed {
         let _ = s.watching.remove(id)
         if bus.stopped(id) || !s.writers.contains(id) { continue }
-        let _ = s.interrupted.insert(id)
-        bus.interrupt(id)
-        s.changed = true
+        s.retry_route(bus, id)
     }
 }

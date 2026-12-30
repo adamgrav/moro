@@ -37,6 +37,7 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     assert bus.stopped(id) && s.interrupted.contains(id)
     bus.clear(id)
     let _ = s.interrupted.remove(id)
+    assert s.route_retries.remove(id)
     s.q.prefs.bandwidth = 8192
     s.watch_route(bus, begun)
     s.check_route(bus, begun + 10 * HANDOFF_GRACE)
@@ -51,6 +52,7 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     assert bus.stopped(id)
     bus.clear(id)
     let _ = s.interrupted.remove(id)
+    assert s.route_retries.remove(id)
     s.watch_route(bus, begun)
     for k in 1..=6 { s.route_progress(id, begun + k * 1000000000) }
     assert s.watching.is_empty()
@@ -85,7 +87,18 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     assert last.plan.route != next.plan.route && last.id == id
     s.progress(0, 12, 42, std.sys.Clock.now())
     pump.environment(mut s, bus, db, 4)?
-    s.check_route(bus, std.sys.Clock.now() + HANDOFF_GRACE)
+    let later = std.sys.Clock.now() + HANDOFF_GRACE + 1
+    s.check_route(bus, later)
+    assert s.route_retries.contains(id) && !bus.stopped(id)
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 12, std.bytes.of_str("!"))?
+    }
+    s.progress(0, 13, 42, later)
+    assert !s.route_retries.contains(id)
+    s.check_route(bus, later + HANDOFF_GRACE)
+    assert bus.stopped(id)
     // A definitive certificate failure in flight wins over an automatic stop.
     let cert = Fault { message: "Certificate rejected", reason: .Transport, generation: .Some(last.plan.route) }
     s.apply(bus, db, mut vault, .Problem { id, issue: cert })?
@@ -98,7 +111,7 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     let restored = db.load(path)?
     restored.recover(db)?
     let saved = restored.jobs[0]
-    assert saved.phase == .Waiting && saved.failures == 5 && saved.bytes == 12
+    assert saved.phase == .Waiting && saved.failures == 5 && saved.bytes == 13
     assert saved.wait_reason == .Transport && saved.after >= seconds() + 295
     // The pending path on launch is not a real outage. Do not spend a
     // retry on every cold launch just because the first callback arrived.
@@ -128,7 +141,7 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     pump.environment(mut s, bus, db, 1)?
     pump.environment(mut s, bus, db, 4)?
     s.dispatch(bus, db, mut vault)?
-    assert s.q.jobs[0].phase == .Busy && bus.jobs.len() == 1 && s.q.jobs[0].bytes == 12
+    assert s.q.jobs[0].phase == .Busy && bus.jobs.len() == 1 && s.q.jobs[0].bytes == 13
     s.q.jobs[0].stage.discard()
 }
 
