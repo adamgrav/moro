@@ -34,7 +34,7 @@ fn Queue.review_path(q: Queue, batch: Batch, checked: [bool]) -> str {
     let path = ""
     for i in 0..batch.items.len() {
         let item = batch.items[i]
-        if item.listed || (only && !checked[i]) { continue }
+        if !item.eligible() || (only && !checked[i]) { continue }
         let row = std.slice.partition_point(q.stash, { e => e.id < item.saved_id })
         let card = if row < q.stash.len() && q.stash[row].id == item.saved_id { q.card(q.stash[row]) } else { Card {} }
         let dest = if card.destination.is_empty() { q.prefs.destination.clone() } else { card.destination.clone() }
@@ -108,6 +108,33 @@ fn Queue.retire_cards(q: Queue, db: Store, drop: Set<u64>, fresh: [Saved]) -> Se
     for entry in fresh { let _ = gone.remove(entry.token()) }
     for key in gone.items_view() { put_text(db.prepare(c"DELETE FROM library WHERE token=?")?, key, "")? }
     gone
+}
+
+// Carry over a pin, title and chosen folder for a one-to-one replacement.
+// Never apply them to an unrelated existing import, or to every share in
+// a multi-link response. A child replacement leaves the parent's card alone.
+fn Queue.replacement_card(q: Queue, owner: u64, whole: str, fresh: [Saved]) -> Map<str, Card> {
+    let restore: Map<str, Card> = Map.new()
+    if q.cards.is_empty() { return restore }
+    let old = for entry in q.stash {
+        if entry.id == owner && (!entry.shared() || entry.listing == whole) { break entry.token() }
+    } else { "" }
+    let .Some(card) = q.cards.lookup(old) else { return restore }
+    let dest = ""
+    for e in fresh {
+        if e.state != .Ready { continue }
+        let key = e.token()
+        if !dest.is_empty() && key != dest { return restore }
+        dest = key.clone()
+    }
+    if dest.is_empty() || q.cards.contains(dest) { return restore }
+    for entry in q.stash {
+        if entry.state != .Checking && (entry.token() == dest || (whole.is_empty() && entry.id != owner && entry.token() == old)) {
+            return restore
+        }
+    }
+    restore.insert(dest.clone(), card.clone())
+    restore
 }
 
 fn Queue.in_downloads(q: Queue) -> Set<str> {

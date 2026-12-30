@@ -112,7 +112,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
     } else if mode == .Paste && ok {
         let raw = string(get(ui.sheet.input, c"string"))
         if raw.trim().is_empty() { return }
-        s.inspect(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry)?
+        s.submit_links(bus, db, mut vault, raw, ui.sheet.review_after, ui.sheet.retry, ui.sheet.replace_listing)?
         if !ui.sheet.review_after { ui.page(true) }
         else if ui.list.stash { ui.filter(0) }
     } else if mode == .Settings && ok {

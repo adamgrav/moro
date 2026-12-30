@@ -260,7 +260,11 @@ fn Window.outline_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mu
             }
             ui.start_selection(mut s, db, mut vault, ids)?
         } else if action == REPLACE_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].needs_link()) {
-            ui.present(draft_sheet(theme(ui.dark), false, s.q.stash[i].id, ""))
+            let draft = draft_sheet(theme(ui.dark), false, s.q.stash[i].id, "")
+            if row.folder() && row.depth == 0 && !row.archive && s.q.stash[i].shared() {
+                draft.replace_listing = s.q.stash[i].listing.clone()
+            }
+            ui.present(move draft)
         } else if action == RETRY_LINK || (action == PRIMARY && !row.folder() && s.q.stash[i].state != .Ready) {
             let key = s.q.stash[i].listing.clone()
             if key.is_empty() || (action == RETRY_LINK && s.q.stash[i].state == .Ready) { s.retry_saved(bus, db, mut vault, i)? }

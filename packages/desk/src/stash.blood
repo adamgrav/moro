@@ -29,6 +29,9 @@ struct Saved {
     // Exact input digests from a preceding, unfinished paste. Stored on
     // one pending row only. Never fetch these links a second time.
     overlap: Vec<str> = Vec.new()
+    // Removed during a foreground folder listing. A check can finish after
+    // relaunch, so the pending row owns these exact child fingerprints.
+    omitted: Vec<str> = Vec.new()
     // Exact companion identities for a failed direct multipart input.
     witnesses: Vec<str> = Vec.new()
     recovered_in: u64 = 0
@@ -36,6 +39,7 @@ struct Saved {
     // Last definitive observation and the next attempt after an inconclusive
     // refresh. A network error must never revoke an existing bookmark.
     checked_at: u64 = 0
+    checked_stamp: Option<WaitStamp> = .None
     retry_at: u64 = 0
     retry_stamp: Option<WaitStamp> = .None
     misses: u64 = 0
@@ -56,6 +60,7 @@ fn Saved.detach(mut e: Saved) {
     e.recheck = 0
     e.also_saved = false
     e.overlap.clear()
+    e.omitted.clear()
 }
 
 // Coalesce the request, never the intent to save. Keep the existing
@@ -76,7 +81,7 @@ fn Queue.keep_proposals(q: Queue, claimed: Set<str>, mut drop: Set<u64>, mut fre
 
 fn Saved.cost(e: Saved) -> u64 {
     e.sealed.len() + e.name.len() + e.host.len() + e.group.len() + e.ancestor.len() + e.collection.len() +
-        e.issue.len() + e.fingerprint.len() + e.listing.len() + e.replace_listing.len() + (e.overlap.len() + e.witnesses.len()) * 48
+        e.issue.len() + e.fingerprint.len() + e.listing.len() + e.replace_listing.len() + (e.overlap.len() + e.omitted.len() + e.witnesses.len()) * 48
 }
 
 fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
@@ -99,7 +104,11 @@ fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<S
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for id in drop.items_view() { db.record(true, id, "")? }
-    for saved in fresh { db.record(true, saved.id, std.json.encode(saved))? }
+    for saved in mut fresh {
+        saved.checked_stamp = db.clock.stamp(saved.checked_at)
+        saved.retry_stamp = db.clock.stamp(saved.retry_at)
+        db.record(true, saved.id, std.json.encode(saved))?
+    }
     // Any first volume already in Downloads gains its confirmed count
     // in the same commit as the newly identified siblings.
     for i in volumes.keys_view() {
@@ -133,14 +142,54 @@ fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<S
     }
     for i in volumes.keys_view() { q.jobs[i].known_parts = volumes.lookup(i) ?? q.jobs[i].known_parts }
     q.stash_changed = true
-    q.stash.retain({ entry => !drop.contains(entry.id) })
+    // Most checks update a few existing records and remove their hidden
+    // request. Keep the originals in ID order instead of sorting the entire
+    // library. Undo can still reinsert a previously absent, older ID.
+    let matched: Set<u64> = Set.new()
+    let append: Vec<u64> = Vec.new()
+    if q.stash_layout == .None { q.stash_layout = .Stable }
+    for i in 0..fresh.len() {
+        let saved = fresh[i]
+        if drop.contains(saved.id) {
+            let at = std.slice.partition_point(q.stash, { e => e.id < saved.id })
+            if at < q.stash.len() && q.stash[at].id == saved.id {
+                if !q.stash[at].same_layout(saved) { q.stash_layout = .Changed }
+                q.stash[at] = saved.clone()
+                let _ = matched.insert(saved.id)
+                continue
+            }
+        }
+        if saved.recheck == 0 { q.stash_layout = .Changed }
+        append.push(i)
+    }
+    if matched.len() < drop.len() {
+        let removed = false
+        q.stash.retain({ entry =>
+            if !drop.contains(entry.id) || matched.contains(entry.id) { return true }
+            if entry.recheck == 0 { removed = true }
+            false
+        })
+        if removed { q.stash_layout = .Changed }
+    }
     let reorder = false
-    for saved in fresh {
+    for i in append {
+        let saved = fresh[i]
         if saved.id < q.next_id { reorder = true }
         q.next_id = std.num.max(q.next_id, saved.id + 1)
         q.stash.push(saved.clone())
     }
     if reorder { q.stash.sort_by_key({ entry => entry.id }) }
+}
+
+@derive(Copy, Eq)
+enum LayoutEdit { None, Stable, Changed }
+
+// All fields consumed by Packs, the outline and sibling ordering. A change
+// to filter membership or sort order is checked separately by the view.
+fn Saved.same_layout(a: Saved, b: Saved) -> bool {
+    (a.state == .Checking) == (b.state == .Checking) && (a.recheck == 0) == (b.recheck == 0) &&
+        a.name == b.name && a.collection == b.collection && a.known_parts == b.known_parts &&
+        a.ancestor == b.ancestor && a.group == b.group && a.listing == b.listing
 }
 
 fn saved_link(mut vault: Vault, id: u64, link: str, reason: str) -> Saved needs { Crypto, Keys } fails { Fault } {
@@ -286,11 +335,24 @@ priv fn checking_toast(repeated: u64, detail: str) -> ImportToast needs { std.sy
 }
 
 fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64) needs { Library } fails { Fault } {
+    s.submit_links(bus, db, mut vault, text, review, replaces, "")?
+}
+
+// The clicked row determines the scope. A child can be missing at the
+// same time as the containing share has a temporary error. Neither a
+// retry timer nor an error message authorizes replacing its siblings.
+fn Session.submit_links(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: str, review: bool, replaces: u64, whole: str) needs { Library } fails { Fault } {
     if text.len() > 4194304 { fail fault("Paste up to 4 MB of text at once") }
     let links = moro.links(text)
     if links.is_empty() { fail fault("Paste one or more HTTP, MEGA or Snahp links") }
     if replaces != 0 && links.len() != 1 { fail fault("Choose one replacement link") }
     if links.len() > MAX_ROWS { fail fault("Paste up to 20,000 links at once") }
+    if replaces != 0 {
+        let valid = for e in s.q.stash {
+            if e.id == replaces && e.state != .Checking && (whole.is_empty() || (e.shared() && e.listing == whole)) { break true }
+        } else { false }
+        if !valid { fail fault("This bookmark changed. Select it again in Stash.") }
+    }
     let batch = s.q.next()
     let fresh: Vec<Saved> = Vec.new()
     let pending: Map<str, u64> = Map.new()
@@ -321,15 +383,7 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
         }
         let entry = saved_link(mut vault, batch + fresh.len(), link, "")?
         entry.replaces = replaces
-        if replaces != 0 {
-            for original in s.q.stash {
-                if original.id != replaces { continue }
-                if original.failed_share() || (original.shared() && original.retry_at != 0) {
-                    entry.replace_listing = original.listing.clone()
-                }
-                break
-            }
-        }
+        entry.replace_listing = whole.clone()
         entry.batch = batch
         fresh.push(move entry)
     }
@@ -339,18 +393,31 @@ fn Session.inspect(mut s: Session, bus: Bus, db: Store, mut vault: Vault, text: 
     s.q.keep_proposals(claimed, mut edits, mut fresh)
     if !fresh.is_empty() { s.q.edit_stash(db, edits, move fresh)? }
     if only_pending {
-        let e = s.q.stash[duplicate]
+        let e = s.q.stash[duplicate].clone()
         let checking: u64 = 0
         for other in s.q.stash {
             if other.state == .Checking && other.batch == e.batch { checking += 1 }
         }
         // Only reuse a pending review if the request covers that
         // entire batch. A subset must not select unrelated files.
-        let exact = !mixed && checking == repeated && replaces == 0 &&
-            (s.scanning != e.batch || checking == s.dispatched.len())
+        let complete = !mixed && checking == repeated && (s.scanning != e.batch || checking == s.dispatched.len())
+        // One independent pending link can also fulfill a replacement.
+        // Narrower requests must never inherit an unrelated batch's output.
+        let joins = replaces != 0 && complete && checking == 1 && e.replaces == 0 && e.overlap.is_empty()
+        if joins {
+            let shared = e.clone()
+            shared.replaces = replaces
+            shared.replace_listing = whole.clone()
+            shared.also_saved = true
+            let replace: Set<u64> = Set.new()
+            let _ = replace.insert(e.id)
+            s.q.edit_stash(db, replace, [shared])?
+        }
+        let exact = complete && (replaces == 0 || joins)
         if exact && review { let _ = s.reviews.insert(e.batch) }
         if exact { s.paste_batch = e.batch }
-        let detail = if replaces != 0 { "Original link kept" }
+        let detail = if joins { "Checking the replacement" }
+            else if replaces != 0 { "Original link kept" }
             else if review && exact { "Review will open when ready" }
             else { "See the results in Stash" }
         let existing = e.id
@@ -435,6 +502,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let rechecking = false
     let overlap: Set<str> = Set.new()
     let inputs: Set<str> = Set.new()
+    let omitted: Set<str> = Set.new()
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
     for i in 0..s.q.stash.len() {
         let entry = s.q.stash[i]
@@ -445,6 +513,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             provisional = entry.provisional()
             rechecking = entry.recheck != 0
             if entry.replaces == 0 { let _ = inputs.insert_str_view(entry.fingerprint) }
+            for child in entry.omitted { let _ = omitted.insert("${entry.fingerprint}/$child") }
             for input in entry.overlap {
                 let _ = overlap.insert_str_view(input)
                 let _ = inputs.insert_str_view(input)
@@ -457,6 +526,15 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
     }
     if drop.is_empty() { batch.items.clear(); return }
+    if !omitted.is_empty() {
+        let eligible: Vec<Item> = Vec.new()
+        for item in batch.items {
+            let tag = fingerprint(item.source)
+            if !known.contains(tag) && omitted.contains("${item.listing_key()}/$tag") { continue }
+            eligible.push(item.clone())
+        }
+        batch.items = move eligible
+    }
     let listings: Set<str> = Set.new()
     if rechecking {
         if drop.len() < s.dispatched.len() { batch.keep_active_files(inputs) }
@@ -708,7 +786,10 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         if target == id { id += 1 }
     }
     if replayed { batch.items.truncate(submitted) }
-    if replacement != 0 && !batch.items.is_empty() && batch.failed.is_empty() {
+    let replace_ok = replacement != 0 && (first_new != 0 || existing_bookmark != 0) &&
+        !batch.items.is_empty() && batch.failed.is_empty()
+    let inherit: Map<str, Card> = Map.new()
+    if replace_ok {
         let _ = drop.insert(replacement)
         // A recovery command replaces the exact listing which owned
         // the menu. A single missing child in a live folder stays local.
@@ -718,8 +799,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             }
         }
         s.q.retire_rechecks(mut drop)
+        inherit = s.q.replacement_card(replacement, replacing, fresh)
+    } else if replacement != 0 && batch.items.len() > 0 && batch.failed.is_empty() {
+        // A link already consumed by Downloads supplied no new bookmark.
+        let _ = drop.remove(replacement)
     }
-    s.q.edit_library(db, drop, move fresh, Map.new(), volumes)?
+    s.q.edit_library(db, drop, move fresh, inherit, volumes)?
     if rechecking {
         for key in returned.items_view() { let _ = s.availability.returned.insert(key) }
         s.availability.finished += inputs.len()
@@ -739,13 +824,15 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if downloads { s.feedback("Already in Downloads", existing_job, false) }
     else { s.feedback("", target, true) }
     s.toast = summary.toast(downloads, !listings.is_empty(), batch.failed)
-    if replacement != 0 && !batch.items.is_empty() && batch.failed.is_empty() {
+    if replace_ok {
         s.toast.title = "Link replaced"
         s.toast.detail = "${files_text(batch.items.len())} available"
         s.availability.summary = "Link replaced   ·   ${s.toast.detail}"
         s.availability.updated = checked_at
         s.availability.deselected = 0
         s.availability.returned.clear()
+    } else if replacement != 0 && downloads && batch.failed.is_empty() {
+        s.toast.detail = "Already in Downloads · Original link kept"
     } else if refresh && batch.failed.is_empty() {
         s.toast.title = "Share refreshed"
         s.toast.detail = "$added added · $missing removed · $downloaded downloaded"
@@ -794,7 +881,10 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
         s.paste_batch = 0
     }
     s.scanning = 0
-    if review && !batch.items.is_empty() { s.result = .Some(move batch) }
+    if review && !batch.items.is_empty() {
+        batch.guard_parts(s.q)
+        s.result = .Some(move batch)
+    }
 }
 
 // The listing digest includes the exact link, key and subtree. Even an
@@ -817,7 +907,17 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
     let drop: Set<u64> = Set.new()
     let interrupt = false
     let keep: Vec<Saved> = Vec.new()
-    let gone = if s.check_pending || s.checks_held { s.q.removed_listings(ids) } else { Set.new() }
+    let pending = for e in s.q.stash { if e.state == .Checking { break true } } else { false }
+    let gone = if pending { s.q.removed_listings(ids) } else { Set.new() }
+    let omitted: Map<str, Vec<str>> = Map.new()
+    if pending {
+        for entry in s.q.stash {
+            if !ids.contains(entry.id) || entry.listing.is_empty() || gone.contains(entry.listing) { continue }
+            let members = omitted.remove(entry.listing) ?? Vec.new()
+            members.push(entry.fingerprint.clone())
+            omitted.insert(entry.listing.clone(), move members)
+        }
+    }
     for entry in s.q.stash {
         // Retire a refresh with the last bookmark in the same commit.
         // A separately pasted link survives removal of its old owner.
@@ -831,7 +931,15 @@ fn Session.unstash(mut s: Session, bus: Bus, db: Store, ids: Set<u64>) needs { S
         let dependent = entry.state == .Checking && (if entry.provisional() {
             ids.contains(entry.replaces)
         } else { gone.contains(entry.fingerprint) })
-        if !dependent && !ids.contains(entry.id) { continue }
+        if !dependent && !ids.contains(entry.id) {
+            if entry.state == .Checking && entry.recheck == 0 && omitted.get_view_str(entry.fingerprint) is .Some(members) {
+                let pending = entry.clone()
+                for member in members { pending.omitted.push(member.clone()) }
+                let _ = drop.insert(entry.id)
+                keep.push(move pending)
+            }
+            continue
+        }
         let _ = drop.insert(entry.id)
         if s.checks(entry) { interrupt = true }
         if !dependent { removed.push(entry.clone()) }

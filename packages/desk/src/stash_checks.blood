@@ -127,6 +127,7 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
         s.unstash(bus, db, removed)?
         s.scan_done(bus, db, mut vault, move initial)
     }
+    if mode == "reverse" { s.inspect(bus, db, mut vault, choice, false, 0)? }
     s.inspect(bus, db, mut vault, choice, false, owner)?
     let mixed = mode == "mixed"
     if mixed {
@@ -139,7 +140,7 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
         s.inspect(bus, db, mut vault, "$choice\n$extra", false, 0)?
     }
     else if mode == "undo" { s.restore(db)? }
-    else if mode != "competing" { s.inspect(bus, db, mut vault, choice, mode == "success", 0)? }
+    else if mode != "competing" && mode != "reverse" { s.inspect(bus, db, mut vault, choice, mode == "success", 0)? }
     assert bus.tools.len() == 1
     let response = mock_listing(bus)?
     assert response.items.len() == 1 && response.items[0].source.url == choice
@@ -192,6 +193,11 @@ fn check_shared_replacement(path: str, mode: str) needs { Library, Work } fails 
     }
     let final = db.load(path)?
     assert final.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    if mode == "reverse" {
+        assert final.stash.len() == 1 && final.stash[0].state == .Ready && s.result.is_none()
+        assert vault.open(final.stash[0].id, final.stash[0].sealed)?.url == choice
+        return
+    }
     if mode == "success" {
         assert final.stash.len() == 1 && final.stash[0].state == .Ready
         let .Some(sheet) = s.result else { fail fault("Missing saved replacement review") }
@@ -516,6 +522,47 @@ fn check_repeat_cancel(path: str) needs { Library, Work } fails { Fault } {
     assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// A failed refresh can give a missing child a retry time. Replacing the
+// child must not remove other bookmarks or their organizer preferences.
+fn check_replace_member(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/replace-member.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let link = "https://mega.nz/folder/Folder01#AAAAAAAAAAAAAAAAAAAAAA"
+    let one = Item { name: "One.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder01", key: "OldKeyOnlyForTests" } }
+    let two = one.clone()
+    two.source.id = "File0002"
+    two.name = "Two.png"
+    fixture_listing(mut s, bus, db, mut vault, link, [one.clone(), two.clone()])?
+    let missing = s.q.stash[0].id
+    let sibling = s.q.stash[1].id
+    s.q.organize(db, s.q.stash[0].token(), "My prints", "Art", true)?
+    fixture_listing(mut s, bus, db, mut vault, link, [two.clone()])?
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(missing)
+    assert s.recheck(bus, db, mut vault, ids)?.queued == 1
+    assert next_reference(bus)? == link
+    let failed = Batch { items: Vec.new(), errors: Vec.new() }
+    failed.miss(link, "Try again later")
+    s.scan_done(bus, db, mut vault, move failed)
+    assert s.q.stash[0].state == .Blocked && s.q.stash[0].retry_at != 0 && s.q.stash[1].state == .Ready
+    let new = "https://example.net/replacement.png"
+    s.inspect(bus, db, mut vault, new, false, missing)?
+    assert next_reference(bus)? == new
+    let file = Item { name: "replacement.png", host: "example.net", source: Source { url: new.clone() } }
+    s.scan_done(bus, db, mut vault, Batch { items: [file], errors: Vec.new() })
+    let saved = db.load(path)?
+    assert saved.stash.len() == 2 && saved.stash[0].id == sibling && saved.stash[0].state == .Ready
+    assert saved.card(saved.stash[0]).title == "My prints" && saved.card(saved.stash[0]).pinned
+    assert saved.stash[1].name == "replacement.png" && !saved.card(saved.stash[1]).pinned
+    assert saved.jobs.is_empty() && bus.jobs.len() == 0
+}
+
 // A refresh temporarily has its own Checking row. A late reply cannot
 // bring back a removed share. Undo restores only the original bookmarks.
 fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
@@ -572,7 +619,7 @@ fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
     let _ = partial.insert(one)
     s.unstash(bus, db, partial)?
     assert !bus.stopped(0) && s.scanning != 0
-    s.scan_done(bus, db, mut vault, Batch { items: [second.clone()], errors: Vec.new() })
+    s.scan_done(bus, db, mut vault, Batch { items: [first.clone(), second.clone()], errors: Vec.new() })
     assert s.q.stash.len() == 1 && s.q.stash[0].id == two && s.q.stash[0].state == .Ready
     s.restore(db)?
 
@@ -1000,13 +1047,14 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_waiting_set(path)?
     check_dispatch_undo(path, false)?
     check_dispatch_undo(path, true)?
-    for mode in ["mixed", "single", "restart", "cancel", "stop", "remove", "success", "undo", "restore-both", "competing"] {
+    for mode in ["mixed", "single", "restart", "cancel", "stop", "remove", "success", "reverse", "undo", "restore-both", "competing"] {
         check_shared_replacement(path, mode)?
     }
     check_overlapping_pastes(path)?
     check_retry_undo(path)?
     check_inspection_edits(path)?
     check_repeat_cancel(path)?
+    check_replace_member(path)?
     check_remove_refresh(path)?
     check_share_refresh(path)?
     check_retry_owner(path)?

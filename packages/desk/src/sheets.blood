@@ -65,6 +65,7 @@ struct Sheet {
     label: str = ""
     start: u64 = std.u64.MAX
     retry: u64 = 0
+    replace_listing: str = ""
     review_after: bool = true
 }
 

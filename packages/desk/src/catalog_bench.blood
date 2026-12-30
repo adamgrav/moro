@@ -62,3 +62,63 @@ fn measure_catalog(rounds: u64) needs { std.sys.Clock, std.sys.Stdio } fails { F
         for pins in [0u64, 10, 100] { catalog_sample(MAX_ROWS, direct, pins, rounds) }
     }
 }
+
+// Profile a worst-case pass of many distinct one-file folders, including
+// the SQLite commit. Keep origin latency out of the owner-thread timings.
+fn measure_refresh(folder: str, count: u64) needs { Library, std.sys.Stdio } fails { Fault } {
+    let db = Store.open("$folder/saved-$count.sqlite")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(folder)?, Decoder { bin: "", profile: "" })
+    assert s.q.stash.is_empty() && s.q.jobs.is_empty()
+    let list = List { scroll: 0, doc: 0, cells: Vec.new(), indices: Vec.new(), counts: Vec.new(), stash: true }
+    let pending = Vec.new<Saved>()
+    let indices = Vec.new<u64>()
+    for i in 0..count {
+        let handle = "D${1000000 + i}"
+        let url = "https://mega.nz/folder/$handle#AAAAAAAAAAAAAAAAAAAAAA"
+        let source = Source { id: "F${1000000 + i}", folder: handle, key: "Test", url: url.clone() }
+        pending.push(Saved { id: i + 1, batch: i + 1, state: .Ready, sealed: vault.seal(i + 1, source)?,
+            group: "Library/Set $i", fingerprint: fingerprint(source), size: 1301, name: "One.png",
+            host: "mega.nz", collection: digest(source.folder), listing: digest(url) })
+        if i < CHECK_WINDOW { indices.push(i) }
+    }
+    s.q.edit_stash(db, Set.new(), move pending)?
+    let started = std.sys.Clock.now()
+    s.availability.plan_scope(s.q, indices, seconds(), true, "", .Members)
+    s.tick(bus, db, mut vault)?
+    let plan = (std.sys.Clock.now() - started) / 1000
+    list.refresh(s.q)
+    s.q.stash_layout = .None
+    let checks = Vec.new<u64>()
+    let outlines = Vec.new<u64>()
+    for i in indices {
+        let url = next_reference(bus)?
+        let handle = "D${1000000 + i}"
+        assert url.contains(handle)
+        let renamed = i % 12 == 6
+        let name = if renamed { "Two.png" } else { "One.png" }
+        let item = Item { name: name.clone(), host: "mega.nz", size: 1302, path: "Library/Set $i", refresh: url.clone(),
+            source: Source { id: "F${1000000 + i}", folder: handle, key: "Test" } }
+        let start = std.sys.Clock.now()
+        s.scan_done(bus, db, mut vault, Batch { items: [item], errors: Vec.new() })
+        s.tick(bus, db, mut vault)?
+        let end = std.sys.Clock.now()
+        assert (s.q.stash_layout == .Changed) == renamed
+        list.update_outline(s.q, s.q.stash_layout == .Stable)
+        s.q.stash_layout = .None
+        checks.push((end - start) / 1000)
+        outlines.push((std.sys.Clock.now() - end) / 1000)
+        assert s.q.stash[i].name == name && s.q.stash[i].size == 1302 && s.q.stash[i].id == i + 1 && list.imports == count
+    }
+    checks.sort()
+    outlines.sort()
+    assert db.load(folder)?.stash.len() == count && s.availability.finished == CHECK_WINDOW
+    assert s.q.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+    let median = CHECK_WINDOW / 2
+    let p95 = (CHECK_WINDOW * 95 - 1) / 100
+    std.sys.Stdio.eprintln("availability $count replies $CHECK_WINDOW plan_us $plan commit_us ${checks[median]} p95_us ${checks[p95]} outline_us ${outlines[median]} p95_us ${outlines[p95]}")
+}

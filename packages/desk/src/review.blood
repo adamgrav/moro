@@ -23,10 +23,33 @@ fn Sheet.group_parts(mut p: Sheet, batch: Batch) -> bool {
     found
 }
 
+fn Item.eligible(item: Item) -> bool { !item.listed && !item.incomplete }
+
+// The review sheet is an independent selection, but an archive known to
+// be missing a part cannot be repaired by filtering or re-pasting a subset.
+fn Batch.guard_parts(mut batch: Batch, q: Queue) {
+    let volumes = for item in batch.items {
+        if item.saved_id != 0 && moro.volume(item.name).is_some() { break true }
+    } else { false }
+    if !volumes { return }
+    let started = StartedParts {}
+    let gaps = q.part_gaps(mut started)
+    if gaps.is_empty() { return }
+    let held = Set.new<u64>()
+    for i in gaps.keys_view() { let _ = held.insert(q.stash[i].id) }
+    for item in mut batch.items { item.incomplete = held.contains(item.saved_id) }
+}
+
 fn review_sheet(t: Theme, batch: Batch, path: str, remember: bool) -> Sheet needs { Mac } {
     let available: u64 = 0
-    for item in batch.items { if !item.listed { available += 1 } }
-    let message = if available == 0 {
+    let incomplete = false
+    for item in batch.items {
+        if item.eligible() { available += 1 }
+        if item.incomplete { incomplete = true }
+    }
+    let message = if incomplete {
+        "Incomplete archives stay in Stash until all missing parts are available."
+    } else if available == 0 {
         "Already in your list. To download a file again, remove its existing row first."
     } else if batch.errors.is_empty() {
         "Saved in Stash. Start any selection now or keep the whole import for later."
@@ -98,7 +121,7 @@ fn Sheet.totals(mut p: Sheet, batch: Batch) needs { Mac } {
     if p.parts != 0 {
         p.extra.clear()
         for i in 0..p.keep.len() {
-            if !p.keep[i] && !batch.items[i].listed && p.families[i] != 0 && included[p.families[i]] { p.extra.push(i) }
+            if !p.keep[i] && batch.items[i].eligible() && p.families[i] != 0 && included[p.families[i]] { p.extra.push(i) }
         }
         let count = p.extra.len()
         set(p.parts, c"setHidden:", if count == 0 { 1 } else { 0 })
@@ -169,8 +192,10 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
         let count: u64 = 0
         let picked: u64 = 0
         let indices = row_indices(branch)
+        let gap = false
         for i in indices {
-            if batch.items[i].listed { continue }
+            if batch.items[i].incomplete { gap = true }
+            if !batch.items[i].eligible() { continue }
             count += 1
             if p.keep[i] { picked += 1 }
             bytes += std.num.min(batch.items[i].size, std.u64.MAX - bytes)
@@ -195,7 +220,7 @@ fn Sheet.render(mut p: Sheet, batch: Batch, t: Theme) needs { Mac } {
             seen.title(!query.is_empty())
         } else if folder { files_text(indices.len()) } else if item.downloaded { "Downloaded" } else { host_name(item.host) }
         caption(v, frame(417.0, 9.0, 78.0, 18.0), contents, 11.5, 0.02, t.dim)
-        let amount = if count == 0 { "Already listed" } else { size_label(bytes, unknown) }
+        let amount = if gap && count == 0 { "Incomplete" } else if count == 0 { "Already listed" } else { size_label(bytes, unknown) }
         align(v, frame(496.0, 9.0, 92.0, 18.0), amount, 12.0, 0.11, t.dim, 1)
         let _ = box(v, frame(left + 22.0, ROW_H - 1.0, 574.0 - left, 1.0), t.rule, 0.0)
         if count > 0 { hit(v, frame(left + 49.0, 0.0, 544.0 - left, ROW_H), CHOOSE + slot, "Toggle $name") }
@@ -213,13 +238,13 @@ fn Sheet.choose(mut p: Sheet, batch: Batch, action: u64, t: Theme) needs { Mac }
         let branch = p.tree.rows[p.row[action - CHOOSE]]
         let members = row_indices(branch)
         let all = for i in members {
-            if !batch.items[i].listed && !p.keep[i] { break false }
+            if batch.items[i].eligible() && !p.keep[i] { break false }
         } else { true }
-        for i in members { p.keep[i] = !batch.items[i].listed && !all }
+        for i in members { p.keep[i] = batch.items[i].eligible() && !all }
     } else if action == SELECT_PARTS {
         for i in p.extra { p.keep[i] = true }
     } else if action == SELECT_ALL || action == SELECT_NONE {
-        for i in p.matches { p.keep[i] = !batch.items[i].listed && action == SELECT_ALL }
+        for i in p.matches { p.keep[i] = batch.items[i].eligible() && action == SELECT_ALL }
     } else { return }
     p.totals(batch)
     p.start = std.u64.MAX
@@ -231,7 +256,7 @@ fn Sheet.chosen(p: Sheet, batch: Batch) -> Vec<Item> {
     let counts = Vec.filled<u64>(p.keep.len() + 1, 0)
     for group in p.families { counts[group] += 1 }
     for i in 0..batch.items.len() {
-        if !p.keep[i] { continue }
+        if !p.keep[i] || !batch.items[i].eligible() { continue }
         let item = batch.items[i].clone()
         // Only a shared folder has a stable identity across separate pastes.
         if p.families[i] != 0 {

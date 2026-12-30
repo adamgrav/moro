@@ -67,6 +67,16 @@ An authoritative listing can mark a missing child unavailable. A timeout keeps t
 
 Downloads can proceed during a refresh. If an earlier volume has moved to Downloads, the same transaction updates that job’s confirmed count and the saved listings. A rollback leaves both sides untouched. Extraction of a direct multipart candidate waits while another file in that import is being checked. Stash edits re-evaluate the hold, including a canceled check. A restart rebuilds it from the stored pending extraction and outstanding checks. Once a missing part is confirmed, the normal missing-parts flow applies. No check can authorize a download of the remaining files.
 
+### Replacing a bookmark
+
+The selected row determines the replacement scope. A child remains independent even when an entire folder has a temporary error. A whole-share replacement carries a pin, title and chosen folder to a single new import without overwriting existing preferences. A pending, separately pasted link can also fulfill a replacement for that exact link. A late reply cannot reinstate a file removed while Find New Files was running.
+
+A known gap in a multipart set also applies in immediate review. Choosing only some parts of an intact set is still allowed. Extraction requires a complete set in the same folder.
+
+### Refresh cost
+
+`just bench-checks` times a window of 96 one-file folders, including an actual SQLite update, followed by the outline update. Every twelfth reply changes a name. The remaining replies update metadata without changing the order. The benchmark excludes network and AppKit drawing time. In three alternating pairs on the same Mac with Blood 0.0.28, the median of run medians at 20,000 items went from 4.10 to 3.11 ms for the commit and from 16.99 to 6.69 ms for the outline. Renames still rebuild the tree. The 95th percentile for the revised outline was around 17 ms. These are local observations, not timing guarantees.
+
 ## Check the changes
 
 Run in `nix develop` on Apple Silicon. The portable core also runs on Linux. See the [validation record](validation.md) for what the fixtures cannot prove.

@@ -12,10 +12,14 @@ fn Queue.available_parts(q: Queue, i: u64) -> Set<u64> {
     let key = volume_key(job.collection, job.group, job.name)
     if key.is_empty() { return ids }
     let taken: Set<u64> = Set.new()
+    let needed = job.known_parts
     for other in q.jobs {
         if !family(job, other) { continue }
         if other.expansion.is_some() || !other.extracted.is_empty() || other.trashed || other.holding.is_some() { return ids }
-        if moro.volume(other.name) is .Some(v) { let _ = taken.insert(v.number) }
+        if moro.volume(other.name) is .Some(v) {
+            needed = std.num.max(needed, std.num.max(v.number, other.known_parts))
+            if !other.original_missing && !other.removing { let _ = taken.insert(v.number) }
+        }
     }
     let listed = q.in_downloads()
     let candidates: Map<u64, u64> = Map.new()
@@ -23,11 +27,13 @@ fn Queue.available_parts(q: Queue, i: u64) -> Set<u64> {
         if e.state != .Ready || e.collection != job.collection || e.group != job.group || listed.contains(e.fingerprint) { continue }
         if key != volume_key(e.collection, e.group, e.name) { continue }
         let .Some(v) = moro.volume(e.name) else { continue }
+        needed = std.num.max(needed, std.num.max(v.number, e.known_parts))
         if taken.contains(v.number) { continue }
         if candidates.contains(v.number) { candidates.insert(v.number, 0) }
         else { candidates.insert(v.number, e.id) }
     }
     for id in candidates.values_view() { if id != 0 { let _ = ids.insert(id) } }
+    if taken.len() + ids.len() < needed { ids.clear() }
     ids
 }
 

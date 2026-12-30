@@ -257,6 +257,7 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
             if pass == 0 && (i == 68 || i == 70) { assert entry.known_parts == 1 }
             else if i < 2 || i >= 70 { assert entry.known_parts == 2 }
             if i == 17 { assert entry.name == "Renamed.txt" }
+            if i == 33 { assert entry.name == "Now-a-file.png" }
             if i == 5 || i == 41 || i == 65 { assert entry.known_parts == 3 }
             if i == 11 || i == 42 || i == 30 { assert entry.known_parts == 1 }
             if i == 63 || i == 64 { assert entry.known_parts == 2 }

@@ -63,6 +63,13 @@ fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
     s.availability.plan(s.q, [101, 100, 101], seconds(), false, "")
     assert s.availability.total == 103 && s.availability.order[0] == s.q.stash[101].listing
     assert s.availability.order[1] == s.q.stash[100].listing
+    db.run(c"CREATE TRIGGER reject_refresh BEFORE INSERT ON stash BEGIN SELECT RAISE(ABORT,'storage test'); END;")?
+    s.tick(bus, db, mut vault)?
+    assert s.blocked() && db.load(path)?.stash.len() == 103 && bus.tools.len() == 0
+    db.run(c"DROP TRIGGER reject_refresh")?
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && s.availability.error.is_empty() && s.availability.order.len() == 103
     let seen: Set<str> = Set.new()
     for part in 0..4 {
         s.tick(bus, db, mut vault)?
@@ -83,6 +90,12 @@ fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
     let after = db.load(path)?
     assert after.stash.len() == 103 && after.jobs.is_empty() && seen.len() == 103 && s.availability.finished == 103
     for e in after.stash { assert e.state == .Ready && e.misses == 1 && e.retry_at > seconds() }
+    let retry = after.stash[0].clone()
+    for delay in [900u64, 3600, CHECK_AGE, CHECK_AGE] {
+        let then = retry.retry_at
+        retry.delay_check(db.clock, then)
+        assert !retry.due(then + delay - 1) && retry.due(then + delay)
+    }
     let not_yet = Availability {}
     not_yet.plan(after, [92], seconds(), false, "")
     assert not_yet.order.is_empty()

@@ -108,8 +108,12 @@ struct Inventory {
 }
 
 fn List.inventory(mut list: List, q: Queue) {
-    list.gaps.clear()
     list.started = StartedParts {}
+    list.gaps = q.part_gaps(mut list.started)
+}
+
+fn Queue.part_gaps(q: Queue, mut started: StartedParts) -> Map<u64, PartGap> {
+    let gaps: Map<u64, PartGap> = Map.new()
     let sets = Packs {}
     for i in 0..q.stash.len() {
         let e = q.stash[i]
@@ -117,8 +121,8 @@ fn List.inventory(mut list: List, q: Queue) {
             sets.record(i, e.name, e.collection, e.group, e.known_parts, Location {})
         }
     }
-    if sets.volumes.is_empty() { return }
-    list.started.collect(q)
+    if sets.volumes.is_empty() { return gaps }
+    started.collect(q)
     let families: Vec<Inventory> = Vec.new()
     let keys: Map<str, u64> = Map.new()
     for i in sets.volumes.keys_view() {
@@ -128,7 +132,7 @@ fn List.inventory(mut list: List, q: Queue) {
         if index == families.len() {
             keys.insert(v.identity.clone(), index)
             let family = Inventory {}
-            list.started.include(e, mut family.seen)
+            started.include(e, mut family.seen)
             families.push(move family)
         }
         families[index].seen.expected = std.num.max(families[index].seen.expected, std.num.max(e.known_parts, v.number))
@@ -144,6 +148,7 @@ fn List.inventory(mut list: List, q: Queue) {
         }
         if n <= distinct.len() { continue }
         let gap = PartGap { expected: n, missing: n - distinct.len() }
-        for i in family.members { list.gaps.insert(i, gap) }
+        for i in family.members { gaps.insert(i, gap) }
     }
+    gaps
 }

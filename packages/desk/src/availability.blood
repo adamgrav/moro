@@ -201,8 +201,10 @@ fn Window.refresh_stash(ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
 
 fn Session.continue_checks(mut s: Session, bus: Bus, db: Store, mut vault: Vault, interactive: bool) needs { Library } fails { Fault } {
     s.more_checks(bus, db, mut vault, interactive) catch { Fault { message, journal, .. } => {
-        s.availability.planned.clear()
-        s.availability.order.clear()
+        if !journal {
+            s.availability.planned.clear()
+            s.availability.order.clear()
+        }
         s.availability.error = message.clone()
         s.q.stash_changed = true
         s.changed = true

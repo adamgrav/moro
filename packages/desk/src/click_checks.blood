@@ -627,6 +627,8 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     defer Bus.free(move bus)
     if mode == "denied-refresh" {
         denied_refresh(mut ui, mut s, bus, db, mut vault)?
+    } else if mode.starts_with("locked-") {
+        unlock_refresh(mut ui, mut s, bus, db, mut vault, mode == "locked-restored")?
     } else if mode == "availability" {
         availability_walk(mut ui, mut s, bus, db, mut vault, folder)?
     } else {

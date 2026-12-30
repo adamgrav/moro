@@ -6,7 +6,12 @@
 int moro_link_key(int ephemeral, int create, unsigned char *out, size_t n) {
     (void)ephemeral;
     if (getenv("MORO_TEST_SILENT_ONLY") != NULL && create != -1) abort();
-    (void)out;
-    (void)n;
+    if (getenv("MORO_TEST_LOCKED") != NULL && create != -1) {
+        // This fixture has a pre-existing, all-zero, synthetic item.
+        static unsigned opened;
+        if (create || !ephemeral || ++opened != 1 || n != 32 || !out) abort();
+        for (size_t i = 0; i < n; ++i) out[i] = 0;
+        return 0;
+    }
     return -128; // errSecUserCanceled
 }

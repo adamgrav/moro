@@ -129,6 +129,12 @@ bench-stash rounds="15": native
     blood build desk.rig.main --release -o .work/catalog-test
     .work/catalog-test http://127.0.0.1:0 .work catalog {{quote(rounds)}}
 
+# One full check window of independent folders at two library sizes.
+bench-checks: native
+    mkdir -p .work
+    blood build desk.rig.main --release -o .work/catalog-test
+    python3 -B -c 'import tempfile, subprocess; tmp = tempfile.TemporaryDirectory(); subprocess.run([".work/catalog-test", "http://127.0.0.1:0", tmp.name, "bench-refresh"], check=True); tmp.cleanup()'
+
 # Local-only performance samples. No personal queues or Keychain entries.
 bench: native
     mkdir -p .work

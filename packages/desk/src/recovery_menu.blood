@@ -33,10 +33,12 @@ fn RecoveryMenu.draw(m: RecoveryMenu, t: Theme) needs { Mac } {
         let tint = if active { 0xffffffu64 } else { t.ink }
         if active { let _ = box(panel, r, 0x226bdd, 5.0) }
         if i == 0 { symbol(panel, frame(13.0, y, 17.0, 25.0), "arrow.clockwise", 12.0, 0.1, tint) }
-        caption(panel, frame(39.0, y + 5.0, if i == 1 { 120.0 } else { 170.0 }, 19.0), labels[i], 13.0,
+        let name = label(panel, frame(39.0, y + 5.0, if i == 1 { 120.0 } else { 170.0 }, 19.0), labels[i], 13.0,
             if active { 0.12 } else { 0.1 }, tint)
+        set(name, c"setAccessibilityElement:", 0)
         if i == 1 { align(panel, frame(160.0, y + 5.0, 44.0, 19.0), "⌘R", 13.0, 0.1, if active { tint } else { t.dim }, 1) }
-        hit(panel, r, recovery_action(i), labels[i])
+        let control = button(panel, r, recovery_action(i), labels[i], true)
+        set(control, c"setAccessibilitySelected:", if active { 1 } else { 0 })
     }
     let _ = box(panel, frame(11.0, 56.0, 196.0, 1.0), t.rule, 0.0)
 }
@@ -96,9 +98,13 @@ fn Window.recovery_mouse(mut ui: Window, event: u64, kind: u64) -> bool needs { 
 
 fn Window.recovery_target(ui: Window, q: Queue) -> Option<u64> {
     if !ui.list.stash { return .None }
-    for i in ui.list.tree.visible {
+    for pos in 0..ui.list.tree.visible.len() {
+        let i = ui.list.tree.visible[pos]
         let row = ui.list.tree.rows[i]
-        if row.key == ui.recovery.key && q.stash[row.index].id == ui.recovery.id { return .Some(i) }
+        if row.key != ui.recovery.key || q.stash[row.index].id != ui.recovery.id { continue }
+        let y = std.f64.min(TOP + pos.to_f64() * HEIGHT - ui.list.y + 35.0, ui.height - 125.0)
+        if y != ui.recovery.y { return .None }
+        return .Some(i)
     }
     .None
 }

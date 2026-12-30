@@ -484,7 +484,7 @@ fn List.rows(mut list: List, s: Session, t: Theme, w: f64, h: f64) needs { Mac, 
             let entry = s.q.stash[i]
             listing_path(entry.ancestor, entry.group)
         } else { "" }
-        if list.stash { token.push("/${badge.glyph}/${badge.button}/${badge.disabled}") }
+        if list.stash { token.push("/${badge.glyph}/${badge.button}/${badge.disabled}/${badge.shade}/${badge.muted}/${st.share_issue}") }
         if !path.is_empty() { token.push("/"); token.push(path) }
         let moved = list.cells[slot].position != pos
         list.cells[slot].index = index
@@ -520,7 +520,8 @@ fn Window.show(mut ui: Window, mut s: Session) needs { Mac, Graphics, Timer, std
     }
     if s.changed || resize {
         if s.changed || ui.list.counts.is_empty() {
-            ui.list.refresh(s.q)
+            ui.list.update_outline(s.q, s.q.stash_layout == .Stable)
+            s.q.stash_layout = .None
             if ui.list.removed_picks > 0 { s.availability.deselected += ui.list.removed_picks }
         }
         if ui.recovery.panel != 0 && (s.blocked() || ui.sheet.mode != .Closed || ui.recovery_target(s.q).is_none()) { ui.dismiss_recovery() }

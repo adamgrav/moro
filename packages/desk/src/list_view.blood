@@ -411,6 +411,14 @@ fn List.order_stash(mut list: List, q: Queue) {
 fn List.top(list: List) -> f64 { if list.stash { TOP + 2.0 } else { TOP } }
 
 fn List.refresh(mut list: List, q: Queue) {
+    list.update_outline(q, false)
+}
+
+// Retain the folder tree only while the same bookmarks occupy the same
+// slots. Always recalculate selection, filtering, availability and badges.
+fn List.update_outline(mut list: List, q: Queue, unchanged: bool) {
+    let reuse = unchanged && list.stash && list.folded_stash && !list.tree.rows.is_empty()
+    let prior = if reuse { std.mem.replace(mut list.indices, Vec.new()) } else { Vec.new() }
     list.summaries.clear()
     if list.stash != list.folded_stash {
         std.mem.swap(mut list.folded, mut list.other_folded)
@@ -424,18 +432,28 @@ fn List.refresh(mut list: List, q: Queue) {
         else { list.batch.refresh(q, list.indices) }
         if list.batch.ids.is_empty() { list.selected = 0; list.selected_folder = "" }
     }
-    list.tree = moro.Outline {}
+    if reuse {
+        reuse = prior.len() == list.indices.len()
+        if reuse {
+            for i in 0..prior.len() {
+                if prior[i] != list.indices[i] { reuse = false; break }
+            }
+        }
+    }
+    if !reuse { list.tree = moro.Outline {} }
     let packs = Packs {}
     if list.stash {
-        for i in list.indices {
-            let e = q.stash[i]
-            if e.state != .Checking { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
+        if !reuse {
+            for i in list.indices {
+                let e = q.stash[i]
+                if e.state != .Checking { packs.record(i, e.name, e.collection, e.group, e.known_parts, Location {}) }
+            }
+            for i in list.indices {
+                let e = q.stash[i]
+                list.tree.add_item(i, e.scope(), e.group, false, packs.bundle(i))
+            }
+            list.order_stash(q)
         }
-        for i in list.indices {
-            let e = q.stash[i]
-            list.tree.add_item(i, e.scope(), e.group, false, packs.bundle(i))
-        }
-        list.order_stash(q)
         // Seed the closed state once per new root. Never reset a user's
         // open folders on progress updates, searches or tab changes.
         if !list.filtered() {

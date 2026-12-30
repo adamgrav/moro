@@ -146,20 +146,30 @@ fn check_clock_restore(path: str) needs { Library } fails { Fault } {
         q.jobs[0].wait_reason = .Provider
         q.jobs[0].after = 105600
         db.save(q.jobs[0])?
+        let example = Saved { id: 11, name: "One", state: .Ready, sealed: "unused", host: "mega.nz",
+            fingerprint: "key", listing: "share", checked_at: 105000, retry_at: 105240 }
+        q.edit_stash(db, Set.new(), [example])?
     }
     let db = Store.open(file)?
     defer Store.close(move db)
     db.clock = later
     let q = db.load(path)?
     assert q.prefs.mega_after == 109500 && q.prefs.lookup_after == 108900 && q.jobs[0].after == 109200
+    assert q.stash[0].checked_at == 108600 && q.stash[0].retry_at == 108840
     assert q.choose(109199).is_none() && q.choose(109200).is_some()
     db.settings(q.prefs)?
     db.save(q.jobs[0])?
+    let renew: Set<u64> = Set.new()
+    let _ = renew.insert(11)
+    let e = q.stash[0].clone()
+    q.edit_stash(db, renew, [e])?
     db.clock = earlier
     let adjusted = db.load(path)?
+    assert adjusted.stash[0].checked_at == 101400 && adjusted.stash[0].retry_at == 101640
     assert adjusted.prefs.mega_after == 102300 && adjusted.prefs.lookup_after == 101700 && adjusted.jobs[0].after == 102000
     db.clock = other
     let reboot = db.load(path)?
+    assert reboot.stash[0].checked_at == 108600 && reboot.stash[0].retry_at == 108840
     assert reboot.prefs.mega_after == 109500 && reboot.jobs[0].after == 109200
 }
 

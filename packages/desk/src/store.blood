@@ -88,6 +88,7 @@ struct Queue {
     jobs: Vec<Job>
     stash: Vec<Saved> = Vec.new()
     stash_changed: bool = true
+    stash_layout: LayoutEdit = .None
     next_id: u64 = 1
     history: Map<str, u64> = Map.new()
     cards: Map<str, Card> = Map.new()
@@ -229,6 +230,7 @@ fn Store.load(db: Store, destination: str) -> Queue needs { SQL } fails { Fault 
         let id = SQL.number(bookmarks, 0)
         let saved = std.json.decode<Saved>(SQL.string(bookmarks, 1) ?? fail bad) ?? fail bad
         if id <= 0 || saved.id != id.to_u64() { fail bad }
+        saved.checked_at = db.clock.restore(saved.checked_at, saved.checked_stamp)
         saved.retry_at = db.clock.restore(saved.retry_at, saved.retry_stamp)
         q.next_id = std.num.max(q.next_id, saved.id + 1)
         q.stash.push(move saved)

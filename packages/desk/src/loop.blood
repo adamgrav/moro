@@ -6,7 +6,10 @@ fn Window.keyboard(mut ui: Window, s: Session, event: u64) -> bool needs { Mac }
     let cmd = flags & 1048576 != 0
     let repeated = get(event, c"isARepeat") != 0
     if cmd && repeated && (code == 9 || code == 45 || code == 13 || code == 15) { return true }
-    if ui.recovery.panel != 0 { return ui.recovery_key(code, cmd) }
+    if ui.recovery.panel != 0 {
+        if repeated && (code == 36 || code == 76 || code == 49) { return true }
+        return ui.recovery_key(code, cmd)
+    }
     if cmd && code == 15 && flags & (131072 + 262144 + 524288) == 0 && ui.list.stash {
         if ui.sheet.mode == .Closed { send_action(REFRESH_STASH) }
         return true
