@@ -36,6 +36,10 @@ fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
             s.q.prefs.mega_after = seconds() - 1
             db.settings(s.q.prefs)?
         }
+    } else if mode == "grace-restart" {
+        let j = s.q.jobs[0]
+        assert j.phase == .Queued && j.bytes == 1048576 + 311139
+        assert j.path == s.q.path && !j.on_backup && j.backup == s.q.alternative(j.host) && j.backup.is_some()
     } else {
         assert mode == "restart" && s.q.jobs[0].on_backup && s.q.jobs[0].phase == .Paused
         assert s.q.jobs[0].path != s.q.path && s.q.jobs[0].backup.is_none()
@@ -47,6 +51,16 @@ fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
         if std.sys.Clock.now() - start > 64000000000 { fail fault("Automatic path test stalled") }
         s.tick(bus, db, mut vault)?
         let j = s.q.jobs[0]
+        if mode == "grace-quit" && j.phase == .Busy && s.rates.contains(j.id) {
+            if present("${j.stage.dir}/partial") is .Some(stat) && stat.len == 1048576 + 311139 {
+                // Return through the same cancellation and worker joins
+                // as the event loop, with a possible route change pending.
+                let id = j.id
+                s.network(bus, Connection { changed_route: true })
+                assert s.watching.contains(id) && !bus.stopped(id)
+                return
+            }
+        }
         if j.phase != .Busy && j.phase != .Queued {
             assert s.writers.is_empty()
             let persisted = db.load(dir)?
@@ -59,6 +73,8 @@ fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
             if mode == "both" || mode == "specific" || mode == "excluded" || mode == "probe" {
                 assert j.phase == .Paused && j.wait_reason == .Proxy && j.issue.contains("unavailable")
                 if mode == "probe" { assert persisted.prefs.mega_after != 0 && s.q.quota_probe == 0 }
+            } else if mode == "grace-restart" {
+                assert j.phase == .Done && j.failures == 0
             } else if mode == "late-peer" {
                 assert j.phase == .Waiting && (j.server_wait() || (j.failures == 1 && j.wait_reason == .Transport))
             } else if mode == "wait" || mode == "quota" || mode == "tunnel" {

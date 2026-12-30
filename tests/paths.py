@@ -511,6 +511,15 @@ def automatic(binary, timers=False):
 
             launch(mode)
             path = root / "transfer.bin"
+            if mode == "grace-quit":
+                assert not path.exists() and len(s.transfer) == 1
+                s.release.set()
+                launch("grace-restart")
+                assert [(t[0], t[-1]) for t in s.transfer] == [
+                    (primary, None), (primary, f"bytes={MIB + 311139}-")]
+                assert all(t[0] == primary for t in s.handshakes)
+                assert path.read_bytes() == UNEVEN and not list(root.glob(".moro-*"))
+                return
             if mode == "both":
                 assert not path.exists() and not s.handshakes and not s.transfer
                 s.activate_backup()
@@ -536,6 +545,8 @@ def automatic(binary, timers=False):
         return
 
     for primary in ["connect", "socks5h"]:
+        with servers("checkpoint") as s:
+            attempt(s, "grace-quit", primary=primary)
         for case in ["specific", "excluded", "included"]:
             with servers() as s:
                 attempt(s, case, primary=primary, closed=True)
@@ -545,6 +556,7 @@ def automatic(binary, timers=False):
                 attempt(s, "finish", primary=primary)
                 assert s.transfer[1][-1] == f"bytes={PREFIX}-"
                 assert all(t[0] != primary for t in s.transfer[1:])
+    print("Normal quit during a route change kept both primary bindings and resumed at the exact checkpoint")
     with servers("both") as s:
         attempt(s, "both", closed=True)
         assert len(s.transfer) == 1
