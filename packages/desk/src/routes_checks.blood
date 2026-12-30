@@ -30,6 +30,12 @@ fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
         assert s.q.add(db, mut vault, [item])? == 1
         assert s.q.jobs[0].path == rule.primary
         assert s.q.jobs[0].backup.is_some() == rule.includes(s.q.jobs[0].host)
+        if mode == "probe" {
+            // Expiry allows one probe. It does not confirm that the host
+            // has lifted its restriction on this connection.
+            s.q.prefs.mega_after = seconds() - 1
+            db.settings(s.q.prefs)?
+        }
     } else {
         assert mode == "restart" && s.q.jobs[0].on_backup && s.q.jobs[0].phase == .Paused
         assert s.q.jobs[0].path != s.q.path && s.q.jobs[0].backup.is_none()
@@ -50,8 +56,11 @@ fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: 
             let switched = mode == "finish" || mode == "included" || mode == "both" || mode == "restart"
             assert j.path.required() && switched == j.on_backup && switched == (j.path != s.q.path)
             if switched { assert j.backup.is_none() }
-            if mode == "both" || mode == "specific" || mode == "excluded" {
+            if mode == "both" || mode == "specific" || mode == "excluded" || mode == "probe" {
                 assert j.phase == .Paused && j.wait_reason == .Proxy && j.issue.contains("unavailable")
+                if mode == "probe" { assert persisted.prefs.mega_after != 0 && s.q.quota_probe == 0 }
+            } else if mode == "late-peer" {
+                assert j.phase == .Waiting && (j.server_wait() || (j.failures == 1 && j.wait_reason == .Transport))
             } else if mode == "wait" || mode == "quota" || mode == "tunnel" {
                 assert j.phase == .Waiting && j.server_wait() && j.after > seconds() + 55
                 assert (j.wait_reason == .ProxyDelay) == (mode == "tunnel")

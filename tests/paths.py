@@ -560,11 +560,15 @@ def automatic(binary, timers=False):
                 assert s.transfer[-1][1].startswith(f"/storage/{PREFIX // 16 * 16}-")
     print("MEGA opt-in, fresh tickets, verified partial resume, quota, tamper and default isolation passed")
     large = File(20 * MIB + 33, "transfer.bin")
-    for delay in (0, .05):
+    with servers(file=small) as s:
+        attempt(s, "probe", file=small, closed=True)
+        assert not s.handshakes and not s.transfer
+    print("A failed post-quota probe kept the original route until host admission is confirmed")
+    for delay in (0, .05, .40):
         with servers("peer-quota", file=large, delay=delay) as s:
-            attempt(s, "quota", file=large)
+            attempt(s, "late-peer" if delay > .20 else "quota", file=large)
             assert s.peer.is_set() and len([t for t in s.transfer if t[1] == "ticket"]) == 1
-    print("Peer quota arriving with or just after a short first range prevented automatic failover")
+    print("Peer quota or unresolved headers prevented automatic failover after a short first range")
 
 
 def session(binary):

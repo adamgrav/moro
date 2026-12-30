@@ -110,6 +110,21 @@ fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Va
     ui.file_action(mut s, bus, db, mut vault, 0, INFO)?
     assert visible_label(ui.sheet.pane, "SOCKS5 · 1080")
     ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    // A previous proxy can still impose a wait after a manual move to
+    // System connection. Keep that deadline without indicating proxy use.
+    assert state_text(s, s.q.jobs[0], seconds()).starts_with("Proxy")
+    ui.file_action(mut s, bus, db, mut vault, 0, CHANGE_ROUTE)?
+    set(ui.sheet.category, c"selectItemAtIndex:", ui.sheet.connections.len())
+    ui.questions(mut s)
+    assert visible_label(ui.sheet.pane, "own IP")
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    s.control(bus, db, [0], .Pause)?
+    s.control(bus, db, [0], .Resume)?
+    assert s.q.jobs[0].path.kind == .Direct && s.q.jobs[0].after == deadline
+    assert state_text(s, s.q.jobs[0], seconds()).starts_with("Retry in ")
+    let reloaded = Session.new(db.load(".")?, Decoder { bin: "", profile: "" })
+    assert reloaded.q.jobs[0].path.kind == .Direct && reloaded.q.jobs[0].after == deadline
+    assert state_text(reloaded, reloaded.q.jobs[0], seconds()).starts_with("Retry in ")
     s.q.failed(db, 0, Fault { reason: .Transport, retry: true, loss: .Unreachable, message: "Later" })?
     ui.file_action(mut s, bus, db, mut vault, 0, PAUSE_RETRY)?
     assert db.load(".")?.jobs[0].phase == .Paused

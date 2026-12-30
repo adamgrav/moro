@@ -622,7 +622,7 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if after > now && (j.phase == .Waiting || j.phase == .Queued) {
         let interval = moro.interval(after - now)
         if j.host == "mega.nz" && s.q.prefs.mega_after > now { return "Quota · $interval" }
-        if j.wait_reason == .ProxyDelay { return "Proxy · $interval" }
+        if j.wait_reason == .ProxyDelay && j.path.required() { return "Proxy · $interval" }
         return "Retry in $interval"
     }
     if s.hold_starts && !s.offline() && (j.phase == .Waiting || j.phase == .Queued) {
