@@ -88,14 +88,16 @@ fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
         s.tick(bus, db, mut vault)?
         let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected bounded refresh") }
         let .Inspect { links, .. } = task else { fail bad_key() }
-        assert links.len() == (if part == 3 { 7u64 } else { 32u64 })
+        assert links.len() == (if part == 3 { 8u64 } else { 32u64 })
+        if part == 3 { assert links[0].contains("File1101") }
         if part == 0 {
             assert links[0].contains("File1101") && links[1].contains("File1100")
             assert db.load(path)?.stash.len() == 103 + CHECK_WINDOW
         }
         let batch = Batch { items: Vec.new(), errors: Vec.new() }
         for link in links {
-            assert seen.insert_str_view(link)
+            let repeated = part == 3 && link.contains("File1101")
+            assert seen.insert_str_view(link) != repeated
             batch.miss(link, "Network unavailable")
         }
         s.scan_done(bus, db, mut vault, move batch)
@@ -116,11 +118,23 @@ fn check_availability_scale(path: str) needs { Library, Work } fails { Fault } {
             manual.plan_scope(s.q, [51, 101, 100, 100], seconds(), true, "", .Members)
             assert manual.total == 105 && manual.order[0] == key && manual.order[1] == s.q.stash[100].listing
             assert !manual.planned.contains(staged)
+            // Drain the real pass. A second request for the completed
+            // share joins the first even across the 96-entry boundary.
+            for target in [key.clone(), key.clone(), ""] {
+                s.availability.plan(s.q, [], seconds(), true, target)
+                s.continue_checks(bus, db, mut vault, true)?
+                assert s.availability.total == 104
+            }
         }
     }
     let after = db.load(path)?
-    assert after.stash.len() == 103 && after.jobs.is_empty() && seen.len() == 103 && s.availability.finished == 103
-    for e in after.stash { assert e.state == .Ready && e.misses == 1 && e.retry_at > seconds() }
+    assert after.stash.len() == 103 && after.jobs.is_empty() && seen.len() == 103
+    assert s.availability.finished == 104 && s.availability.total == 104 && s.availability.order.is_empty()
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0
+    for e in after.stash {
+        let expected = if e.id == 102 { 2u64 } else { 1u64 }
+        assert e.state == .Ready && e.misses == expected && e.retry_at > seconds()
+    }
     let retry = after.stash[0].clone()
     for delay in [900u64, 3600, CHECK_AGE, CHECK_AGE] {
         let then = retry.retry_at
