@@ -532,6 +532,7 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
             let job = s.q.jobs[i]
             if job.archive_wait() || job.expansion.is_some() { continue }
             if (!job.pending || !job.extracted.is_empty()) && !s.passwords.contains(id) { continue }
+            if job.issue == INCOMPLETE_PARTS && !s.q.new_volume(i) { continue }
             if s.unpack(bus, db, mut vault, i, "")? { break }
         }
     }

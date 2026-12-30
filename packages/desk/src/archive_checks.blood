@@ -224,9 +224,55 @@ fn mixed_archives(root: str, bin: str) needs { Library } fails { Fault } {
     assert !s.q.jobs[0].issue.is_empty() && bus.tools.len() == 0
 }
 
+// The next member can land before the decoder reports the missing volume.
+// Only a matching source can extend that decoder snapshot. A second fault
+// must stay quiet until there really is a third member.
+fn delayed_decoder(root: str, related: bool) needs { Library } fails { Fault } {
+    let name = if related { "related" } else { "unrelated" }
+    let db = Store.open("$root/$name.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(root)?, Decoder { bin: "", profile: "" })
+    s.q.prefs.automatic = false
+    db.settings(s.q.prefs)?
+    for i in 0..2 {
+        let collection = if i == 0 || related { "original" } else { "other" }
+        let item = Item { name: "$name.part${i + 1}.rar", host: "example.org", collection,
+            source: Source { url: "https://example.org/$i" } }
+        assert s.q.add(db, mut vault, [item])? == 1
+        let _ = s.q.jobs[i].prepare(db, mut vault)?
+        let id = s.q.jobs[i].id
+        s.apply(bus, db, mut vault, .Ready { id, at: std.sys.Clock.now(), receipt: Receipt { size: 0, name: "" } })?
+        if i == 0 { assert s.unpack(bus, db, mut vault, 0, "")? }
+    }
+    let issue = Fault { message: INCOMPLETE_PARTS, gap: true }
+    let .Ok(task) = bus.tools.try_recv() else { fail bad_key() }
+    let .Expand { id, run, .. } = task else { fail bad_key() }
+    assert run.members.len() == 1
+    s.apply(bus, db, mut vault, .Locked { id, issue: issue.clone() })?
+    s.tick(bus, db, mut vault)?
+    if related {
+        let .Ok(next) = bus.tools.try_recv() else { fail fault("Missed the later part") }
+        let .Expand { id: again, archive, .. } = next else { fail bad_key() }
+        assert id == again && archive.parts.len() == 2
+        s.apply(bus, db, mut vault, .Locked { id: again, issue })?
+        s.tick(bus, db, mut vault)?
+    }
+    let reopened = Session.new(db.load(root)?, Decoder { bin: "", profile: "" })
+    reopened.tick(bus, db, mut vault)?
+    assert bus.tools.len() == 0 && bus.jobs.len() == 0 && reopened.pending.is_empty()
+    assert reopened.q.jobs[0].pending && !reopened.q.jobs[1].pending
+    assert (reopened.q.jobs[1].issue == INCOMPLETE_PARTS) == related
+}
+
 // An updated listing can deliver a new part after a decoder has taken its
 // input snapshot. Never claim that it contributed to an existing output.
 fn late_archive_part(root: str) needs { Library } fails { Fault } {
+    delayed_decoder(root, true)?
+    delayed_decoder(root, false)?
     let db = Store.open("$root/parts")?
     defer Store.close(move db)
     let bus = Bus.new()

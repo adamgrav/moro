@@ -44,6 +44,13 @@ def check(binary, decoder, corpus, name, mode):
                 collision = folder / "Film.part2.rar"
                 collision.write_bytes(b"leave this alone")
                 url = f"http://127.0.0.1:{server.server_port}"
+                if mode == "parts-late-rar":
+                    first = subprocess.run([binary, url, str(folder), mode, decoder], timeout=20, capture_output=True)
+                    assert first.returncode == 0, (name, first)
+                    assert not (folder / "Film").exists() and not list(folder.glob(".moro-*"))
+                    assert not (folder / "Film.part3.rar").exists() and collision.read_bytes() == b"leave this alone"
+                    assert b"test_password_1" not in first.stdout + first.stderr
+                    assert all(b"test_password_1" not in p.read_bytes() for p in folder.glob("store*"))
                 proc = subprocess.run([binary, url, str(folder), mode, decoder],
                                       timeout=20, capture_output=True)
                 assert proc.returncode == 0, (name, proc)
@@ -66,5 +73,5 @@ def check(binary, decoder, corpus, name, mode):
 
 if __name__ == "__main__":
     for kind in SETS:
-        for case in ("parts", "parts-correct", "parts-retry"):
+        for case in ("parts", "parts-correct", "parts-retry", "parts-late-rar"):
             check(sys.argv[1], sys.argv[2], Path(sys.argv[3]), kind, case)

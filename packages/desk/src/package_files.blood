@@ -1,6 +1,7 @@
 namespace desk
 
 const WAIT_PARTS: str = "Waiting for all archive parts"
+const INCOMPLETE_PARTS: str = "Missing or incomplete archive part"
 
 fn family(job: Job, other: Job) -> bool {
     if job.id == other.id { return true }
@@ -152,6 +153,10 @@ fn Queue.publish_archive(mut q: Queue, db: Store, id: u64) -> Expansion needs { 
 // The output and all parts have one outcome. Update the live rows only
 // after the transaction commits.
 fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: str) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
+    q.finish_archive(db, id, path, message, false)?
+}
+
+fn Queue.finish_archive(mut q: Queue, db: Store, id: u64, path: str, message: str, gap: bool) needs { SQL, std.sys.Fs, Disk } fails { Fault } {
     let .Some(index) = q.find(id) else { return }
     let entry = q.jobs[index].clone()
     // A folder refresh can add another part while the helper is running.
@@ -176,7 +181,9 @@ fn Queue.record_archive(mut q: Queue, db: Store, id: u64, path: str, message: st
         let job = q.jobs[i].clone()
         job.issue = message.clone()
         job.expansion = .None
-        job.pending = false
+        // Keep only the original request. The other members share the
+        // diagnosis, never an independent retry. Do not invent a part count.
+        job.pending = gap && i == index && !members.is_empty() && !entry.collection.is_empty() && entry.extracted.is_empty()
         job.wait_reason = .Other
         job.after = 0
         if !path.is_empty() { job.extracted = path.clone() }

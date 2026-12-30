@@ -68,13 +68,29 @@ fn Session.offer_parts(mut s: Session, db: Store, mut vault: Vault, i: u64) need
     }
 }
 
+// Every member in the failed decoder snapshot has the same diagnosis.
+// Retry only when a new member of the same import and directory has
+// actually arrived. Relaunch alone never retries a damaged archive.
+fn Queue.new_volume(q: Queue, i: u64) -> bool {
+    let entry = q.jobs[i]
+    for j in q.jobs {
+        if j.phase == .Done && j.issue.is_empty() && j.extracted.is_empty() && !j.removing &&
+            !j.trashed && !j.original_missing && j.holding.is_none() && j.expansion.is_none() && family(entry, j) {
+            return true
+        }
+    }
+    false
+}
+
 // Honor a previous explicit Extract even with automatic extraction turned
 // off. This is called only when a new archive member finishes.
 fn Queue.awaited(q: Queue, i: u64) -> Option<u64> {
     let added = q.jobs[i]
     if moro.volume(added.name).is_none() { return .None }
     for j in q.jobs {
-        if j.phase == .Done && j.issue == WAIT_PARTS && j.pending && family(j, added) { return .Some(j.id) }
+        if j.phase == .Done && j.pending && (j.issue == WAIT_PARTS || j.issue == INCOMPLETE_PARTS) && family(j, added) {
+            return .Some(j.id)
+        }
     }
     .None
 }

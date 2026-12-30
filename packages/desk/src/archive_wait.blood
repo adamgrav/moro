@@ -95,8 +95,10 @@ fn Session.archive_problem(mut s: Session, db: Store, id: u64, issue: Fault) nee
         if s.archive_wake == 0 || after < s.archive_wake { s.archive_wake = after }
         return
     }
-    s.q.record_archive(db, id, "", issue.message)?
-    if issue.password { s.require_password(id) }
+    s.q.finish_archive(db, id, "", issue.message, issue.gap)?
+    // Another volume may have finished while the decoder was running.
+    if issue.gap && s.q.jobs[i].pending { s.pending.push(id) }
+    else if issue.password { s.require_password(id) }
     else { s.outcome(.Failed) }
 }
 

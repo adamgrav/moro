@@ -22,6 +22,8 @@ fn check_session(folder: str, origin: str, move decoder: Decoder, mode: str) nee
     if mode.starts_with("silent-") {
         assert fresh.jobs.len() == 1
         assert fresh.jobs[0].phase == (if mode == "silent-pause" { .Paused } else { .Queued })
+    } else if mode.starts_with("parts-late-") && fresh.jobs.len() == 1 {
+        assert !fresh.prefs.automatic && fresh.jobs[0].pending && fresh.jobs[0].expansion.is_none()
     } else if mode.starts_with("parts") {
         for j in fresh.jobs { assert j.phase == .Done && j.extracted.ends_with("/Film") && j.issue.is_empty() }
     } else if mode == "remove" {
@@ -96,6 +98,7 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
     if mode == "endurance" { exercise_endurance(mut s, bus, db, mut vault)?; return }
     if mode == "quota-session" { exercise_quota(mut s, bus, db, mut vault)?; return }
     if mode.starts_with("silent-") { exercise_silent(mut s, bus, db, mut vault, base, mode == "silent-pause")?; return }
+    if mode.starts_with("parts-late-") { exercise_late_parts(mut s, bus, db, mut vault, base, mode == "parts-late-rar")?; return }
     if mode.starts_with("parts") { exercise_parts(mut s, bus, db, mut vault, base, mode)?; return }
     let input = "$base/slow.bin\n$base/a.bin\n$base/Pack.zip\n$base/gone\n$base/slow.bin\n$base/other/Pack.zip"
     s.inspect(bus, db, mut vault, input, true, 0)?
@@ -140,6 +143,52 @@ fn exercise(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mo
                 }
             }
         }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+// The listing originally exposed only the first numbered volume. Extract
+// was explicit. Relaunch before accepting the next two from the same import.
+fn exercise_late_parts(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, rar: bool) needs { Library } fails { Fault } {
+    let first = s.q.jobs.is_empty()
+    if first {
+        s.q.prefs.automatic = false
+        db.settings(s.q.prefs)?
+    } else {
+        assert !s.q.prefs.automatic && s.q.jobs.len() == 1
+        for _ in 0..3 {
+            s.tick(bus, db, mut vault)?
+            assert s.unpacking == 0 && s.pending.is_empty() && s.unpack_serial == 0
+        }
+    }
+    let from = if first { 1u64 } else { 2u64 }
+    let end = if first { 2u64 } else { 4u64 }
+    for i in from..end {
+        let name = if rar { "Film.part$i.rar" } else { "Film.7z.00$i" }
+        let item = Item { name: name.clone(), host: "127.0.0.1", collection: "one share", source: Source { url: "$base/$name" } }
+        assert s.q.add(db, mut vault, [item])? == 1
+    }
+    s.schedule = true
+    let start = std.sys.Clock.now()
+    loop {
+        if std.sys.Clock.now() - start > 10000000000 { fail fault("Timed out waiting for a later part") }
+        s.tick(bus, db, mut vault)?
+        for j in s.q.jobs { if j.phase == .Failed { fail fault(j.issue) } }
+        if first && s.q.jobs[0].phase == .Done && s.unpacking == 0 {
+            if s.unpack_serial > 0 {
+                assert s.unpack_serial == 1 && s.q.jobs[0].expansion.is_none()
+                if !s.q.jobs[0].pending { fail fault("Forgot the request after: ${s.q.jobs[0].issue}") }
+                return
+            }
+            assert s.pending.is_empty() && !s.q.jobs[0].pending
+            assert s.unpack(bus, db, mut vault, 0, if rar { "test_password_1" } else { "" })?
+        } else if !first && s.locked != 0 {
+            assert rar && s.unpack_serial == 1
+            let .Some(i) = s.q.find(s.locked) else { fail bad_key() }
+            assert s.unpack(bus, db, mut vault, i, "test_password_1")?
+            s.locked = 0
+        }
+        if !s.q.jobs[0].extracted.is_empty() { assert !first && !s.q.prefs.automatic; return }
         std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
     }
 }

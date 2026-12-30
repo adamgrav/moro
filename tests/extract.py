@@ -5,8 +5,11 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import zipfile
 import zlib
+
+from origin import _Handler, ThreadingHTTPServer
 
 
 def run(binary, decoder, folder, mode="archive", error=b""):
@@ -25,6 +28,41 @@ def run(binary, decoder, folder, mode="archive", error=b""):
             assert subprocess.check_output(["/usr/bin/xattr", "-p", "com.apple.quarantine", str(path)]).startswith(b"0081;")
             assert path.stat().st_mode & 0o111 == 0
     return out
+
+
+def delayed(binary, decoder):
+    with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
+        data = bytes(range(251)) * 1000
+        (Path(source) / "notes.bin").write_bytes(data)
+        subprocess.run([decoder, "a", "-mx0", "-v100k", "Film.7z", "notes.bin"],
+                       cwd=source, capture_output=True, check=True)
+        parts = {p.name: p.read_bytes() for p in Path(source).glob("Film.7z.*")}
+        assert len(parts) == 3
+        folder = Path(target).resolve()
+        seen = []
+
+        class Server(_Handler):
+            def do_GET(self):
+                seen.append(self.path[1:])
+                self._send(200, {}, parts[self.path[1:]])
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+            thread = threading.Thread(target=server.serve_forever, args=(.05,))
+            thread.start()
+            try:
+                url = f"http://127.0.0.1:{server.server_port}"
+                cmd = [binary, url, str(folder), "parts-late-7z", decoder]
+                for n in (1, 3):
+                    result = subprocess.run(cmd, timeout=20, capture_output=True)
+                    assert result.returncode == 0, (n, result)
+                    assert sorted(seen) == sorted(parts)[:n] and not list(folder.glob(".moro-*"))
+                    assert (folder / "Film").exists() == (n == 3)
+                assert (folder / "Film/notes.bin").read_bytes() == data
+                assert all((folder / k).read_bytes() == v for k, v in parts.items())
+            finally:
+                server.shutdown()
+                thread.join()
+    print("Explicit extraction survived a missing trailing volume and relaunch with auto extraction off")
 
 
 def generated(binary, decoder):
@@ -53,6 +91,7 @@ def generated(binary, decoder):
         out = run(binary, decoder, folder)
         assert (out / "Folder/Test.txt").read_text() == "Moro"
     print("7z and ZIP extraction checks passed")
+    delayed(binary, decoder)
 
 
 def rar(binary, decoder, corpus):

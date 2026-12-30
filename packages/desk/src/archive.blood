@@ -128,11 +128,19 @@ fn decode_archive(tool: Decoder, parts: InputSet, output: str, password: str, ve
                 if reason.contains("no space left on device") || reason.contains("not enough space") {
                     fail low_space("Not enough disk space for extraction")
                 }
+                // 7-Zip can append "Wrong password?" after a definite
+                // missing-volume error even with the correct password.
+                // An early EOF on a numbered volume is less conclusive.
+                if moro.volume(parts.first) is .Some(v) && v.series != .Single &&
+                    (reason.contains("\nmissing volume : ") || reason.starts_with("missing volume : ") ||
+                        (reason.contains("unexpected end of archive") && (v.series == .Part || v.series == .Split))) {
+                    fail Fault { message: INCOMPLETE_PARTS, gap: true }
+                }
                 if reason.contains("password") || reason.contains("encrypted") {
                     fail Fault { message: "Archive password required or incorrect", password: true }
                 }
                 if reason.contains("volume") || reason.contains("unexpected end") {
-                    fail fault("Missing or incomplete archive part")
+                    fail fault(INCOMPLETE_PARTS)
                 }
                 if code < 0 || reason.contains("sandbox-exec") { fail err }
                 fail fault("Couldn't extract. Check the archive and all its parts.")
