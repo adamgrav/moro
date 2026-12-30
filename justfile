@@ -9,6 +9,10 @@ native:
 build: native
     bash scripts/bundle.sh --release
 
+# Side-by-side local release candidate from the committed source tree.
+lab:
+    python3 -B scripts/lab.py
+
 # Round-trip a signed local build through a ZIP and test the unpacked resources.
 package: build
     bash scripts/package.sh
@@ -44,6 +48,12 @@ endurance cycles="576" interval="150": native
     mkdir -p .work
     blood build desk.rig.main --release -o .work/endurance
     python3 -Bu tests/endurance.py .work/endurance "$MORO_7Z" --cycles {{cycles}} --interval {{interval}} --crash-every 11
+
+# Force a one-time switch for every new job. Only the backup is reachable.
+endurance-failover cycles="5" interval="0": native
+    mkdir -p .work
+    blood build desk.smoke.main --release -o .work/endurance-failover
+    python3 -Bu tests/endurance.py .work/endurance-failover "$MORO_7Z" --window --posts --route socks5h --failover --cycles {{cycles}} --interval {{interval}} --crash-every 2
 
 # Same batches and verification through the native Stash and Downloads views.
 endurance-window cycles="576" interval="150": native

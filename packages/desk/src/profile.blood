@@ -1,0 +1,16 @@
+namespace desk
+
+// Build-time constants. The Lab recipe supplies a separate profile inside
+// an isolated source export. An environment variable cannot switch queues.
+const APP_NAME: str = "Moro"
+const APP_FOLDER: str = "Moro"
+const APP_FRAME: str = "MoroMainWindow"
+const DOWNLOAD_LEAF: str = ""
+
+fn profile_folder(root: str, leaf: str) -> str needs { std.sys.Fs, Disk } fails { Fault } {
+    if leaf.is_empty() { return root.clone() }
+    let path = "$root/$leaf"
+    if present(path).is_none() { io(try std.sys.Fs.create_dir_mode(path, 448))? }
+    if io(try std.sys.Fs.lstat(path))?.kind != .Dir { fail fault("Invalid app folder") }
+    path
+}

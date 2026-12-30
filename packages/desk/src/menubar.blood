@@ -56,17 +56,17 @@ fn Window.install_status(mut ui: Window) -> bool needs { Mac } {
         if entry != 0 { set(bar, c"removeStatusItem:", entry) }
         return false
     }
-    let list = menu("Moro")
+    let list = menu(APP_NAME)
     set(list, c"setAutoenablesItems:", 0)
     let headline = make(c"NSMenuItem")
     set(headline, c"setEnabled:", 0)
     set(list, c"addItem:", headline)
     separator(list)
-    item(list, "Open Moro", OPEN_MORO)
+    item(list, "Open $APP_NAME", OPEN_MORO)
     let pause = choice(list, "Pause All", HOLD_ALL, "")
     let resume = choice(list, "Resume All", PLAY_ALL, "")
     separator(list)
-    let _ = choice(list, "Quit Moro", TERMINATE, "q")
+    let _ = choice(list, "Quit $APP_NAME", TERMINATE, "q")
     set(entry, c"setMenu:", list)
     // Keep the autoreleased item alive across event pools. NSStatusBar
     // itself does not own it. Dock reopen uses the same window and queue.
@@ -111,7 +111,7 @@ fn Window.sync_status(mut ui: Window, mut s: Session) needs { Mac, std.sys.Clock
     if ui.status.item == 0 && !ui.install_status() {
         ui.status.failed = true
         if !s.notice.is_empty() { s.notice.push("\n\n") }
-        s.notice.push("Moro couldn’t add its menu bar item. Closing the window will quit Moro. Turn the option off and on to try again.")
+        s.notice.push("$APP_NAME couldn’t add its menu bar item. Closing the window will quit $APP_NAME. Turn the option off and on to try again.")
         return
     }
     let enabled = !s.blocked() && ui.sheet.mode == .Closed
@@ -130,7 +130,7 @@ fn Window.sync_status(mut ui: Window, mut s: Session) needs { Mac, std.sys.Clock
         ui.status.active = active
     }
     ui.status.key = move key
-    let hint = ns("Moro   ·   $summary")
+    let hint = ns("$APP_NAME   ·   $summary")
     set(button, c"setToolTip:", hint)
     set(button, c"setAccessibilityLabel:", hint)
     set(ui.status.headline, c"setTitle:", ns(summary))

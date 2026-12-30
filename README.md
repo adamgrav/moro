@@ -9,9 +9,11 @@ A native macOS download manager written in [Blood](https://blood-lang.org/). Sav
 
 ## Try it
 
-Moro 0.6.0 is a local preview for Apple silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
+Moro 0.7.0 is a local preview for Apple silicon, targeting macOS 15 or newer. Open `target/Moro.app` after a [local build](#build). Moro uses the login Keychain to protect saved links. If you have tried an earlier ad hoc build, macOS may ask again for permission to use **Moro • Download links** when you save or resume. [How Moro stores links](docs/design.md#what-stays-private) explains which information stays on disk.
 
-Upgrading from 0.5 keeps the queue, Stash, paused files and preferences. Close the older build before opening this one. The first launch records the files still marked complete in Downloads. Earlier cleared rows cannot be recovered. The [0.6 test record](docs/preview-06.md) covers the upgrade, performance and remaining manual checks.
+**Trying it alongside an older build?** Run `just lab` for a separate, ad hoc signed **Moro Lab 0.7 RC**. It builds the committed revision into a new directory under `target/Moro07` and verifies the unpacked ZIP. It has its own queue, Keychain item and default `Downloads/Moro Lab 0.7 RC` folder. Other builds and their bookmarks stay where they are. It never uses the experimental `DownloadPath` file.
+
+The standard build keeps 0.6 downloads, Stash, preferences and history. Quit the old build before upgrading. Existing files retain their saved connections. New files follow Settings → Connection. The [0.6 test record](docs/preview-06.md) covers earlier upgrades.
 
 ### Save now or review immediately
 
@@ -179,6 +181,8 @@ open target/Moro.app
 | `just endurance` | Exercise one disposable queue for about a day with regular interruptions and forced restarts |
 | `just endurance-window` | Run the same day-long workload through a private, transparent AppKit window |
 | `just endurance-posts` | Exercise 15 synthetic protected posts through AppKit with two forced restarts |
+| `just endurance-failover` | Force every file onto a configured backup and check the connection after restart |
+| `just preview-availability` | Render Stash availability and link recovery states in both appearances |
 | `just preview` | Render synthetic light, dark and review screenshots under `.work/` |
 
 ## Under the hood

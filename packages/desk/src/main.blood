@@ -15,7 +15,7 @@ pub fn main() -> u8 {
             0
         } catch { Fault { message, .. } => {
             std.sys.Stdio.eprintln(message)
-            let _ = alert("Moro couldn’t continue", message, "")
+            let _ = alert("$APP_NAME couldn’t continue", message, "")
             1
         } }
     }
@@ -51,14 +51,17 @@ fn system_folder(which: u64) -> str needs { Mac } fails { Fault } {
 fn launch() needs { Interface, Work, std.tasks.Tasks } fails { Fault } {
     if Curl.init() != 0 { fail fault("Couldn't initialize networking") }
     defer Curl.exit()
-    let support = "${system_folder(14)?}/Moro"
-    if present(support).is_none() { io(try std.sys.Fs.create_dir_mode(support, 448))? }
-    if io(try std.sys.Fs.lstat(support))?.kind != .Dir { fail fault("Invalid app data folder") }
+    let support = profile_folder(system_folder(14)?, APP_FOLDER)?
     let db = Store.open("$support/Queue.sqlite3")?
     defer Store.close(move db)
     let vault = Vault {}
     defer Vault.close(move vault)
-    let q = db.load(system_folder(15)?)?
+    let base = system_folder(15)?
+    let downloads = if DOWNLOAD_LEAF.is_empty() { base.clone() } else { "$base/$DOWNLOAD_LEAF" }
+    let q = db.load(downloads)?
+    if !DOWNLOAD_LEAF.is_empty() && q.prefs.destination == downloads && q.prefs.root.inode == 0 {
+        let _ = profile_folder(base, DOWNLOAD_LEAF)?
+    }
     let recovery = try q.recover(db)
     let resources = string(get(get(Mac.cls(c"NSBundle"), c"mainBundle"), c"resourcePath"))
     let decoder = Decoder { bin: "$resources/bin/7zz", profile: "$resources/extract.sb" }
@@ -70,7 +73,7 @@ fn launch() needs { Interface, Work, std.tasks.Tasks } fails { Fault } {
         s.freeze(bus, reason)
     }
     let ui = Window.open(s.q.prefs)
-    let _ = one(ui.id, c"setFrameAutosaveName:", ns("MoroMainWindow"))
+    let _ = one(ui.id, c"setFrameAutosaveName:", ns(APP_FRAME))
     ui.show(mut s)
     set(ui.id, c"makeKeyAndOrderFront:", 0)
     set(ui.id, c"makeFirstResponder:", 0)

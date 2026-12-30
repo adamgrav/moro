@@ -45,13 +45,13 @@ fn section(bar: u64, name: str) -> u64 needs { Mac } {
 fn menus() needs { Mac } {
     let app = desktop()
     let bar = menu("")
-    let main = section(bar, "Moro")
-    standard(main, "About Moro", c"orderFrontStandardAboutPanel:", "")
+    let main = section(bar, APP_NAME)
+    standard(main, "About $APP_NAME", c"orderFrontStandardAboutPanel:", "")
     separator(main)
     let _ = choice(main, "Settings…", SETTINGS, ",")
     separator(main)
-    standard(main, "Hide Moro", c"hide:", "h")
-    let _ = choice(main, "Quit Moro", TERMINATE, "q")
+    standard(main, "Hide $APP_NAME", c"hide:", "h")
+    let _ = choice(main, "Quit $APP_NAME", TERMINATE, "q")
     let file = section(bar, "File")
     let _ = choice(file, "Add Links…", ADD, "n")
     item(file, "Paste into Stash", PASTE)
@@ -89,7 +89,7 @@ fn menus() needs { Mac } {
     standard(window, "Zoom", c"performZoom:", "")
     set(app, c"setWindowsMenu:", window)
     let help = section(bar, "Help")
-    item(help, "Moro Shortcuts", HELP)
+    item(help, "$APP_NAME Shortcuts", HELP)
     set(app, c"setMainMenu:", bar)
 }
 

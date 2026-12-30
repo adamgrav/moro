@@ -223,7 +223,7 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     SET(DISALLOW_USERNAME_IN_URL, 1L);
     SET(FOLLOWLOCATION, follow ? 1L : 0L);
     SET(MAXREDIRS, 8L);
-    SET(USERAGENT, "Moro/0.6.0 (macOS)");
+    SET(USERAGENT, "Moro/0.7.0 (macOS)");
     SET(NOSIGNAL, 1L);
     SET(CONNECTTIMEOUT, 15L);
     SET(LOW_SPEED_LIMIT, 1L);

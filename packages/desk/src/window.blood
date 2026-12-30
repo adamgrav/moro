@@ -38,7 +38,7 @@ fn new_window(title: str, w: f64, h: f64, style: u64) -> u64 needs { Mac } {
 }
 
 fn Window.open(prefs: Prefs) -> Window needs { Mac } {
-    let id = new_window("Moro", 1040.0, 682.0, 32783)
+    let id = new_window(APP_NAME, 1040.0, 682.0, 32783)
     // The Dock can restore a minimized window even without a status item.
     Mac.associate(desktop(), Mac.sel(c"moroMainWindow"), id, 1)
     let _ = Mac.pair(id, Mac.sel(c"setContentMinSize:"), 890.0, 568.0)

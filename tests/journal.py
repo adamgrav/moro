@@ -9,9 +9,12 @@ def verify(binary):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp).resolve() / "Moro's Queue"
         path.mkdir()
+        (path / "linked profile").symlink_to(path, target_is_directory=True)
         result = subprocess.run([binary, "http://127.0.0.1:1", str(path), "journal"],
                                 capture_output=True, timeout=15)
         assert result.returncode == 0, result
+        assert (path / "linked profile").is_symlink()
+        assert (path / "New profile").stat().st_mode & 0o777 == 0o700
         assert not list(path.glob(".moro-*"))
         # The only surviving stage has an intentionally substituted file.
         remnants = list(path.rglob(".moro-*"))

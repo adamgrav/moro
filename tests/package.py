@@ -6,15 +6,26 @@ import subprocess
 import sys
 
 
-def check(app):
+def check(app, flavor="standard"):
+    assert flavor in {"standard", "lab"}
+    lab = flavor == "lab"
     contents = app / "Contents"
     resources = contents / "Resources"
     main = contents / "MacOS/Moro"
     decoder = resources / "bin/7zz"
     info = plistlib.loads((contents / "Info.plist").read_bytes())
     assert info["CFBundleExecutable"] == main.name
-    assert info["CFBundleIdentifier"] == "app.moro.desktop"
-    assert b"app.moro.queue" in main.read_bytes()
+    assert info["CFBundleIdentifier"] == ("app.moro.desktop.lab07rc" if lab else "app.moro.desktop")
+    assert info["CFBundleDisplayName"] == ("Moro Lab 0.7 RC" if lab else "Moro")
+    assert info["CFBundleShortVersionString"] == "0.7.0" and info["CFBundleVersion"] == "7"
+    binary_data = main.read_bytes()
+    assert b"Moro/0.7.0 (macOS)" in binary_data
+    for marker in (b"app.moro.lab07rc.queue", b"MoroLab07RCMainWindow", b"Moro Lab 0.7 RC"):
+        assert (marker in binary_data) == lab, marker
+    for marker in (b"app.moro.queue", b"MoroMainWindow"):
+        assert (marker in binary_data) != lab, marker
+    for old in (b"MoroNetwork07MainWindow", b"app.moro.lab07.queue", b"Moro Lab 07", b"DownloadPath configuration"):
+        assert old not in binary_data, old
     for name in ("LICENSE", "NOTICE.md", "licenses/PYTHON.txt", "licenses/WHATWG.txt"):
         expected = (Path("resources/Lamina") / name).read_bytes()
         assert expected and (resources / "Notices" / "Lamina" / name).read_bytes() == expected
@@ -43,4 +54,4 @@ def check(app):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]))
+    check(Path(sys.argv[1]), *sys.argv[2:])

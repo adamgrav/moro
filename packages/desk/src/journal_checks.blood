@@ -224,6 +224,12 @@ fn check_permissions() needs { Disk } fails { Fault } {
 
 fn journal_checks(path: str) needs { Library } fails { Fault } {
     check_permissions()?
+    assert profile_folder(path, "")? == path
+    let private = profile_folder(path, "New profile")?
+    assert profile_folder(path, "New profile")? == private
+    if present("$path/linked profile").is_some() {
+        assert (try profile_folder(path, "linked profile")).is_err()
+    }
     check_path_queue(path)?
     check_route_policy(path)?
     check_busy_ranks(path)?
