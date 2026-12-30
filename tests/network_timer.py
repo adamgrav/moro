@@ -61,7 +61,7 @@ def verify(binary, offset):
     return f"HTTP retry at offset {offset} passed after {elapsed:.2f} s"
 
 
-def same_interface(binary):
+def same_interface(binary, *, bursts=False):
     """The OS still says online. Only the stalled connection should reopen."""
     chunks = 96
     chunk = 65536
@@ -88,6 +88,14 @@ def same_interface(binary):
                 self.close_connection = True
                 return
             assert path == "/moving"
+            if bursts:
+                # The first update arms the route watch. Three further
+                # advances are healthy despite a longer final lull.
+                for i, wait in enumerate((.25, 2.4, 2.4, 2.4, 8.8)):
+                    self.wfile.write(payload[i*chunk:(i+1)*chunk])
+                    time.sleep(wait)
+                self.wfile.write(payload[5*chunk:])
+                return
             for offset in range(0, len(payload), chunk):
                 self.wfile.write(payload[offset:offset+chunk])
                 time.sleep(.105)
@@ -114,7 +122,8 @@ def same_interface(binary):
         finally:
             server.shutdown()
             thread.join()
-    return f"Online handoff resumed at {cut} after {elapsed:.2f} s and kept the healthy connection"
+    kind = "bursty" if bursts else "steady"
+    return f"Online handoff resumed at {cut} after {elapsed:.2f} s and kept the {kind} connection"
 
 
 def silent_storage(binary):
@@ -134,8 +143,9 @@ def silent_storage(binary):
 
 
 if __name__ == "__main__":
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = [pool.submit(silent_storage, sys.argv[1]), pool.submit(same_interface, sys.argv[1])]
+        jobs.append(pool.submit(same_interface, sys.argv[1], bursts=True))
         movement = pool.submit(paths.moving_mega, sys.argv[1])
         proxy = pool.submit(paths.automatic, sys.argv[1], True)
         for offset in (0, 1, 1024**2 + 32779):

@@ -183,6 +183,7 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
     let dest = job.destination()?
     let source = vault.open(job.id, job.sealed)?
     let fresh = job.stage.dir.is_empty()
+    let requested = if job.wait_reason == .Storage { job.size } else { 0 }
     errdefer {
         if fresh && !job.stage.dir.is_empty() {
             job.stage.discard()
@@ -195,11 +196,14 @@ fn Job.prepare(mut job: Job, db: Store, mut vault: Vault) -> Source needs { Libr
         if (std.path.parent(job.stage.dir) ?? "") != dest { fail damaged("The partial file moved") }
         let fd = job.stage.open()?
         defer std.sys.Fs.close_quiet(move fd)
-        job.bytes = io(try std.sys.Fs.stat_fd(fd))?.len
+        job.observe_partial(io(try std.sys.Fs.stat_fd(fd))?.len)
         job.stage.modified = 0
     }
     if job.stage.dev != job.root.device { fail missing_volume() }
-    if job.wait_reason == .Storage { job.stage.check_space(job.size, job.bytes)? }
+    if job.wait_reason == .Storage {
+        // A known replacement can require more space than the old file.
+        job.stage.check_space(if requested > 0 { requested } else { job.size }, job.bytes)?
+    }
     job.phase = .Busy
     job.issue = ""
     job.wait_reason = .Other
@@ -220,6 +224,7 @@ fn Job.finish(mut job: Job, db: Store) needs { SQL, std.sys.Fs, std.sys.Clock } 
     if finished.finished == 0 { finished.finished = wall_seconds() }
     finished.issue = ""
     finished.failures = 0
+    finished.outage_at = 0
     finished.wait_reason = .Other
     finished.after = 0
     // The exclusive rename has already succeeded. Recovery identifies the
@@ -315,8 +320,22 @@ fn Job.record_partial(mut job: Job) -> bool needs { std.sys.Fs } {
     if !job.stage.owned() { return false }
     let stat = present("${job.stage.dir}/partial") ?? return false
     if !job.stage.same(stat) { return false }
-    job.bytes = stat.len
+    job.observe_partial(stat.len)
     true
+}
+
+// A crash can leave an unwitnessed tail or part of a chunked replacement
+// after a strong web checkpoint. None of that suffix counts as progress.
+// Never truncate or trust the data here. The worker verifies it before GET.
+fn Job.observe_partial(mut job: Job, length: u64) needs { std.sys.Fs } {
+    job.bytes = length
+    if job.host == "mega.nz" { return }
+    let record = validator_at("${job.stage.dir}/validator")
+    if !moro.strong_tag(record.tag).is_empty() && record.saved <= length &&
+        (record.size == 0 || record.saved <= record.size) {
+        job.bytes = record.saved
+        job.size = record.size
+    }
 }
 
 fn Job.server_wait(j: Job) -> bool {
@@ -345,12 +364,22 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     if problem.server_wait() { job.honor_wait(problem, now) }
     let local = problem.reason == .Volume || problem.reason == .Storage
     if problem.quota_wait == 0 && !local {
+        // A long outage can consume the retry budget. Renew it once if
+        // the connection returned, advanced the partial and then dropped.
+        // Another short body cannot renew it without a new outage.
+        if job.outage_at > 0 && problem.loss == .Interrupted && problem.disconnected() {
+            if job.bytes > job.outage_at { job.failures = 0 }
+            job.outage_at = 0
+        }
         if job.failures >= 5 {
             // A real partial should survive a lengthy loss of connectivity.
             // Keep a slow, pausable retry. An origin status, malformed data,
             // a repeatedly short body and an untouched dead URL stay bounded.
             if job.bytes == 0 || problem.loss != .Unreachable || problem.server_wait() { return }
         } else { job.failures += 1 }
+        if job.failures == 5 && problem.loss == .Unreachable && problem.disconnected() {
+            job.outage_at = std.num.max(job.outage_at, job.bytes)
+        }
     }
     job.phase = .Waiting
     if job.server_wait() { return }

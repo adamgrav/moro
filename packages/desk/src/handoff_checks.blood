@@ -53,6 +53,17 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     bus.clear(id)
     let _ = s.interrupted.remove(id)
     assert s.route_retries.remove(id)
+    // A slow but healthy connection can deliver in distinct bursts.
+    // Two samples may just be a buffer draining. Three over six seconds
+    // are sufficient, even when the next packet takes over eight seconds.
+    s.watch_route(bus, begun)
+    s.route_progress(id, begun + 1000000000)
+    s.route_progress(id, begun + 6000000000)
+    assert s.watching.contains(id)
+    s.route_progress(id, begun + 7000000000)
+    assert s.watching.is_empty()
+    s.check_route(bus, begun + 20000000000)
+    assert !bus.stopped(id)
     s.watch_route(bus, begun)
     for k in 1..=6 { s.route_progress(id, begun + k * 1000000000) }
     assert s.watching.is_empty()
@@ -123,6 +134,22 @@ fn check_handoffs(path: str) needs { Library } fails { Fault } {
     assert !loaded.offline() && loaded.q.jobs[0].after >= seconds() + 295
     loaded.dispatch(bus, db, mut vault)?
     assert loaded.wake == loaded.q.jobs[0].after && bus.jobs.len() == 0
+    // The host came back and made durable progress. A second interruption
+    // gets one fresh retry budget. More short bodies cannot refill it.
+    let resumed = loaded.q.jobs[0].clone()
+    let close = Fault { message: "Short body", retry: true, reason: .Transport, loss: .Interrupted }
+    resumed.bytes += 1
+    resumed.problem(close, 200)
+    assert resumed.phase == .Waiting && resumed.failures == 1 && resumed.after == 203
+    for _ in 0..5 { resumed.bytes += 1; resumed.problem(close, 210) }
+    assert resumed.phase == .Failed && resumed.failures == 5
+    let unchanged = loaded.q.jobs[0].clone()
+    unchanged.problem(close, 200)
+    assert unchanged.phase == .Failed
+    let refused = loaded.q.jobs[0].clone()
+    refused.bytes += 1
+    refused.problem(Fault { message: "Busy", retry: true, wait: 1800 }, 200)
+    assert refused.phase == .Failed && refused.server_wait() && refused.after == 2000
     let j = loaded.q.jobs[0].clone()
     j.bytes = 0
     j.problem(absent, seconds())

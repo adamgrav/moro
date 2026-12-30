@@ -259,6 +259,7 @@ fn journal_checks(path: str) needs { Library } fails { Fault } {
     check_connections(path)?
     check_store_pressure(path)?
     check_modified_file(path)?
+    check_held_prefix(path)?
     check_folder_control(path)?
     let file = "$path/state.db"
     let vault = Vault { temporary: true }
@@ -425,6 +426,44 @@ fn restart_web(path: str, url: str) needs { Library, Transfer } fails { Fault } 
     let receipt = direct(source.url, q.jobs[0].stage, { => false }, { _, _ => () })?
     q.jobs[0].publish(db, receipt)?
     assert db.load(path)?.jobs[0].phase == .Done
+}
+
+// A failed chunked replacement can leave a second body after the saved
+// prefix. The journal and the space check only count the resumable bytes.
+fn check_held_prefix(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/held.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let q = db.load(path)?
+    let sample = Item { name: "held.bin", host: "example.net", source: Source { url: "https://example.net/held" } }
+    assert q.add(db, mut vault, [sample])? == 1
+    let _ = q.jobs[0].prepare(db, mut vault)?
+    let j = q.jobs[0].clone()
+    if true {
+        let fd = j.stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("old plus a partial replacement"))?
+    }
+    let previous = Validator { tag: "\"old\"", saved: 3, size: 12 }
+    previous.store(j.stage)?
+    assert j.record_partial() && j.bytes == 3 && j.size == 12
+    j.size = 0
+    db.save(j)?
+    let restored = db.load(path)?
+    restored.recover(db)?
+    assert restored.jobs[0].bytes == 3 && restored.jobs[0].size == 12
+    // A known larger replacement refused for lack of space must still
+    // preflight its requested size before admitting another request.
+    j.problem(Fault { message: "Disk full", required: 1000000000000000, reason: .Storage, retry: true }, 0)
+    if (try j.prepare(db, mut vault)).is_ok() { fail fault("Ignored a larger replacement") }
+    // A replacement with no length temporarily reported zero.
+    previous.size = 1000000000000000
+    previous.store(j.stage)?
+    j.size = 0
+    if (try j.prepare(db, mut vault)).is_ok() { fail fault("Skipped a held prefix preflight") }
+    assert j.bytes == 3 && j.size == previous.size
+    j.stage.discard()
 }
 
 // Preserve same-inode user edits across the interruption between a successful

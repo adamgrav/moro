@@ -136,6 +136,7 @@ fn Job.control(mut j: Job, action: Control) -> bool {
         if j.phase == .Busy { return false }
         j.phase = .Queued
         j.failures = 0
+        j.outage_at = 0
     }
     // A damaged partial can also carry an explicit delay. Resolve the
     // local issue first, then restore the original kind of wait.
@@ -240,6 +241,7 @@ fn Session.control_as(mut s: Session, bus: Bus, db: Store, indices: [u64], actio
                 bus.interrupt(id)
             } else {
                 s.q.jobs[i].failures = 0
+                s.q.jobs[i].outage_at = 0
                 let _ = s.interrupted.insert(id)
             }
         }

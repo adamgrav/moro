@@ -2,7 +2,7 @@
 
 Use the invisible AppKit endurance host, no test time or database edits.
 A closed local port simulates a prolonged outage for one file. Two other
-downloads must finish. Relaunch while the slow retry timer is pending.
+downloads must finish. Relaunch twice and cut the first returning response.
 """
 import argparse
 from contextlib import closing, ExitStack
@@ -22,6 +22,7 @@ from endurance import log
 from origin import _Handler, ThreadingHTTPServer, UNEVEN
 
 CUT = 852009
+SECOND = 1229113
 TAG = '"unchanged"'
 
 
@@ -72,8 +73,10 @@ def exercise(binary, extractor, folder, periods):
                 origin.server_bind()
                 self._send(200, headers, UNEVEN[:CUT], length=len(UNEVEN))
                 return
-            headers["Content-Range"] = f"bytes {CUT}-{len(UNEVEN)-1}/{len(UNEVEN)}"
-            self._send(206, headers, UNEVEN[CUT:])
+            start = CUT if len(requests) == 2 else SECOND
+            end = SECOND if start == CUT else len(UNEVEN)
+            headers["Content-Range"] = f"bytes {start}-{len(UNEVEN)-1}/{len(UNEVEN)}"
+            self._send(206, headers, UNEVEN[start:end], length=len(UNEVEN)-start)
 
     def launch():
         env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
@@ -103,7 +106,7 @@ def exercise(binary, extractor, folder, periods):
         origin.handle_request()
         assert requests == [("/partial.bin", None, None)], requests
         batch.unlink()
-        count = previous = 0
+        count = previous = level = 0
         deadline = time.monotonic() + 180
         while count < periods:
             assert child.poll() is None and time.monotonic() < deadline, (child.poll(), count)
@@ -118,12 +121,18 @@ def exercise(binary, extractor, folder, periods):
             previous = waiting["after"]
             delay = previous - int(time.time())
             log("retry level", failures, "delay", delay, "seconds", waiting["bytes"], "bytes")
-            assert 0 < failures <= 5
+            level = min(level + 1, 5)
+            assert failures == level, (failures, level)
+            expected = (3, 10, 30, 90, 300)[level - 1]
+            assert expected - 2 <= delay <= expected + 1, (level, delay)
+            if level == 4:
+                quit_child()
+                child = launch()
+                log("relaunched during 90-second wait")
             deadline = time.monotonic() + 410
             if failures < 5:
                 continue
             count += 1
-            assert 295 <= delay <= 302, delay
             assert all((folder / k).read_bytes() == v for k, v in controls.items())
             if count == 1:
                 quit_child()
@@ -141,6 +150,20 @@ def exercise(binary, extractor, folder, periods):
         origin.handle_request()
         assert requests[1:] == [("/partial.bin", f"bytes={CUT}-", TAG)], requests
         assert time.time() + 1 >= previous, "retry before scheduled time"
+        log("cut the returning response at", SECOND)
+        limit = time.monotonic() + 6
+        while True:
+            retry, = [j for j in rows(folder) if j["name"] == "partial.bin"]
+            if retry["phase"] == "Waiting" and retry["after"] != previous:
+                break
+            assert retry["phase"] != "Failed" and time.monotonic() < limit, retry["phase"]
+            time.sleep(.025)
+        assert retry["bytes"] == SECOND and retry["failures"] == 1
+        assert retry["wait_reason"] == "Transport" and 1 <= retry["after"] - int(time.time()) <= 4
+        origin.timeout = 35
+        origin.handle_request()
+        assert time.time() + 1 >= retry["after"], "early retry on returning connection"
+        assert requests[2:] == [("/partial.bin", f"bytes={SECOND}-", TAG)], requests
         (folder / "stop").touch()
         assert child.wait(timeout=35) == 0
         assert (folder / "done-1").is_file()
@@ -149,7 +172,7 @@ def exercise(binary, extractor, folder, periods):
         final = rows(folder)
         assert len(final) == 3 and all(j["phase"] == "Done" and not j.get("sealed") for j in final)
         assert sorted(others) == sorted(controls)
-        log("PASS", periods, "slow intervals, conditional resume at", CUT, "after",
+        log("PASS", periods, "slow intervals, conditional resumes at", CUT, "and", SECOND, "after",
             round(time.monotonic()-started), "seconds")
 
 

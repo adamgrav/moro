@@ -1,9 +1,10 @@
 """Interrupt the real web reader, including an edited partial of the same size."""
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 import hashlib
 import json
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -109,6 +110,14 @@ def verify(binary, parent=None, pressure=None, *, finish_chunked=False):
                 saved = checkpoint["saved"]
                 assert 17 * chunk <= saved < partial.stat().st_size
                 assert checkpoint["checksum"] == zlib.crc32(data[:saved])
+                def check_counts():
+                    # Admission runs before the first network byte. The disk
+                    # length includes an uncommitted tail after a hard kill.
+                    with closing(sqlite3.connect(root / "web.db")) as db:
+                        row, = db.execute("SELECT payload FROM queue WHERE id>0")
+                    job = json.loads(row[0])
+                    assert (job["bytes"], job["size"]) == (saved, len(data)), (job["bytes"], job["size"], saved)
+
                 initial = partial.stat()
                 with partial.open("r+b") as output:
                     output.seek(chunk)
@@ -117,6 +126,7 @@ def verify(binary, parent=None, pressure=None, *, finish_chunked=False):
                 bad = subprocess.run(cmd, capture_output=True, timeout=8)
                 assert bad.returncode and b"changed" in bad.stderr and seen == [0], bad
                 assert not (root / "result.bin").exists() and partial.stat().st_size == initial.st_size
+                check_counts()
                 with partial.open("r+b") as output:
                     output.seek(chunk)
                     assert output.read(1) == b"X"
@@ -135,6 +145,7 @@ def verify(binary, parent=None, pressure=None, *, finish_chunked=False):
                         assert b"disk space" in short.stderr, short
                 assert partial.read_bytes() == data[:21*chunk], "unfinished chunked replacement lost saved bytes"
                 assert json.loads(partial.with_name("validator").read_bytes()) == checkpoint
+                check_counts()
                 chunked.clear()
                 tried = [0, saved, saved]
                 if pressure is None:
@@ -181,6 +192,7 @@ def verify(binary, parent=None, pressure=None, *, finish_chunked=False):
                     chunked.clear()
                     assert partial.read_bytes()[:initial.st_size] == data[:21*chunk]
                     assert json.loads(current.read_bytes()) == checkpoint
+                    check_counts()
                     tried.append(saved)
                 subprocess.run(cmd, check=True, timeout=8)
                 assert seen == tried + [saved, saved], seen

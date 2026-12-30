@@ -44,6 +44,7 @@ struct Job {
     after: u64 = 0
     wait_stamp: Option<WaitStamp> = .None
     failures: u64 = 0
+    outage_at: u64 = 0
     wait_reason: WaitReason = .Other
     issue: str = ""
     extracted: str = ""

@@ -108,11 +108,11 @@ fn Session.watch_route(mut s: Session, bus: Bus, now: u64) {
 fn Session.route_progress(mut s: Session, id: u64, now: u64) {
     let watch = s.watching.get(id) ?? return
     // A buffered sample or a single late burst is not proof of recovery.
-    // Require four seconds of sustained delivery, renewing the grace
-    // period with every genuine increase in the meantime.
+    // Require three advances spanning at least four seconds. Slow, bursty
+    // delivery still counts if every increase arrives within the grace.
     if watch.limited || now <= watch.progress { return }
-    if watch.first == 0 || now - watch.progress > HANDOFF_GRACE / 4 { watch.first = now }
-    if now - watch.first >= HANDOFF_GRACE / 2 {
+    if watch.first == 0 || now - watch.progress >= HANDOFF_GRACE { watch.first = now }
+    if watch.progress > watch.first && now - watch.first >= HANDOFF_GRACE / 2 {
         let _ = s.watching.remove(id)
     } else {
         watch.progress = now
