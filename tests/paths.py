@@ -39,6 +39,11 @@ def authority(state):
 def handshake(sock, state, path):
     # This fixture never connects to any requested host. It terminates a
     # single tunnel in-process with either HTTP or a self-signed TLS test.
+    # Only an extra storage tunnel fails in this case. Keep the
+    # already-started first range alive while peers return a refusal.
+    refuse = state.refuse
+    if state.mode == "peer-limit" and not any(op[1].startswith("/storage/") for op in state.transfer):
+        refuse = 0
     if path == "connect":
         header = b""
         while not header.endswith(b"\r\n\r\n"):
@@ -51,7 +56,7 @@ def handshake(sock, state, path):
         if state.mode == "stall-proxy":
             state.release.wait(5)
             return False
-        if state.refuse:
+        if refuse:
             wait = "9999"
             if state.mode == "date":
                 wait = formatdate(time.time()+120, usegmt=True)
@@ -59,7 +64,7 @@ def handshake(sock, state, path):
                 wait = "not-a-deadline"
             elif state.mode == "duplicate":
                 wait = "97\r\nRetry-After: 98"
-            sock.sendall(f"HTTP/1.1 {state.refuse} No\r\nRetry-After: {wait}\r\nContent-Length: 0\r\n\r\n".encode())
+            sock.sendall(f"HTTP/1.1 {refuse} No\r\nRetry-After: {wait}\r\nContent-Length: 0\r\n\r\n".encode())
             return False
         sock.sendall(b"HTTP/1.1 200 Established\r\nRetry-After: 9999\r\n\r\n")
     else:
@@ -75,8 +80,8 @@ def handshake(sock, state, path):
             name = socket.inet_ntoa(take(sock, 4))
         assert name == authority(state) and int.from_bytes(take(sock, 2), "big") == state.port
         state.handshakes.append((path, name))
-        sock.sendall(bytes([5, int(bool(state.refuse)), 0, 1, 127, 0, 0, 1, 0, 0]))
-        if state.refuse:
+        sock.sendall(bytes([5, int(bool(refuse)), 0, 1, 127, 0, 0, 1, 0, 0]))
+        if refuse:
             return False
     return True
 
@@ -151,6 +156,11 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 lo, hi = map(int, self.path.rsplit("/", 1)[1].split("-"))
                 assert 0 <= lo <= hi < len(file.data)
                 payload = file.content[lo:hi + 1]
+                if mode == "peer-limit" and lo == 0:
+                    self.close_connection = True
+                    self._send(200, {}, payload[:PREFIX], length=len(payload))
+                    state.release.wait(.7)
+                    return
                 if mode == "drop" and lo == 0:
                     with lock:
                         if not state.drop:
@@ -328,6 +338,12 @@ def verify(binary):
     with servers(refuse=509, file=small) as s:
         run(binary, s, "mega", ["connect"], file=small, err="Proxy true 9999 ")
         assert not s.transfer
+    for route in ["connect", "socks5h"]:
+        with servers("peer-limit", refuse=503, file=large) as s:
+            err = "Proxy true 9999 " if route == "connect" else "Proxy true 0 "
+            events = run(binary, s, "mega", [route], file=large, err=err)
+            assert len(s.handshakes) >= 2 and len(events) == 2, events
+    print("A refused peer tunnel wins over a simultaneous interruption on the first range")
     with servers("stall", file=large) as s:
         run(binary, s, "mega-cancel", ["socks5h"], file=large, err="Canceled")
         assert len(s.transfer) == 2

@@ -63,21 +63,33 @@ fn Storage.prime(mut r: Storage, streams: [Wire], count: u64) needs { Curl, std.
     r.primed = true
 }
 
+// A 509 sets a shared MEGA deadline. A concurrent 429 or CONNECT
+// refusal can hold just this job for longer. Keep both, in either order.
+fn range_problem(move previous: Option<Fault>, move incoming: Fault) -> Option<Fault> {
+    let .Some(old) = move previous else { return .Some(move incoming) }
+    let prior = if old.server_wait() { old.wait } else { 0 }
+    let next = if incoming.server_wait() { incoming.wait } else { 0 }
+    let shared = std.num.max(old.quota_wait, incoming.quota_wait)
+    let winner = if next > prior || (next == prior && incoming.quota_wait > old.quota_wait) {
+        move incoming
+    } else { move old }
+    winner.quota_wait = shared
+    .Some(move winner)
+}
+
 fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
         let result = streams[r.current].payload(mut buf, check)?
-        // Every poll drives all peers. A quota response on a later range
-        // takes precedence, even if the head is silent or disconnects.
+        // One poll advances the whole pool. Check all completed headers
+        // and failed tunnels before acting on the current range's EOF.
         let problem: Option<Fault> = .None
         for w in streams {
             let code = w.status()
             if code >= 400 {
-                let issue = mega_error(w, code)
-                if problem is .Some(old) {
-                    if old.quota && !issue.quota { continue }
-                    if old.quota == issue.quota && old.wait >= issue.wait { continue }
-                }
-                problem = .Some(move issue)
+                problem = range_problem(move problem, mega_error(w, code))
+            } else if code == 0 {
+                let proxy = Curl.proxy_failure(w.raw)
+                if proxy != 0 { problem = range_problem(move problem, w.proxy_error(proxy)) }
             }
         }
         if move problem is .Some(issue) { fail issue }

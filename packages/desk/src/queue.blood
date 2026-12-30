@@ -334,7 +334,7 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     // exhausted. A manual retry should still honor the response.
     if problem.server_wait() { job.honor_wait(problem, now) }
     let local = problem.reason == .Volume || problem.reason == .Storage
-    if !problem.quota && !local {
+    if problem.quota_wait == 0 && !local {
         if job.failures >= 5 { return }
         job.failures += 1
     }
@@ -350,9 +350,10 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
 fn Queue.failed(mut q: Queue, db: Store, index: u64, problem: Fault) needs { SQL, Timer } fails { Fault } {
     // Our durable timestamps have second precision. Round a server-provided
     // delay up so truncation never sends the next request early.
-    q.jobs[index].problem(problem, seconds() + (if problem.wait > 0 { 1 } else { 0 }))
-    if problem.quota {
-        q.prefs.mega_after = std.num.max(q.prefs.mega_after, q.jobs[index].after)
+    let now = seconds() + (if problem.wait > 0 { 1 } else { 0 })
+    q.jobs[index].problem(problem, now)
+    if problem.quota_wait != 0 {
+        q.prefs.mega_after = std.num.max(q.prefs.mega_after, now + problem.quota_wait)
         db.settings(q.prefs)?
     }
     db.save(q.jobs[index])?

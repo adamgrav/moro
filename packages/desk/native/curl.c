@@ -308,10 +308,13 @@ const char *moro_net_endpoint(Stream *s) {
 // Origin and CONNECT codes are separate namespaces. A proxy-generated
 // 429 or 509 cannot impose a provider wait. Check only on a failed pump.
 long moro_net_proxy_failure(Stream *s) {
+    // Peers may still be negotiating while a different stream is read.
+    // Wait for a completed transfer error before inspecting the tunnel.
+    if (s->done > -1000) return 0;
     long reply = 0;
     curl_easy_getinfo(s->easy, CURLINFO_HTTP_CONNECTCODE, &reply);
     if (reply > 0 && (reply < 200 || reply >= 300)) return reply;
-    if (s->pool->path < CONNECT || s->done > -1000) return 0;
+    if (s->pool->path < CONNECT) return 0;
     switch (-s->done - 1000) {
         case CURLE_COULDNT_RESOLVE_PROXY:
         case CURLE_COULDNT_CONNECT:

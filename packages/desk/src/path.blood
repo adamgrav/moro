@@ -50,7 +50,10 @@ fn missing_path() -> Fault {
 fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
     if count >= -1 { return }
     let code = Curl.proxy_failure(w.raw)
-    if code == 0 { return }
+    if code != 0 { fail w.proxy_error(code) }
+}
+
+fn Wire.proxy_error(w: Wire, code: i64) -> Fault needs { Curl } {
     let message = match code {
         -1 => "Couldn't connect through the proxy"
         407 => "Proxy authentication is required"
@@ -58,7 +61,7 @@ fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
     }
     let retry = code < 0 || code == 408 || code == 429 || code >= 500
     let wait = if retry && code > 0 { std.num.min(Curl.proxy_delay(w.raw), 86400) } else { 0 }
-    fail Fault { message, retry, wait, reason: .Proxy }
+    Fault { message, retry, wait, reason: .Proxy }
 }
 
 // Changes apply only to future additions. An already-running attempt

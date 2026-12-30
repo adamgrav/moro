@@ -47,7 +47,7 @@ fn check_path(base: str, folder: str, args: [str]) needs { Transfer, std.sys.Ran
                         }
                         continue
                     }
-                    if issue.quota { fail fault("Quota ${issue.wait}") }
+                    if issue.quota_wait != 0 { fail fault("Quota ${issue.quota_wait}") }
                     if issue.reason == .Proxy { fail fault("Proxy ${issue.retry} ${issue.wait} ${issue.message}") }
                     if issue.server_wait() { fail fault("Retry ${issue.wait}") }
                     if issue.canceled { fail fault("Canceled $elapsed") }
@@ -187,6 +187,21 @@ fn check_path_queue(dir: str) needs { Library } fails { Fault } {
     s.dispatch(bus, db, mut vault)?
     assert s.wake == expires && bus.jobs.len() == 0 && s.q.quota_probe == 0
     assert s.q.jobs[2].phase == .Waiting && db.load(dir)?.jobs[2].after == expires
+    // Even in one poll, a local proxy delay cannot enlarge the MEGA
+    // deadline for unrelated downloads. Verify persistence in both orders.
+    for first in [true, false] {
+        let tunnel = Fault { reason: .Proxy, message: "Later", retry: true, wait: 1800 }
+        let issues = if first { range_problem(.Some(move tunnel), quota(45)) }
+            else { range_problem(.Some(quota(45)), move tunnel) }
+        let .Some(mixed) = move issues else { fail fault("Missing failure") }
+        assert mixed.reason == .Proxy && mixed.wait == 1800 && mixed.quota_wait == 45
+        s.q.failed(db, 2, mixed)?
+        let restored = db.load(dir)?
+        assert restored.jobs[2].wait_reason == .ProxyDelay
+        assert restored.jobs[2].after == restored.prefs.mega_after + 1755
+    }
+    let .Some(longer) = range_problem(.Some(quota(901)), quota(13)) else { fail missing_path() }
+    assert longer.wait == 901 && longer.quota_wait == 901
     db.run(c"UPDATE queue SET payload=json_set(payload,'$.path.port',65536) WHERE id>0")?
     assert (try db.load(dir)).is_err()
 }

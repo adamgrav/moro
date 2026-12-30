@@ -34,7 +34,7 @@ fn Session.drain(mut s: Session, bus: Bus) needs { Timer } {
                 let _ = s.writers.remove(id)
                 bus.clear(id)
                 if issue.retry && issue.wait > 0 && s.q.find(id) is .Some(i) {
-                    if issue.quota { s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1) }
+                    if issue.quota_wait != 0 { s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.quota_wait + 1) }
                     s.q.jobs[i].problem(issue, seconds() + 1)
                 }
             }

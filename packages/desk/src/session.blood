@@ -378,9 +378,9 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.q.jobs[i].host == "mega.nz" && s.q.jobs[i].path == s.q.path {
                 s.stream_hint = moro.StreamHint {}
             }
-            if issue.quota {
+            if issue.quota_wait != 0 {
                 s.q.quota_probe = 0
-                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.wait + 1)
+                s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.quota_wait + 1)
             }
             if !issue.canceled && issue.reason != .Transport && issue.reason != .Proxy { s.continue_result(bus, id) }
             // A reply already in flight can carry Retry-After even when
@@ -391,7 +391,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             }
             if s.acknowledge(bus, db, id)? is .Some(i) {
                 s.failed(db, i, issue)?
-            } else if issue.quota { db.settings(s.q.prefs)? }
+            } else if issue.quota_wait != 0 { db.settings(s.q.prefs)? }
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)
         .Checking { at, of } => {

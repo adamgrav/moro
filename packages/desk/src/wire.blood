@@ -24,7 +24,9 @@ struct Fault {
     message: str
     retry: bool = false
     wait: u64 = 0
-    quota: bool = false
+    // A provider deadline is distinct from any longer per-job wait
+    // observed on another range during the same multi-handle poll.
+    quota_wait: u64 = 0
     password: bool = false
     reason: WaitReason = .Other
     canceled: bool = false

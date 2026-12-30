@@ -53,7 +53,7 @@ const MEGA_LIMIT: str = "MEGA transfer quota reached"
 fn quota(seconds: u64) -> Fault {
     // When the server omits its reset time, wait conservatively and check again.
     let wait = if seconds == 0 { 3600 } else { std.num.min(seconds, 604800) }
-    Fault { message: MEGA_LIMIT, wait, retry: true, quota: true }
+    Fault { message: MEGA_LIMIT, wait, retry: true, quota_wait: wait }
 }
 
 fn mega_error(w: Wire, code: i64) -> Fault needs { Curl } {
