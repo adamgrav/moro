@@ -89,7 +89,7 @@ def handshake(sock, state, path):
 @contextlib.contextmanager
 def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1"):
     state = SimpleNamespace(mode=mode, transfer=[], handshakes=[], failures=[], release=threading.Event(),
-                            host=host, refuse=refuse, seq=0, drop=False, transferred=0)
+                            host=host, refuse=refuse, seq=0, drop=False, transferred=0, peer=threading.Event())
     lock = threading.Lock()
 
     class Server(ThreadingHTTPServer):
@@ -104,6 +104,10 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
             self.request.settimeout(6)
             self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self.route != "direct" and not handshake(self.request, state, self.route):
+                raise ConnectionResetError
+            if mode == "stall-handshake":
+                # The proxy already accepted CONNECT. Withhold ServerHello.
+                state.release.wait(25)
                 raise ConnectionResetError
             if tls:
                 self.request = tls.wrap_socket(self.request, server_side=True)
@@ -139,8 +143,13 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
 
         def do_GET(self):
             self.record(self.path)
-            if delay:
+            if delay and mode != "peer-quota":
                 time.sleep(delay)
+            if mode == "late-stop":
+                if self.path == "/reply":
+                    return self._send(200, {}, b'[{"e":-17,"tl":321}]')
+                assert self.path == "/storage/0-11"
+                return self._send(509, {"X-MEGA-Time-Left": "456"})
             if mode == "stall":
                 state.release.wait(5)
                 return
@@ -170,6 +179,17 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                         self.connection.settimeout(23)
                         assert not self.connection.recv(1)
                         return
+                if mode == "peer-quota":
+                    if lo == 0:
+                        self.close_connection = True
+                        self._send(200, {}, payload[:PREFIX], length=len(payload))
+                        assert state.peer.wait(4)
+                        self.connection.shutdown(socket.SHUT_WR)
+                        return
+                    state.peer.set()
+                    if delay:
+                        time.sleep(delay)
+                    return self._send(509, {"X-MEGA-Time-Left": "321"})
                 if mode == "peer-limit" and lo == 0:
                     self.close_connection = True
                     self._send(200, {}, payload[:PREFIX], length=len(payload))
@@ -192,7 +212,16 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 self._send(200, {"ETag": ETAG}, UNEVEN[:MIB + 311139], length=len(UNEVEN))
                 state.release.wait(8)
                 return
-            if mode in ["drop", "reject-range", "changed"]:
+            if mode == "stall-body" and self.route == "connect":
+                self.close_connection = True
+                self._send(200, {"ETag": ETAG}, UNEVEN[:PREFIX], length=len(UNEVEN))
+                self.connection.settimeout(65)
+                assert not self.connection.recv(1)
+                return
+            if mode in ["drop", "reject-range", "changed", "stall-body"]:
+                if mode == "stall-body":
+                    assert self.headers["Range"] and self.route == "socks5h"
+                    state.drop = True
                 if not state.drop:
                     state.drop = True
                     return self.cut(UNEVEN, {"ETag": ETAG})
@@ -262,7 +291,9 @@ def run(binary, s, kind, paths, *, err="", file=None, changed=False):
         outputs = sorted(folder.glob("test-*.bin"))
         assert not list(folder.glob(".moro-*")), (kind, paths, p)
         assert not s.failures, s.failures
-        if err:
+        if kind == "late-stop":
+            assert p.returncode == 0 and not outputs, p
+        elif err:
             assert p.returncode == 1 and err.encode() in p.stderr and not outputs, (kind, paths, p)
             if s.mode == "date":
                 assert 110 <= int(p.stderr.split()[2]) <= 120, p
@@ -284,6 +315,9 @@ def run(binary, s, kind, paths, *, err="", file=None, changed=False):
 
 def verify(binary):
     for path in ["direct", "connect", "socks5h"]:
+        with servers("late-stop") as s:
+            events = run(binary, s, "late-stop", [path])
+            assert [v[:2] for v in events] == [(path, "/reply"), (path, "/storage/0-11")]
         with servers("redirect") as s:
             events = run(binary, s, "web", [path])
             assert [v[:2] for v in events] == [(path, "/file"), (path, "/other")]
@@ -361,7 +395,7 @@ def verify(binary):
             err = "Proxy true 9999 " if route == "connect" else "Proxy true 0 "
             events = run(binary, s, "mega", [route], file=large, err=err)
             assert len(s.handshakes) >= 2 and len(events) == 2, events
-    print("A refused peer tunnel wins over a simultaneous interruption on the first range")
+    print("A refused peer tunnel stops a stalled first range")
     with servers("stall", file=large) as s:
         run(binary, s, "mega-cancel", ["socks5h"], file=large, err="Canceled")
         assert len(s.transfer) == 2
@@ -433,7 +467,7 @@ def fixture_tls():
         yield ctx
 
 
-def automatic(binary):
+def automatic(binary, timers=False):
     def attempt(s, mode, *, primary="connect", closed=False, file=None):
         backup = "socks5h" if primary == "connect" else "connect"
         with tempfile.TemporaryDirectory() as tmp, socket.socket() as blocked:
@@ -451,7 +485,7 @@ def automatic(binary):
 
             def launch(step):
                 result = subprocess.run([binary, s.base, root, "path-auto-" + step], env=env,
-                                        capture_output=True, timeout=28)
+                                        capture_output=True, timeout=68 if timers else 28)
                 assert not result.returncode, (step, s.mode, result, s.transfer, s.handshakes)
                 assert b"127.0.0.1" not in result.stderr and not s.failures
                 if file:
@@ -472,6 +506,16 @@ def automatic(binary):
                 assert not path.exists()
                 assert all(t[0] == primary for t in s.handshakes + s.transfer), s.handshakes
             assert not any(t[0] == "direct" for t in s.transfer)
+
+    if timers:
+        with servers("stall-handshake") as s:
+            attempt(s, "handshake")
+            assert len(s.handshakes) == 1 and not s.transfer
+        with servers("stall-body") as s:
+            attempt(s, "finish")
+            assert len(s.transfer) == 2 and s.transfer[1][-1] == f"bytes={PREFIX}-"
+        print("TLS negotiation timeout kept the primary. A silent payload resumed on the approved backup")
+        return
 
     for primary in ["connect", "socks5h"]:
         for case in ["specific", "excluded", "included"]:
@@ -515,6 +559,12 @@ def automatic(binary):
                 assert tickets[0][2] != tickets[1][2]
                 assert s.transfer[-1][1].startswith(f"/storage/{PREFIX // 16 * 16}-")
     print("MEGA opt-in, fresh tickets, verified partial resume, quota, tamper and default isolation passed")
+    large = File(20 * MIB + 33, "transfer.bin")
+    for delay in (0, .05):
+        with servers("peer-quota", file=large, delay=delay) as s:
+            attempt(s, "quota", file=large)
+            assert s.peer.is_set() and len([t for t in s.transfer if t[1] == "ticket"]) == 1
+    print("Peer quota arriving with or just after a short first range prevented automatic failover")
 
 
 def session(binary):

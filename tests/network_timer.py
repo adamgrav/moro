@@ -134,11 +134,13 @@ def silent_storage(binary):
 
 
 if __name__ == "__main__":
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         jobs = [pool.submit(silent_storage, sys.argv[1]), pool.submit(same_interface, sys.argv[1])]
         movement = pool.submit(paths.moving_mega, sys.argv[1])
+        proxy = pool.submit(paths.automatic, sys.argv[1], True)
         for offset in (0, 1, 1024**2 + 32779):
             jobs.append(pool.submit(verify, sys.argv[1], offset))
         for job in jobs:
             print(job.result())
         movement.result()
+        proxy.result()

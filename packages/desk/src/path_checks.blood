@@ -1,5 +1,28 @@
 namespace desk
 
+// Cancellation between the last bytes and EOF cannot hide a wait.
+// Only use the loopback origin set up by tests/paths.py.
+fn completed_wait(base: str, path: DownloadPath) needs { Curl, std.sys.Clock } fails { Fault } {
+    let wire = Wire.via(path)?
+    defer Wire.close(move wire)
+    wire.start(Request { url: "$base/reply" })?
+    let raw = wire.raw
+    let body = wire.body(4096, true, { => Curl.complete(raw) != 0 })?
+    let .Err(api) = try reply(body.view_of()) else { fail invalid_reply() }
+    assert api.quota_wait == 321
+    let wires = Vec.new_linear<Wire>()
+    defer close_streams(move wires)
+    wires.push_linear(wire.peer(WINDOW)?)
+    let info = Ticket { storage: "$base/storage", size: 12, name: "test" }
+    let storage = Storage.open(wires.view_of(), info, 0, moro.Ranges { count: 1, bytes: 12 })?
+    let buf = std.bytes.Bytes.zeroed(WINDOW)
+    while wires[0].status() == 0 {
+        if wires[0].next(mut buf) < -1 { fail invalid_reply() }
+    }
+    let .Err(wait) = try storage.read(wires.view_of(), mut buf, { _ => Permit { stopped: true } }) else { fail invalid_reply() }
+    assert wait.quota_wait == 456
+}
+
 // Loopback only. No file names, URLs, credentials or arbitrary proxy
 // addresses on the command line. The key belongs to a generated fixture.
 fn check_path(base: str, folder: str, args: [str]) needs { Transfer, std.sys.Random, std.sys.Stdio } fails { Fault } {
@@ -9,6 +32,10 @@ fn check_path(base: str, folder: str, args: [str]) needs { Transfer, std.sys.Ran
     if port == 0 || port > 65535 { fail fault("Invalid port") }
     let url = if scenario == "name" { "http://media.moro.invalid:$port" }
         else if scenario == "tls" { "https://127.0.0.1:$port" } else { base.clone() }
+    if scenario == "late-stop" {
+        completed_wait(base, DownloadPath.parse(args[4]) ?? fail missing_path())?
+        return
+    }
     let cache = MegaConnections {}
     defer MegaConnections.close(move cache)
     let item = Source {}

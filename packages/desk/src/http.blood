@@ -50,7 +50,13 @@ fn server_error(w: Wire, status: i64) -> Fault needs { Curl } {
 
 fn Wire.read(w: Wire, mut buf: std.bytes.Bytes, mega_api: bool, stopped: () -> bool) -> u64 needs { Curl } fails { Fault } {
     loop {
-        if stopped() { fail canceled() }
+        if stopped() {
+            // The final bytes can precede EOF by one pass. Parse an
+            // already complete API reply so we retain a supplied wait.
+            // Never make another read just to finish a canceled response.
+            if mega_api && Curl.complete(w.raw) != 0 { return 0 }
+            fail canceled()
+        }
         let count = w.next(mut buf)
         w.check_proxy(count)?
         let code = w.status()

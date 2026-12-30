@@ -247,15 +247,11 @@ int moro_net_begin(Stream *s, const char *url, const char *range, const char *he
     return 0;
 }
 
-static int pump(Stream *s) {
-    if (s->paused && !s->used) {
-        s->paused = 0;
-        if (curl_easy_pause(s->easy, CURLPAUSE_CONT) != CURLE_OK) return -2;
-    }
-    if (advance(s->pool, s->used || s->done)) return -2;
+static int poll_pool(Pool *pool, int buffered) {
+    if (advance(pool, buffered)) return -2;
     int left;
     CURLMsg *m;
-    while ((m = curl_multi_info_read(s->pool->multi, &left))) {
+    while ((m = curl_multi_info_read(pool->multi, &left))) {
         Stream *owner = NULL;
         if (m->msg != CURLMSG_DONE ||
             curl_easy_getinfo(m->easy_handle, CURLINFO_PRIVATE, &owner) != CURLE_OK || !owner)
@@ -264,6 +260,20 @@ static int pump(Stream *s) {
     }
     return 0;
 }
+
+static int pump(Stream *s) {
+    if (s->paused && !s->used) {
+        s->paused = 0;
+        if (curl_easy_pause(s->easy, CURLPAUSE_CONT) != CURLE_OK) return -2;
+    }
+    return poll_pool(s->pool, s->used || s->done);
+}
+
+// Observe the pool without resuming paused payloads or issuing new work.
+// Blood bounds how long to allow for replies on outstanding ranges.
+int moro_net_observe(Stream *s) { return poll_pool(s->pool, 1); }
+int moro_net_awaiting(Stream *s) { return s->attached && !s->done && !s->headers_complete; }
+int moro_net_complete(Stream *s) { return s->done == -1 && s->used == 0; }
 
 // -1 = end, -2 = transport failure, 0 = poll again, positive = bytes.
 int moro_net_next(Stream *s, uint8_t *out, size_t capacity) {
@@ -329,13 +339,15 @@ long moro_net_proxy_failure(Stream *s) {
         case CURLE_OPERATION_TIMEDOUT: {
             curl_off_t ready = 0;
             curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &ready);
-            if (!reply && !ready) {
+            // An accepted CONNECT tunnel can still stall before the
+            // origin TLS handshake. It has not carried a request yet.
+            if (!ready) {
                 // A local port can silently drop SYNs instead of refusing
                 // them. Require positive OS evidence of connection loss.
                 // A timeout during negotiation stays ambiguous.
                 long error = 0, proxy = 0;
                 curl_off_t connected = 0;
-                if (s->done == -1000 - CURLE_OPERATION_TIMEDOUT &&
+                if (!reply && s->done == -1000 - CURLE_OPERATION_TIMEDOUT &&
                     curl_easy_getinfo(s->easy, CURLINFO_OS_ERRNO, &error) == CURLE_OK && error == ETIMEDOUT &&
                     curl_easy_getinfo(s->easy, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected &&
                     curl_easy_getinfo(s->easy, CURLINFO_PROXY_ERROR, &proxy) == CURLE_OK && !proxy)

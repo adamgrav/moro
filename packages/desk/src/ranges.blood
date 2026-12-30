@@ -82,28 +82,60 @@ fn range_problem(move previous: Option<Fault>, move incoming: Fault) -> Option<F
     .Some(move winner)
 }
 
+fn range_replies(streams: [Wire]) -> Option<Fault> needs { Curl } {
+    let problem: Option<Fault> = .None
+    for w in streams {
+        let code = w.status()
+        if code >= 400 {
+            problem = range_problem(move problem, mega_error(w, code))
+        } else if code == 0 {
+            let proxy = Curl.proxy_failure(w.raw)
+            if proxy != 0 { problem = range_problem(move problem, w.proxy_error(proxy)) }
+        }
+    }
+    move problem
+}
+
+// The first socket can close just before a sibling reports a provider
+// wait. Briefly collect headers from requests already in the pool. Do
+// not start, resume or write any more payloads. An unresolved sibling
+// makes this failure ambiguous, so keep the original connection.
+fn range_loss(streams: [Wire], move loss: Fault, check: Claim -> Permit) -> Fault needs { Curl, std.sys.Clock } {
+    if !loss.disconnected() || streams.len() <= 1 { return move loss }
+    let deadline = std.sys.Clock.now() + 200000000
+    loop {
+        let outstanding = for w in streams {
+            if Curl.awaiting(w.raw) != 0 { break true }
+        } else { false }
+        if !outstanding { break }
+        if check(.Poll).stopped || std.sys.Clock.now() >= deadline || Curl.observe(streams[0].raw) != 0 {
+            loss.loss = .None
+            break
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+    if move range_replies(streams) is .Some(issue) {
+        if move range_problem(.Some(loss.clone()), move issue) is .Some(final) { return move final }
+    }
+    move loss
+}
+
 fn Storage.read(mut r: Storage, streams: [Wire], mut buf: std.bytes.Bytes, check: Claim -> Permit) -> u64 needs { Curl, std.sys.Clock } fails { Fault } {
     loop {
-        let result = streams[r.current].payload(mut buf, check)?
-        // One poll advances the whole pool. Check all completed headers
-        // and failed tunnels before acting on the current range's EOF.
-        let problem: Option<Fault> = .None
-        for w in streams {
-            let code = w.status()
-            if code >= 400 {
-                problem = range_problem(move problem, mega_error(w, code))
-            } else if code == 0 {
-                let proxy = Curl.proxy_failure(w.raw)
-                if proxy != 0 { problem = range_problem(move problem, w.proxy_error(proxy)) }
-            }
-        }
-        if move problem is .Some(issue) { fail issue }
+        let attempt = try streams[r.current].payload(mut buf, check)
+        // Inspect even after cancellation. A completed refusal or wait
+        // belongs to the job even if a stop arrived in this same poll.
+        if move range_replies(streams) is .Some(issue) { fail range_loss(streams, move issue, check) }
+        let result = match move attempt { .Err(issue) => fail move issue, .Ok(value) => value }
         if result == 0 {
             if !r.primed { r.prime(streams, 0)? }
             continue
         }
         streams[r.current].check_proxy(result)?
-        let count = read_result(result)?
+        let count = match move (try read_result(result)) {
+            .Err(issue) => fail range_loss(streams, move issue, check)
+            .Ok(value) => value
+        }
         let status = streams[r.current].status()
         if status != 200 && status != 206 { fail mega_error(streams[r.current], status) }
         if count > r.span { fail invalid_reply() }
