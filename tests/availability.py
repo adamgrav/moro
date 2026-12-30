@@ -11,12 +11,79 @@ import tempfile
 import threading
 import time
 
-from mega import File, attr
+from urllib.parse import parse_qs, urlsplit
+
+from mega import File, SHARE, aes, attr, b64
 from origin import _Handler, ThreadingHTTPServer
 
 
 def log(*args):
     print(datetime.now(timezone.utc).isoformat(timespec="seconds"), *args, flush=True)
+
+
+def nested(binary):
+    sample = File(111)
+    calls = []
+    errors = []
+    listings = {}
+    directory = bytes(range(17, 33))
+    group_key = "root0000:" + b64(aes(directory, SHARE, "ecb"))
+    file_key = "root0000:" + b64(aes(sample.raw, SHARE, "ecb"))
+    names = [attr(f"Frame {n}.dat", bytes(range(16))) for n in range(48)]
+    for i in range(6):
+        label = f"Visible {i}" if i in (1, 4) else f"Hidden {i}"
+        tree = [{"h": h, "p": p, "t": 1, "a": attr(name, directory), "k": group_key}
+                for h, p, name in (("root0000", "", label), ("nest0000", "root0000", "North"),
+                                  ("nest0001", "nest0000", "Plates"))]
+        tree.extend({"h": f"Leaf{1000+i*48+n}", "p": "nest0001", "t": 0, "s": 111,
+                     "a": name, "k": file_key} for n, name in enumerate(names))
+        listings[f"Tree{1000+i}"] = tree
+
+    class Origin(_Handler):
+        def do_GET(self):
+            errors.append("Unexpected payload")
+            self._send(400, {})
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]
+            if name not in listings or payload != [{"a": "f", "r": 1, "c": 1}]:
+                errors.append("Expected only a folder listing")
+                return self._send(400, {})
+            calls.append(name)
+            tree = listings[name]
+            if name == "Tree1000" and calls.count(name) == 1:
+                tree = [e for e in tree if e["h"] != "Leaf1000"]
+            self._send(200, {}, json.dumps([{"f": tree}]).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server, tempfile.TemporaryDirectory() as work:
+        thread = threading.Thread(target=server.serve_forever, args=(.05,))
+        thread.start()
+        folder = Path(work)
+        try:
+            (folder / "test-key").write_bytes(secrets.token_bytes(32))
+            (folder / "sample-key").write_text(sample.key)
+            (folder / "tree-key").write_text(b64(SHARE))
+            url = f"http://127.0.0.1:{server.server_port}"
+            run = subprocess.run([binary, folder, url, "", "outline-watch"], capture_output=True, timeout=30)
+            assert run.returncode == 0 and not errors, (errors, calls, run.stderr[-650:])
+            assert len(calls) == 12, calls
+            for part in (calls[:6], calls[6:]):
+                assert set(part[:2]) == {"Tree1001", "Tree1004"} and set(part) == set(listings), calls
+            with sqlite3.connect(folder / "store") as db:
+                assert db.execute("SELECT COUNT(*) FROM queue WHERE id>0").fetchone() == (0,)
+                assert db.execute("SELECT COUNT(*) FROM history").fetchone() == (0,)
+                rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM stash ORDER BY id")]
+            assert len(rows) == 288 and len({r["listing"] for r in rows}) == 6
+            assert all(r["checked_at"] and r["state"] == "Ready" and r["group"].endswith("/North/Plates")
+                       and r["name"] == f"Frame {i % 48}.dat" for i, r in enumerate(rows))
+            journal = (folder / "store").read_bytes()
+            assert all(key.encode() not in journal for key in [sample.key, b64(SHARE)])
+            assert not list(folder.glob(".moro-*")) and not list(folder.glob("*.dat"))
+            log("PASS nested", calls, "two visible folders first, 288 files twice, one disappearance, zero transfers")
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def verify(binary, extended, full):
@@ -137,4 +204,6 @@ if __name__ == "__main__":
     size.add_argument("--full", action="store_true", help="use all 20,000 saved rows for one pass")
     size.add_argument("--extended", action="store_true", help="keep the window open through three six-hour refreshes")
     args = parser.parse_args()
+    if not args.extended and not args.full:
+        nested(args.binary)
     verify(args.binary, args.extended, args.full)

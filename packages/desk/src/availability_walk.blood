@@ -245,9 +245,63 @@ fn unlock_refresh(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault
     assert bus.tools.len() == 0 && bus.jobs.len() == 0 && s.result.is_none()
 }
 
+// Simultaneously visible folders take precedence over hidden and older
+// bookmarks. A folder always uses one listing, even past the file batch limit.
+fn watch_folders(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let share = std.sys.Fs.read_text("$dir/tree-key") ?? fail bad_key()
+    let sample = std.sys.Fs.read_text("$dir/sample-key") ?? fail bad_key()
+    let files = Vec.new<Saved>()
+    for n in 0..6 {
+        let handle = "Tree${1000 + n}"
+        let label = if n == 1 || n == 4 { "Visible $n" } else { "Hidden $n" }
+        let url = "https://mega.nz/folder/$handle#$share"
+        for k in 0..48 {
+            let id = files.len() + 1
+            let source = Source { id: "Leaf${999 + id}", key: sample.clone(), folder: handle.clone(), url: url.clone() }
+            files.push(Saved { id, batch: n + 1, name: "Original $k.dat", state: .Ready,
+                sealed: vault.seal(id, source)?, fingerprint: fingerprint(source),
+                host: "mega.nz", collection: "owner-$n", size: 111, group: "$label/North/Plates", listing: digest(url) })
+        }
+    }
+    s.q.edit_stash(db, Set.new(), move files)?
+    Mac.observe()
+    defer Mac.unobserve()
+    let pump = EventPump { native: true, initial_until: std.sys.Clock.now() + 1500000000 }
+    set(ui.id, c"setIgnoresMouseEvents:", 1)
+    set(ui.id, c"orderFront:", 0)
+    ui.page(true)
+    let _ = ui.list.checked.insert(1)
+    let _ = ui.list.checked.insert(2)
+    set(ui.search, c"setStringValue:", ns("Visible"))
+    ui.show(mut s)
+    assert ui.list.indices.len() == 96 && ui.list.hidden == 2 && ui.list.picked == 2
+    // Filtering opens paths to reveal matches. Fold the two roots so
+    // both labels really are in the viewport at the same time.
+    if ui.list.tree.visible.len() > 2 { ui.list.collapse(std.u64.MAX) }
+    ui.show(mut s)
+    assert ui.list.tree.visible.len() == 2 && ui.list.visible_saved(470.0).len() == 96
+    for pass in 0..2 {
+        if pass == 1 {
+            for _ in 0..2 { ui.handle(mut s, bus, db, mut vault, REFRESH_STASH)? }
+        }
+        while s.availability.finished != 6 || !s.checking.is_empty() || !s.availability.order.is_empty() {
+            if !pump.next(mut ui, mut s, bus, db, mut vault)? { fail fault("Unexpected quit") }
+            if s.blocked() || !s.availability.error.is_empty() { fail fault("Checks stopped") }
+            assert ui.sheet.mode == .Closed && ui.list.stash && s.q.jobs.is_empty() && s.result.is_none()
+        }
+        ui.show(mut s)
+        assert s.q.stash.len() == 288 && ui.list.imports == 6 && ui.list.picked == 1 && ui.list.hidden == 1
+        assert ui.list.checked.contains(2) && !ui.list.checked.contains(1)
+        assert s.q.stash[0].state == (if pass == 0 { .Blocked } else { .Ready })
+        assert s.q.stash[1].group == "Hidden 0/North/Plates"
+    }
+}
+
 // Use the real window event loop. Give each saved file its own import and
 // filter down to the last one. Only the test server can change its status.
 fn watch_stash(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    if present("${s.q.prefs.destination}/tree-key").is_some() { watch_folders(mut ui, mut s, bus, db, mut vault)?; return }
     let dir = s.q.prefs.destination.clone()
     let key = std.sys.Fs.read_text("$dir/sample-key") ?? fail bad_key()
     let files = Vec.new<Saved>()
