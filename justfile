@@ -108,6 +108,14 @@ test-power: native
     blood build desk.smoke.main --release -o .work/power
     python3 -B tests/power.py .work/power
 
+# Isolate silent socket waits and paced HTTP writes in workers and AppKit.
+bench-wake rounds="4": native
+    mkdir -p .work
+    /usr/bin/clang -O2 -Wall -Wextra -Werror tests/usage.c -o .work/usage
+    blood build desk.rig.main --release -o .work/wake-rig
+    blood build desk.smoke.main --release -o .work/wake-ui
+    python3 -Bu tests/wake_profile.py .work/wake-rig .work/wake-ui .work/usage --rounds {{quote(rounds)}}
+
 # A private, hidden AppKit window and process-only idle statistics.
 bench-idle peer="": native
     mkdir -p .work
