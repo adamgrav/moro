@@ -4,6 +4,10 @@ The rig owns one disposable SQLite database from the first to the last batch.
 Its binary may be replaced atomically between kills for a cross-build run.
 """
 import argparse
+from collections import Counter
+import contextlib
+import os
+from types import SimpleNamespace
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -62,13 +66,37 @@ def exercise(args, folder):
     results = {}
     posts = {}
     seen = []
-    deaths = 0
+    deaths = pending_at_kill = 0
+    traffic = Counter()
+    failures = []
+    binding = SimpleNamespace(mode="endurance", host="127.0.0.1", handshakes=[], refuse=0)
+
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            failures.append("handler failure")
+            super().handle_error(request, client_address)
 
     class Handler(_Handler):
+        def setup(self):
+            if self.server.tunnel:
+                # The tunnel terminates here. No forwarded sockets or live endpoints.
+                from paths import handshake
+                self.request.settimeout(10)
+                assert handshake(self.request, binding, args.route)
+            super().setup()
+
+        def check_path(self, purpose):
+            tunnel = purpose in ("ticket", "body") and args.route in ("connect", "socks5h")
+            assert self.server.tunnel == tunnel, (purpose, self.server.tunnel, tunnel)
+            assert self.headers["Host"] == f"127.0.0.1:{binding.port}"
+            assert not self.headers.get("Proxy-Authorization")
+            traffic[purpose] += 1
+
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             reply = []
             for item in request:
+                self.check_path("ticket" if "g" in item else "inspect")
                 assert item["p"] == key
                 info = {"s": len(file.data), "at": file.attr}
                 if "g" in item:
@@ -80,6 +108,7 @@ def exercise(args, folder):
             self._send(200, {}, json.dumps(reply).encode())
 
         def do_GET(self):
+            self.check_path("post" if self.path.startswith("/reader/") else "body")
             if self.path.startswith("/reader/"):
                 assert self.path in posts
                 return self._send(200, {"Content-Type": "text/html; charset=utf-8"}, posts.pop(self.path))
@@ -105,9 +134,11 @@ def exercise(args, folder):
             self._send(206, headers, raw[offset:])
 
     def launch():
+        env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        env["no_proxy"] = "*"
         if args.window:
-            return subprocess.Popen([args.binary, folder, base, args.extractor, "endurance"])
-        return subprocess.Popen([args.binary, base, folder, "endurance", args.extractor])
+            return subprocess.Popen([args.binary, folder, base, args.extractor, "endurance"], env=env)
+        return subprocess.Popen([args.binary, base, folder, "endurance", args.extractor], env=env)
 
     def wait_for(ready):
         deadline = time.monotonic() + 40
@@ -116,11 +147,22 @@ def exercise(args, folder):
             assert time.monotonic() < deadline, (n, drops, quota)
             time.sleep(.025)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        base = f"http://127.0.0.1:{server.server_port}"
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+    with contextlib.ExitStack() as stack:
+        def listen(tunnel):
+            server = stack.enter_context(Server(("127.0.0.1", 0), Handler))
+            server.tunnel = tunnel
+            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .025})
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+            return server.server_port
+
+        binding.port = listen(False)
+        base = f"http://127.0.0.1:{binding.port}"
+        if args.route:
+            setting = "direct" if args.route == "direct" else f"{args.route}:{listen(True)}"
+            (folder / "DownloadPath").write_text(setting)
         process = launch()
-        thread.start()
         start = time.time()
         log("starting", args.cycles, "mixed batches")
         try:
@@ -146,12 +188,14 @@ def exercise(args, folder):
                 extracted = folder / f"Kit-{n}/Notes/readme.txt"
                 if args.crash_every and n % args.crash_every == 0:
                     wait_for(lambda: extracted.exists() and drops and quota)
+                    pending_at_kill += int(len(drops) == 1 and len(quota) == 1)
                     process.kill()
                     process.wait(timeout=5)
                     deaths += 1
                     (folder / f"batch-{n}").unlink()
                     process = launch()
                 wait_for(lambda: (folder / f"done-{n}").is_file())
+                assert not failures, (n, failures)
                 assert not posts, (n, "unread post")
                 assert drops == [0, 65713], drops
                 assert len(quota) == 2 and quota[1] - quota[0] >= 2, quota
@@ -182,9 +226,7 @@ def exercise(args, folder):
             if process.poll() is None:
                 process.kill()
                 process.wait()
-            server.shutdown()
-            thread.join()
-    assert seen
+    assert seen and not failures
     with sqlite3.connect(folder / "store") as db:
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         rows = [json.loads(row[0]) for row in db.execute("SELECT payload FROM queue WHERE id > 0")]
@@ -196,8 +238,17 @@ def exercise(args, folder):
     assert all(not job.get("sealed") and job.get("finished") and not job.get("issue") for job in rows)
     assert {Path(job["target"]).name for job in rows} == {name for name in results if "/" not in name}
     assert all(hashlib.sha256((folder / name).read_bytes()).digest() == digest for name, digest in results.items())
+    if args.route:
+        kind = {"direct": "Direct", "connect": "Connect", "socks5h": "Socks5h"}[args.route]
+        assert all(row["path"]["kind"] == kind for row in rows), rows[0]["path"]
+        if args.route != "direct":
+            assert binding.handshakes and all(row["path"]["port"] == int(setting.split(":")[1]) for row in rows)
+        assert traffic["inspect"] == len(seen) and traffic["post"] == (3*len(seen) if args.posts else 0)
+        assert traffic["ticket"] == 2*len(seen) and traffic["body"] == 4*len(seen) + len(seen)//2
+        log("route", args.route, "tunnels", len(binding.handshakes), "verified", dict(traffic))
     if args.posts:
         log("post documents read", 3 * len(seen))
+    log("kills while both retries pending", pending_at_kill, "of", deaths)
     log("PASS", len(rows), "jobs", deaths, "forced restarts", round(time.time()-start), "seconds")
 
 
@@ -205,6 +256,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("extractor")
+    parser.add_argument("--route", choices=("direct", "connect", "socks5h"), help="instrument the download path")
     parser.add_argument("--window", action="store_true", help="use desk.smoke with an invisible AppKit window")
     parser.add_argument("--posts", action="store_true", help="pass every link through a local protected post")
     parser.add_argument("--cycles", type=int, default=3)

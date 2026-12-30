@@ -7,6 +7,10 @@ struct Endurance {
     accepted: u64 = 0
 }
 
+fn Session.test_path(mut s: Session, dir: str) needs { std.sys.Fs, Disk } fails { Fault } {
+    if !absent("$dir/DownloadPath") { s.default_path(lab_path(dir)?)? }
+}
+
 fn Endurance.ready(mut run: Endurance, s: Session) -> bool needs { Library } fails { Fault } {
     let count = s.q.jobs.len()
     assert count % 3 == 0
@@ -39,6 +43,7 @@ fn Endurance.input(run: Endurance) -> Option<str> needs { Library } fails { Faul
 // between batches. A killed process needs only its journal and test key.
 fn exercise_endurance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
     let run = Endurance { dir: s.q.prefs.destination.clone() }
+    s.test_path(run.dir)?
     loop {
         s.tick(bus, db, mut vault)?
         if s.result is .Some(batch) {
@@ -63,6 +68,7 @@ fn window_endurance(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vau
     set(ui.id, c"setIgnoresMouseEvents:", 1)
     set(ui.id, c"orderFront:", 0)
     let run = Endurance { dir: s.q.prefs.destination.clone() }
+    s.test_path(run.dir)?
     loop {
         let pool = Mac.pool()
         defer Mac.pop(pool)
