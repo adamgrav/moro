@@ -220,7 +220,7 @@ fn exercise_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base:
 
 // The first process sees an online route reevaluation, a replacement
 // interface and sleep. A new process then reopens the durable checkpoint.
-fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault, deep: bool) needs { Library } fails { Fault } {
     let dir = s.q.prefs.destination.clone()
     let fresh = s.q.jobs.is_empty()
     s.default_path(lab_path(dir)?)?
@@ -234,6 +234,9 @@ fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault) 
     }
     let pump = EventPump {}
     let started = std.sys.Clock.now()
+    // The long fixture crosses multiple range windows before every stop.
+    // Eleven more bytes are saved than can be reused without realignment.
+    let stride: u64 = if deep { 26 * 1024 * 1024 + 195136 } else { 195136 }
     let lap: u64 = 0
     loop {
         if std.sys.Clock.now() - started > 20000000000 { fail fault("MEGA handoff stalled") }
@@ -245,11 +248,11 @@ fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault) 
             if j.phase == .Done { return }
         } else if s.sleeping && s.writers.is_empty() {
             let saved = db.load(dir)?
-            assert lap == 3 && j.phase == .Queued && j.bytes == lap * 195136 + 11
+            assert lap == 3 && j.phase == .Queued && j.bytes == lap * stride + 11
             assert saved.jobs[0].bytes == j.bytes && saved.jobs[0].phase == .Queued
             return
         } else if j.phase == .Busy && !s.offline() && s.rates.contains(j.id) &&
-            present("${j.stage.dir}/partial") is .Some(stat) && stat.len >= lap * 195136 + 195147 {
+            present("${j.stage.dir}/partial") is .Some(stat) && stat.len >= (lap + 1) * stride + 11 {
             if lap == 0 { pump.environment(mut s, bus, db, 4)? }
             else if lap == 1 { pump.environment(mut s, bus, db, 20)? }
             else { pump.environment(mut s, bus, db, 18)? }

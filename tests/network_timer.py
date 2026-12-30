@@ -147,10 +147,12 @@ if __name__ == "__main__":
         jobs = [pool.submit(silent_storage, sys.argv[1]), pool.submit(same_interface, sys.argv[1])]
         jobs.append(pool.submit(same_interface, sys.argv[1], bursts=True))
         movement = pool.submit(paths.moving_mega, sys.argv[1])
+        parallel = pool.submit(paths.moving_mega, sys.argv[1], deep=True)
         proxy = pool.submit(paths.automatic, sys.argv[1], True)
         for offset in (0, 1, 1024**2 + 32779):
             jobs.append(pool.submit(verify, sys.argv[1], offset))
         for job in jobs:
             print(job.result())
         movement.result()
+        parallel.result()
         proxy.result()

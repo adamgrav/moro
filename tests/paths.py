@@ -87,7 +87,7 @@ def handshake(sock, state, path):
 
 
 @contextlib.contextmanager
-def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1"):
+def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0.1", span=PREFIX):
     state = SimpleNamespace(mode=mode, transfer=[], handshakes=[], failures=[], release=threading.Event(),
                             host=host, refuse=refuse, seq=0, drop=False, transferred=0, peer=threading.Event())
     lock = threading.Lock()
@@ -173,8 +173,11 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 if mode == "handoff":
                     ticket = int(self.path.split("/")[2])
                     if ticket <= 3:
-                        if lo == (ticket - 1) * (PREFIX // 16 * 16):
-                            self._send(200, {}, payload[:PREFIX], length=len(payload))
+                        cut = (ticket - 1) * (span // 16 * 16) + span
+                        if hi < cut:
+                            return self._send(200, {}, payload)
+                        if lo < cut:
+                            self._send(200, {}, payload[:cut-lo], length=len(payload))
                         self.close_connection = True
                         self.connection.settimeout(23)
                         assert not self.connection.recv(1)
@@ -422,37 +425,52 @@ def verify(binary):
     print("MEGA tickets, origin waits, cache separation, fresh retry, aligned resume and tamper rejection passed")
 
 
-def moving_mega(binary):
-    data = File(20 * MIB + 33, "moving.bin")
-    with servers("handoff", file=data) as s, tempfile.TemporaryDirectory() as tmp:
+def moving_mega(binary, *, deep=False):
+    span = 26 * MIB + PREFIX if deep else PREFIX
+    stride = span // 16 * 16
+    route = "direct" if deep else "socks5h"
+    scenario = "path-handoff-deep" if deep else "path-handoff"
+    data = File((128 if deep else 20) * MIB + 33, "moving.bin")
+    with servers("handoff", file=data, span=span) as s, tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "test-key").write_bytes(os.urandom(32))
         (folder / "key").write_text("/file/xxxxxxxx#" + data.key)
-        (folder / "DownloadPath").write_text(s.paths["socks5h"])
+        (folder / "DownloadPath").write_text(s.paths[route])
         for lap in [3, 4]:
-            result = subprocess.run([binary, s.base, folder, "path-handoff"], capture_output=True, timeout=25)
+            result = subprocess.run([binary, s.base, folder, scenario], capture_output=True, timeout=25)
             assert result.returncode == 0, (s.transfer, result.stderr)
             assert len([r for r in s.transfer if r[1] == "ticket"]) == lap, s.transfer
             if lap == 3:
                 partial, = folder.glob(".moro-*/partial")
-                assert partial.read_bytes() == data.data[:(PREFIX // 16 * 16) * 2 + PREFIX]
+                assert partial.read_bytes() == data.data[:stride * 2 + span]
         assert (folder / "moving.bin").read_bytes() == data.data
         assert not list(folder.glob(".moro-*"))
-        assert all(r[0] == "socks5h" for r in s.transfer)
+        assert all(r[0] == route for r in s.transfer)
         used, tickets, offsets = set(), [], []
-        for route, request, conn, _ in s.transfer:
+        lanes = [set() for _ in range(4)]
+        for _, request, conn, _ in s.transfer:
             if request == "ticket":
                 tickets.append(set())
                 offsets.append([])
+                tickets[-1].add(conn)
             else:
-                assert request.startswith(f"/storage/{len(tickets)}/"), s.transfer
-                offsets[-1].append(int(request.split("/")[-1].split("-")[0]))
-            tickets[-1].add(conn)
+                # A peer already in flight can reach the server after
+                # cancellation. Identify it by its own ticket, not arrival.
+                ticket = int(request.split("/")[2])
+                assert 1 <= ticket <= len(tickets), s.transfer
+                group = ticket - 1
+                offsets[group].append(int(request.split("/")[-1].split("-")[0]))
+                tickets[group].add(conn)
+                lanes[group].add(conn)
         for group in tickets:
             assert group and not group.intersection(used)
             used.update(group)
         begins = [min(values) for values in offsets]
-        assert begins == [n * (PREFIX // 16 * 16) for n in range(4)], s.transfer
+        assert begins == [n * stride for n in range(4)], s.transfer
+        if deep:
+            assert all(len(group) >= 2 for group in lanes[:3]), lanes
+            assert all(len(spans) > 4 for spans in offsets[:3]), offsets
+            print("Storage sockets", list(map(len, lanes)), "requests", list(map(len, offsets)))
     print("MEGA resumed through online change, replacement, sleep and relaunch with fresh tickets at", begins)
 
 
