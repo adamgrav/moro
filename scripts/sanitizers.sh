@@ -13,6 +13,7 @@ for check in asan ubsan tsan; do
     python3 -B tests/mega_reuse.py "$probe" --close 7
     python3 -B tests/paths.py "$probe"
     python3 -B tests/error_headers.py "$probe"
+    python3 -B tests/lookup_delay.py "$probe" --queue
     if [[ $check != tsan ]]; then
         python3 -B tests/mega.py "$probe"
     fi

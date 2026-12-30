@@ -2,7 +2,7 @@ namespace desk
 
 fn next_reference(bus: Bus) -> str fails { Fault } {
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected saved inspection") }
-    let .Inspect { links } = task else { fail fault("Unexpected task") }
+    let .Inspect { links, .. } = task else { fail fault("Unexpected task") }
     assert links.len() == 1
     links[0].clone()
 }
@@ -122,4 +122,58 @@ fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
     third.source.id = "File0004"
     s.scan_done(bus, db, mut vault, Batch { items: [third], errors: Vec.new() })
     assert s.q.stash.len() == 3 && db.load(path)?.stash.len() == 3 && bus.jobs.len() == 0
+}
+
+fn check_lookup_delay(path: str, api: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/lookups.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let root = "https://mega.nz/folder/Folder02#AAAAAAAAAAAAAAAAAAAAAA"
+    let one = Item { name: "One.png", host: "mega.nz", path: "Prints", size: 10,
+        source: Source { id: "File0001", folder: "Folder02", key: "OldKeyOnlyForTests" } }
+    fixture_listing(mut s, bus, db, mut vault, root, [one])?
+    let ids: Set<u64> = Set.new()
+    let _ = ids.insert(s.q.stash[0].id)
+    let text = std.sys.Fs.read_text("$path/links") ?? fail bad_key()
+    let started = seconds()
+    s.inspect(bus, db, mut vault, text, false, 0)?
+    let .Ok(task) = bus.tools.try_recv() else { fail bad_key() }
+    let .Inspect { links, lookup_after } = task else { fail bad_key() }
+    assert lookup_after == 0
+    let batch = preview(Origins { mega: api.clone() }, links, lookup_after, bus.updates, bus.answers, bus.cancel)
+    assert batch.failed.len() == 2 && batch.items.len() == 1 && batch.items[0].host == "example.net"
+    let deadline = batch.lookup_after
+    assert deadline >= started + 91 && deadline <= seconds() + 91 && batch.mega_after == 0
+    // Cancellation must not lose the deadline. The transfer gate is separate.
+    s.cancel_batch(bus, db)?
+    s.scan_done(bus, db, mut vault, move batch)
+    s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    assert s.q.prefs.lookup_after == deadline && s.q.prefs.mega_after == 0
+    assert s.recheck(bus, db, mut vault, ids)?.queued == 1
+    assert s.checks_held && bus.tools.len() == 0
+    // A mixed paste can still keep an ordinary web link. It must not hit
+    // the same metadata service until the saved delay expires.
+    s.inspect(bus, db, mut vault, text, false, 0)?
+    let .Ok(second) = bus.tools.try_recv() else { fail bad_key() }
+    let .Inspect { links: again, lookup_after: until } = second else { fail bad_key() }
+    assert until == deadline
+    let later = preview(Origins { mega: api.clone() }, again, until, bus.updates, bus.answers, bus.cancel)
+    assert later.failed.len() == 2 && later.items.len() == 1 && later.items[0].name == "safe.bin"
+    s.scan_done(bus, db, mut vault, move later)
+    s.next_inspection(bus, mut vault)?
+    assert bus.tools.len() == 0 && s.checks_held && s.q.jobs.is_empty()
+    s.q.prefs.lookup_after = seconds()
+    s.next_inspection(bus, mut vault)?
+    assert next_reference(bus)? == root
+    // Losing storage while the reply is in flight preserves the longer wait.
+    s.freeze(bus, fault("Queue unavailable"))
+    tell(bus.updates, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new(), lookup_after: deadline + 60 } })
+    s.reopen_at = 0
+    s.tick(bus, db, mut vault)?
+    assert !s.blocked() && db.load(path)?.prefs.lookup_after == deadline + 60
+    assert s.q.prefs.mega_after == 0 && bus.jobs.len() == 0 && bus.tools.len() == 0
 }

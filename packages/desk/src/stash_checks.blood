@@ -13,8 +13,8 @@ fn check_inspection_wait(folder: str, api: str, wait: u64) needs { Library, Work
     let start = seconds()
     s.inspect(bus, db, mut vault, std.sys.Fs.read_text("$folder/links") ?? fail fault("Missing links"), true, 0)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("No inspection scheduled") }
-    let .Inspect { links } = task else { fail fault("Expected inspection") }
-    let batch = preview(Origins { mega: api.clone() }, links, bus.updates, bus.answers, bus.cancel)
+    let .Inspect { links, lookup_after } = task else { fail fault("Expected inspection") }
+    let batch = preview(Origins { mega: api.clone() }, links, lookup_after, bus.updates, bus.answers, bus.cancel)
     assert batch.mega_after >= start + wait + 1 && batch.mega_after <= seconds() + wait + 1
     assert batch.failed.len() == 3 && batch.items.len() == 2
     for miss in batch.failed { assert miss.reason.contains("quota") }
@@ -35,8 +35,8 @@ fn check_inspection_wait(folder: str, api: str, wait: u64) needs { Library, Work
 // what is submitted on restart without contacting any provider.
 fn mock_listing(bus: Bus) -> Batch needs { Work } fails { Fault } {
     let .Ok(task) = bus.tools.try_recv() else { fail fault("No inspection scheduled") }
-    let .Inspect { links } = task else { fail fault("Expected inspection") }
-    preview(Origins {}, links, bus.updates, bus.answers, bus.cancel)
+    let .Inspect { links, lookup_after } = task else { fail fault("Expected inspection") }
+    preview(Origins {}, links, lookup_after, bus.updates, bus.answers, bus.cancel)
 }
 
 // An Undo can land *after* the surviving siblings have already been
@@ -402,7 +402,7 @@ fn check_import_feedback(path: str) needs { Library, Work } fails { Fault } {
 fn fixture_listing(mut s: Session, bus: Bus, db: Store, mut vault: Vault, url: str, move items: Vec<Item>) needs { Library } fails { Fault } {
     s.inspect(bus, db, mut vault, url, false, 0)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected listing") }
-    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    let .Inspect { links, .. } = task else { fail fault("Expected inspection") }
     assert links.len() == 1 && links[0] == url
     for item in mut items { item.refresh = url.clone() }
     s.scan_done(bus, db, mut vault, Batch { items, errors: Vec.new() })
@@ -529,7 +529,7 @@ fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
     let _ = all.insert(two)
     s.retry_saved(bus, db, mut vault, 0)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing refresh") }
-    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    let .Inspect { links, .. } = task else { fail fault("Expected inspection") }
     assert links.len() == 1 && links[0] == link
     // A failed commit must not touch the live inspection.
     db.run(c"CREATE TRIGGER reject_remove BEFORE DELETE ON stash BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
@@ -610,7 +610,7 @@ fn check_remove_refresh(path: str) needs { Library, Work } fails { Fault } {
     s.scan_done(bus, db, mut vault, move late)
     s.tick(bus, db, mut vault)?
     let .Ok(retry) = bus.tools.try_recv() else { fail fault("Missing remaining inspection") }
-    let .Inspect { links: rest } = retry else { fail fault("Expected inspection") }
+    let .Inspect { links: rest, .. } = retry else { fail fault("Expected inspection") }
     assert rest.len() == 1 && rest[0] == other
     second.refresh = other.clone()
     s.scan_done(bus, db, mut vault, Batch { items: [second], errors: Vec.new() })
@@ -701,7 +701,7 @@ fn check_share_refresh(path: str) needs { Library, Work } fails { Fault } {
     assert inspection_url(legacy) == link
     s.inspect(bus, db, mut vault, legacy, false, 0)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing listing") }
-    let .Inspect { links } = task else { fail fault("Wrong task") }
+    let .Inspect { links, .. } = task else { fail fault("Wrong task") }
     assert links.len() == 1 && links[0] == link
     let gone = Batch { items: Vec.new(), errors: Vec.new() }
     gone.miss(link, "MEGA link no longer available")

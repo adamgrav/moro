@@ -16,13 +16,15 @@ struct Batch {
     failed: Vec<Miss> = Vec.new()
     resolved_posts: Vec<str> = Vec.new()
     mega_after: u64 = 0
+    lookup_after: u64 = 0
 }
 
 // Metadata replies can carry the same provider wait as a transfer.
 // Retain results from the current reply, then stop probing other MEGA
 // links in this paste. Direct links are independent.
-fn Batch.remember_wait(mut b: Batch, limited: bool, wait: u64) needs { Timer } {
+priv fn Batch.remember_wait(mut b: Batch, limited: bool, retry: bool, wait: u64) needs { Timer } {
     if limited { b.mega_after = std.num.max(b.mega_after, seconds() + wait + 1) }
+    else if retry && wait > 0 { b.lookup_after = std.num.max(b.lookup_after, seconds() + wait + 1) }
 }
 
 fn Batch.miss(mut b: Batch, link: str, message: str) {
@@ -37,7 +39,7 @@ struct Origins { mega: str = MEGA_API, snahp: str = "", notify: bool = false }
 struct Fetch { id: u64, path: DownloadPath, source: Source, stage: Stage, plan: RangePlan }
 
 enum RequestWork {
-    Inspect { links: Vec<str> }
+    Inspect { links: Vec<str>, lookup_after: u64 }
     Recycle { plan: Recycle, temporary: bool }
     Expand { id: u64, serial: u64, run: Expansion, decoder: Decoder, archive: Archive, password: str }
 }
@@ -157,8 +159,8 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
             let info = read_ticket(obj, FileKey.open(raw.view_of())?)?
             let source = Source { id: share.handle.clone(), key: share.key.clone() }
             b.push(Item { source, host: "mega.nz", name: info.name, size: info.size }, mut seen)?
-        } catch { Fault { message, quota: limited, wait, .. } => {
-            b.remember_wait(limited, wait)
+        } catch { Fault { message, quota: limited, retry, wait, .. } => {
+            b.remember_wait(limited, retry, wait)
             b.miss("https://mega.nz/file/${share.handle}#${share.key}", message)
         } }
     }
@@ -167,8 +169,8 @@ fn Batch.files(mut b: Batch, api: str, shares: [moro.Share], cancel: std.sync.Mu
 fn Batch.flush(mut b: Batch, api: str, mut pending: Vec<moro.Share>, cancel: std.sync.Mutex<WorkerState>, mut seen: Set<str>) needs { Work } {
     if pending.is_empty() { return }
     b.files(api, pending, cancel, mut seen) catch {
-        Fault { message, quota: limited, wait, .. } => {
-            b.remember_wait(limited, wait)
+        Fault { message, quota: limited, retry, wait, .. } => {
+            b.remember_wait(limited, retry, wait)
             for share in pending { b.miss("https://mega.nz/file/${share.handle}#${share.key}", message) }
         }
     }
@@ -204,6 +206,9 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                 let .Some(share) = moro.share(addr.path) else { fail bad_key() }
                 if share.folder { b.flush(api, mut pending, cancel, mut seen) }
                 if b.mega_after != 0 { fail fault(MEGA_LIMIT) }
+                if b.lookup_after != 0 && b.lookup_after > seconds() {
+                    fail fault("MEGA asked us to wait before checking links. Retry later.")
+                }
                 if !share.folder {
                     pending.push(move share)
                     if pending.len() < LOOKUP_SIZE { continue }
@@ -223,8 +228,8 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
                 b.flush(api, mut pending, cancel, mut seen)
                 b.push(Item { source: Source { url: link.clone() }, host: addr.host.clone(), name: addr.name() }, mut seen)?
             }
-        } catch { Fault { message, quota: limited, wait, .. } => {
-            b.remember_wait(limited, wait)
+        } catch { Fault { message, quota: limited, retry, wait, .. } => {
+            b.remember_wait(limited, retry, wait)
             b.miss(link, message)
         } }
         if b.items.len() >= MAX_ROWS && i + 1 < links.len() {
@@ -235,8 +240,8 @@ fn Batch.inspect(mut b: Batch, api: str, links: [str], updates: std.sync.Channel
     if !stopped(cancel, 0) { b.flush(api, mut pending, cancel, mut seen) }
 }
 
-fn preview(origins: Origins, links: [str], updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) -> Batch needs { Work } {
-    let batch = Batch { items: Vec.new(), errors: Vec.new() }
+fn preview(origins: Origins, links: [str], lookup_after: u64, updates: std.sync.Channel<Update>, answers: std.sync.Channel<Option<str>>, cancel: std.sync.Mutex<WorkerState>) -> Batch needs { Work } {
+    let batch = Batch { items: Vec.new(), errors: Vec.new(), lookup_after }
     let resolved: Vec<str> = Vec.new()
     if links.is_empty() { batch.errors.push("Paste one or more HTTP, MEGA or Snahp links") }
     for i in 0..links.len() {
@@ -280,7 +285,7 @@ fn helper(origins: Origins, tools: std.sync.Channel<RequestWork>, updates: std.s
         let task = tools.recv() ?? return
         if stopped(cancel, std.u64.MAX) { return }
         match task {
-            .Inspect { links } => tell(updates, .Listed { batch: preview(origins, links, updates, answers, cancel) })
+            .Inspect { links, lookup_after } => tell(updates, .Listed { batch: preview(origins, links, lookup_after, updates, answers, cancel) })
             .Recycle { plan, temporary } => {
                 let moved = if temporary { Set.new() } else {
                     plan.perform({ path => system_trash(path) }, { => cleanup_stopped(cancel) })

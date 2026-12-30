@@ -348,7 +348,7 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
     // A queued recheck waits behind provider deadlines. Skip it when looking
     // for other work. Never spin over the entire library while waiting.
     if !s.check_pending && !s.checks_held { return }
-    let limited = s.q.prefs.mega_after > seconds()
+    let limited = std.num.max(s.q.prefs.mega_after, s.q.prefs.lookup_after) > seconds()
     if !s.check_pending && limited { return }
     s.checks_held = false
     s.check_pending = true
@@ -369,7 +369,9 @@ fn Session.next_inspection(mut s: Session, bus: Bus, mut vault: Vault) needs { K
     s.dispatched = move sent
     s.checking = "Checking links…"
     s.changed = true
-    let _ = bus.tools.send(.Inspect { links })
+    // Rechecks wait in the queue. A new paste can contain independent web
+    // links or protected posts, so carry the deadline into their resolution.
+    let _ = bus.tools.send(.Inspect { links, lookup_after: s.q.prefs.lookup_after })
 }
 
 fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch: Batch) needs { Library } fails { Fault } {
@@ -646,10 +648,13 @@ fn Session.scan_done(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move
     s.checking = ""
     s.changed = true
     // A canceled review may still have learned a provider deadline.
-    if batch.mega_after > s.q.prefs.mega_after {
-        s.q.prefs.mega_after = batch.mega_after
-        s.q.quota_probe = 0
-        s.schedule = true
+    if batch.mega_after > s.q.prefs.mega_after || batch.lookup_after > s.q.prefs.lookup_after {
+        s.q.prefs.lookup_after = std.num.max(batch.lookup_after, s.q.prefs.lookup_after)
+        if batch.mega_after > s.q.prefs.mega_after {
+            s.q.prefs.mega_after = batch.mega_after
+            s.q.quota_probe = 0
+            s.schedule = true
+        }
         if move (try db.settings(s.q.prefs)) is .Err(reason) {
             s.scanning = 0
             s.freeze(bus, reason)

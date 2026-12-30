@@ -140,6 +140,7 @@ fn check_clock_restore(path: str) needs { Library } fails { Fault } {
         assert q.add(db, mut vault, [sample])? == 1
         db.clock = first
         q.prefs.mega_after = 105900
+        q.prefs.lookup_after = 105300
         db.settings(q.prefs)?
         q.jobs[0].phase = .Waiting
         q.jobs[0].wait_reason = .Provider
@@ -150,13 +151,13 @@ fn check_clock_restore(path: str) needs { Library } fails { Fault } {
     defer Store.close(move db)
     db.clock = later
     let q = db.load(path)?
-    assert q.prefs.mega_after == 109500 && q.jobs[0].after == 109200
+    assert q.prefs.mega_after == 109500 && q.prefs.lookup_after == 108900 && q.jobs[0].after == 109200
     assert q.choose(109199).is_none() && q.choose(109200).is_some()
     db.settings(q.prefs)?
     db.save(q.jobs[0])?
     db.clock = earlier
     let adjusted = db.load(path)?
-    assert adjusted.prefs.mega_after == 102300 && adjusted.jobs[0].after == 102000
+    assert adjusted.prefs.mega_after == 102300 && adjusted.prefs.lookup_after == 101700 && adjusted.jobs[0].after == 102000
     db.clock = other
     let reboot = db.load(path)?
     assert reboot.prefs.mega_after == 109500 && reboot.jobs[0].after == 109200

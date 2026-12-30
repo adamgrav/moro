@@ -96,7 +96,7 @@ fn check_interrupted_cancel(path: str) needs { Library } fails { Fault } {
     tell(bus.updates, .Listed { batch: Batch { items: Vec.new(), errors: Vec.new(), mega_after: deadline } })
     s.tick(bus, db, mut vault)?
     let .Ok(task) = bus.tools.try_recv() else { fail fault("Missing next inspection") }
-    let .Inspect { links } = task else { fail fault("Expected inspection") }
+    let .Inspect { links, .. } = task else { fail fault("Expected inspection") }
     assert links.len() == 1 && links[0] == next
     let fresh = db.load(path)?
     assert fresh.stash.len() == 2 && fresh.stash[0].state == .Blocked && fresh.stash[1].state == .Checking
