@@ -6,6 +6,10 @@ blood check
 /usr/bin/clang -std=c17 -mmacosx-version-min=15 -fsyntax-only -Wall -Wextra -Werror packages/desk/native/*.c
 blood lint packages/moro
 blood lint packages/desk
+/usr/bin/xcrun swiftc -parse-as-library -target arm64-apple-macosx15.0 \
+    -module-cache-path "$PWD/.work/swift-cache" \
+    packages/desk/native/Activity.swift tests/path_events.swift -o .work/path-events
+.work/path-events
 blood build desk.rig.main --release -o .work/probe
 blood build desk.smoke.main --release -o .work/smoke
 python3 -B -m unittest discover -s tests

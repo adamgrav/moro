@@ -2,6 +2,18 @@
 
 This branch is a private 0.7 experiment. It extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. Stash uses the saved-link inspection lane. It never uses the transfer scheduler to check a link.
 
+## Network changes
+
+Moro follows the route macOS gives each socket. Changing VPN exits can leave the same interface visible and a socket that appears open. A route notification alone can be ambiguous.
+
+* A disconnect, sleep or replacement of the active interfaces stops network work. The queue retains each writer until it acknowledges the stop. Pause and Remove still take precedence. Returning online reopens eligible work and respects server waits.
+* An online reevaluation invalidates reusable MEGA connections and speed hints for future work. Give each active transfer eight seconds without new payload before stopping it. Continued progress retires the watch. Ignore old progress reports and skip the early timer during rate limiting, ticket acquisition and prefix verification.
+* Without a notification the existing connection and inactivity timers still apply. A network change can interrupt a transfer. Moro does not enforce a VPN or prevent macOS from using the home connection.
+* HTTP resumes use a strong validator and the saved endpoint. A changed representation or an origin without resume support may require fetching the whole response. MEGA receives a fresh ticket, rechecks its partial file and verifies the result before publication.
+* An unreachable host, DNS failure or timeout with a partial file remains eligible for a slow retry every five minutes after the normal retry budget. Pause stops these attempts. Untouched URLs, short bodies and server responses retain their existing budgets. A provider restriction or certificate failure is never cleared by a route signal.
+
+`tests/path_events.swift` exercises the adapter with synthetic device indices. `just test-timeouts` holds open one stalled socket next to a healthy one, then exercises fresh MEGA tickets through two changes, sleep and process relaunch. All servers and tunnels are local. This does not verify a specific VPN product.
+
 ## Connection ownership
 
 [DownloadPath](../packages/desk/src/path.blood) is a kind and a port. A job takes its binding when it enters Downloads. The queue stores that binding with its other state. A saved bookmark still has no transfer path.

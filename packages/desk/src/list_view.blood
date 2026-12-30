@@ -589,6 +589,7 @@ fn Session.unpack_status(s: Session) -> str {
 fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if s.blocked() && category(j) <= 2 { return "Queue suspended" }
     if j.phase == .Done && s.extracting(j) { return "Extracting…" }
+    if j.phase == .Busy && s.interrupted.contains(j.id) { return if s.offline() { "Offline" } else { "Reconnecting…" } }
     if j.archive_wait() {
         if j.wait_reason == .Writer { return "Waiting for extractor" }
         return if j.wait_reason == .Volume { "Reconnect folder" } else { "Disk full" }

@@ -60,6 +60,7 @@ struct Session {
     // Stopping writers whose latest durable intent is to return to the queue.
     // A route loss or explicit Resume can set it. A later Pause clears it.
     interrupted: Set<u64> = Set.new()
+    watching: Map<u64, RouteWatch> = Map.new()
     request_alerts: bool = false
     awaiting_alerts: bool = false
     posting: moro.Alerts = moro.Alerts {}
@@ -87,6 +88,7 @@ fn Session.rate(s: Session, id: u64) -> u64 needs { std.sys.Clock } {
 fn Session.progress(mut s: Session, i: u64, bytes: u64, size: u64, now: u64) {
     let id = s.q.jobs[i].id
     let previous = s.q.jobs[i].bytes
+    if bytes > previous && !s.watching.is_empty() { s.route_progress(id, now) }
     s.speeds.record(now, if s.rates.contains(id) && bytes >= previous { bytes - previous } else { 0 })
     let m = s.rates.lookup(id) ?? Meter { since: now, last: bytes }
     if now > m.since + 100000000 && bytes >= m.last {
@@ -276,6 +278,7 @@ fn Session.forget(mut s: Session, bus: Bus, db: Store, i: u64) needs { SQL, std.
 
 fn Session.acknowledge(mut s: Session, bus: Bus, db: Store, id: u64) -> Option<u64> needs { Library } fails { Fault } {
     let _ = s.rates.remove(id)
+    let _ = s.watching.remove(id)
     let _ = s.writers.remove(id)
     let resume = s.interrupted.remove(id)
     if s.q.quota_probe == id { s.q.quota_probe = 0 }
@@ -385,7 +388,16 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.q.quota_probe = 0
                 s.q.prefs.mega_after = std.num.max(s.q.prefs.mega_after, seconds() + issue.quota_wait + 1)
             }
-            if !issue.canceled && issue.reason != .Transport && issue.reason != .Proxy { s.continue_result(bus, id) }
+            // The old socket can fail before the grace period expires.
+            // Reacquire on the current route without charging an attempt.
+            if s.watching.contains(id) && issue.loss != .None && !issue.server_wait() && issue.quota_wait == 0 &&
+                (issue.generation ?? s.route) != s.route && !bus.stopped(id) {
+                let _ = s.interrupted.insert(id)
+                bus.interrupt(id)
+            }
+            if !issue.canceled && (!issue.retry || (issue.reason != .Transport && issue.reason != .Proxy)) {
+                s.continue_result(bus, id)
+            }
             // A reply already in flight can carry Retry-After even when
             // Pause or Remove has just been committed. Record the wait
             // before the acknowledgement saves the paused row.
@@ -462,6 +474,7 @@ fn Session.advance(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs 
         }
     }
     let now = std.sys.Clock.now()
+    s.check_route(bus, now)
     if !s.toast.title.is_empty() && now >= s.toast.until { s.toast = ImportToast {} }
     if !s.undo.is_empty() && seconds() >= s.undo_until {
         s.undo.clear()

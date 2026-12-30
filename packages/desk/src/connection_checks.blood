@@ -162,6 +162,7 @@ fn check_resume_before_ack(path: str) needs { Library } fails { Fault } {
 }
 
 fn check_connections(path: str) needs { Library } fails { Fault } {
+    check_handoffs(path)?
     check_resume_before_ack(path)?
     check_speed_timestamps(path)?
     check_late_remove(path)?

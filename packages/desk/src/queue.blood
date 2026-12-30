@@ -335,8 +335,12 @@ fn Job.problem(mut job: Job, problem: Fault, now: u64) {
     if problem.server_wait() { job.honor_wait(problem, now) }
     let local = problem.reason == .Volume || problem.reason == .Storage
     if problem.quota_wait == 0 && !local {
-        if job.failures >= 5 { return }
-        job.failures += 1
+        if job.failures >= 5 {
+            // A real partial should survive a lengthy loss of connectivity.
+            // Keep a slow, pausable retry. An origin status, malformed data,
+            // a repeatedly short body and an untouched dead URL stay bounded.
+            if job.bytes == 0 || problem.loss != .Unreachable || problem.server_wait() { return }
+        } else { job.failures += 1 }
     }
     job.phase = .Waiting
     if job.server_wait() { return }

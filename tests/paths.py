@@ -131,7 +131,10 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
             assert entry["a"] == "g" and entry["g"] == 1 and entry["ssl"] == 2
             assert not self.headers.get("Cookie")
             self.record("ticket")
-            result = [{"at": file.attr, "s": len(file.data), "g": base + "/storage"}]
+            suffix = ""
+            if mode == "handoff":
+                suffix = "/" + str(sum(row[1] == "ticket" for row in state.transfer))
+            result = [{"at": file.attr, "s": len(file.data), "g": base + "/storage" + suffix}]
             self._send(200, {"Set-Cookie": "synthetic=session; Path=/"}, json.dumps(result).encode())
 
         def do_GET(self):
@@ -156,6 +159,15 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 lo, hi = map(int, self.path.rsplit("/", 1)[1].split("-"))
                 assert 0 <= lo <= hi < len(file.data)
                 payload = file.content[lo:hi + 1]
+                if mode == "handoff":
+                    ticket = int(self.path.split("/")[2])
+                    if ticket <= 3:
+                        if lo == (ticket - 1) * (PREFIX // 16 * 16):
+                            self._send(200, {}, payload[:PREFIX], length=len(payload))
+                        self.close_connection = True
+                        self.connection.settimeout(23)
+                        assert not self.connection.recv(1)
+                        return
                 if mode == "peer-limit" and lo == 0:
                     self.close_connection = True
                     self._send(200, {}, payload[:PREFIX], length=len(payload))
@@ -368,6 +380,40 @@ def verify(binary):
             assert min(int(e[1].split("/")[-1].split("-")[0]) for e in ranges) == PREFIX//16*16
             assert len(set(e[2] for e in events)) >= 3
     print("MEGA tickets, origin waits, cache separation, fresh retry, aligned resume and tamper rejection passed")
+
+
+def moving_mega(binary):
+    data = File(20 * MIB + 33, "moving.bin")
+    with servers("handoff", file=data) as s, tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "test-key").write_bytes(os.urandom(32))
+        (folder / "key").write_text("/file/xxxxxxxx#" + data.key)
+        (folder / "DownloadPath").write_text(s.paths["socks5h"])
+        for lap in [3, 4]:
+            result = subprocess.run([binary, s.base, folder, "path-handoff"], capture_output=True, timeout=25)
+            assert result.returncode == 0, (s.transfer, result.stderr)
+            assert len([r for r in s.transfer if r[1] == "ticket"]) == lap, s.transfer
+            if lap == 3:
+                partial, = folder.glob(".moro-*/partial")
+                assert partial.read_bytes() == data.data[:(PREFIX // 16 * 16) * 2 + PREFIX]
+        assert (folder / "moving.bin").read_bytes() == data.data
+        assert not list(folder.glob(".moro-*"))
+        assert all(r[0] == "socks5h" for r in s.transfer)
+        used, tickets, offsets = set(), [], []
+        for route, request, conn, _ in s.transfer:
+            if request == "ticket":
+                tickets.append(set())
+                offsets.append([])
+            else:
+                assert request.startswith(f"/storage/{len(tickets)}/"), s.transfer
+                offsets[-1].append(int(request.split("/")[-1].split("-")[0]))
+            tickets[-1].add(conn)
+        for group in tickets:
+            assert group and not group.intersection(used)
+            used.update(group)
+        begins = [min(values) for values in offsets]
+        assert begins == [n * (PREFIX // 16 * 16) for n in range(4)], s.transfer
+    print("MEGA resumed through online change, replacement, sleep and relaunch with fresh tickets at", begins)
 
 
 def session(binary):

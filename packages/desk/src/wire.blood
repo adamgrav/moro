@@ -18,7 +18,14 @@ pub shareable extern service Curl {
     fn header(raw: u64, name: std.ffi.CStr, mut out: [u8]) -> u64 = "moro_net_header";
 }
 
+// Distinguish a lost stream and a host we cannot reach from an explicit
+// response, a certificate failure or a local error. Only a transport loss
+// can participate in automatic reconnection.
+@derive(Copy, Eq)
+enum LinkLoss { None, Interrupted, Unreachable }
+
 struct Fault {
+    loss: LinkLoss = .None
     generation: Option<u64> = .None
     gap: bool = false
     message: str

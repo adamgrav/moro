@@ -56,14 +56,28 @@ import CryptoKit
 import Network
 import UserNotifications
 
+// Path callbacks can arrive with the same visible device indices after a
+// tunnel is renegotiated. Forward that as a soft signal even when the path
+// compares equal. Reordering interfaces is not evidence that a socket died.
+struct RouteEvents {
+    private var active: Set<Int>?
+    private(set) var offline = false
+    var pending: Bool { active == nil }
+
+    mutating func update(indices: Set<Int>, down: Bool) -> UInt32 {
+        defer { active = indices; offline = down }
+        guard let old = active else { return 0 }
+        let replaced = !old.isEmpty && !indices.isEmpty && old.isDisjoint(with: indices)
+        return down || replaced ? 4 | 16 : 4
+    }
+}
+
 @MainActor
 private final class Activity {
     static var current: Activity?
     private let network = NWPathMonitor()
     private var observers: [NSObjectProtocol] = []
-    private var route: Int?
-    private var lastPath: NWPath?
-    private var offline = false
+    private var route = RouteEvents()
     private var sleeping = false
     private var edges: UInt32 = 0
     private var token: NSObjectProtocol?
@@ -92,17 +106,9 @@ private final class Activity {
         network.pathUpdateHandler = { [weak self] path in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                guard self.lastPath != path else { return }
-                let down = path.status == .unsatisfied
-                // A path may be reevaluated without a route change. A change
-                // of primary interface invalidates a stalled socket as well.
-                let current = path.availableInterfaces.first { path.usesInterfaceType($0.type) }?.index
-                let changed = self.lastPath != nil
-                let replaced = changed && (down || self.route != current)
-                self.route = current
-                self.offline = down
-                self.lastPath = path
-                self.signal((changed ? 4 : 0) | (replaced ? 16 : 0))
+                let indices = Set(path.availableInterfaces.filter { path.usesInterfaceType($0.type) }.map(\.index))
+                let bits = self.route.update(indices: indices, down: path.status == .unsatisfied)
+                self.signal(bits)
             }
         }
         network.start(queue: .main)
@@ -129,7 +135,7 @@ private final class Activity {
     func take() -> UInt32 {
         readyPending = false
         defer { edges = 0 }
-        return edges | (offline ? 1 : 0) | (sleeping ? 2 : 0) | (lastPath == nil ? 128 : 0)
+        return edges | (route.offline ? 1 : 0) | (sleeping ? 2 : 0) | (route.pending ? 128 : 0)
     }
 
     func hold(_ active: Bool) {

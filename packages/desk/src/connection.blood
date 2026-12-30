@@ -30,7 +30,7 @@ fn Session.hold_network(mut s: Session, bus: Bus) {
 // The next admission records Busy in SQLite before starting the request.
 // Only an ordinary transport delay can be cut short by a route change.
 // A provider deadline, failed transfer or user pause survives these events.
-fn Session.network(mut s: Session, bus: Bus, state: Connection) {
+fn Session.network(mut s: Session, bus: Bus, state: Connection) needs { std.sys.Clock } {
     let Connection { disconnected, sleeping, changed_route } = state
     let was_offline = s.offline()
     if s.disconnected == disconnected && s.sleeping == sleeping && !changed_route { return }
@@ -38,10 +38,12 @@ fn Session.network(mut s: Session, bus: Bus, state: Connection) {
     s.sleeping = sleeping
     s.changed = true
     if s.offline() {
+        s.watching.clear()
         s.hold_network(bus)
         return
     }
     if was_offline || changed_route {
+        if !was_offline { s.watch_route(bus, std.sys.Clock.now()) }
         s.route += 1
         s.stream_hint = moro.StreamHint {}
         for j in mut s.q.jobs {
@@ -75,4 +77,51 @@ fn Session.accept_probe(mut s: Session, db: Store, id: u64) needs { SQL } fails 
     s.q.quota_probe = 0
     s.schedule = true
     s.changed = true
+}
+
+// A route reevaluation can mean a new VPN exit on the same interface,
+// or no useful change at all. Give a transfer which was receiving bytes
+// a grace period. Do not interrupt a ticket, prefix verification, a cold
+// connection or a transfer deliberately held by the rate limiter.
+const HANDOFF_GRACE: u64 = 8000000000
+
+@derive(Copy)
+struct RouteWatch { since: u64, progress: u64 }
+
+fn Session.watch_route(mut s: Session, bus: Bus, now: u64) {
+    if s.limit() != 0 { return }
+    for id in s.writers.items_view() {
+        if !s.rates.contains(id) || bus.stopped(id) || s.watching.contains(id) { continue }
+        s.watching.insert(id, RouteWatch { since: now, progress: now })
+    }
+}
+
+fn Session.route_progress(mut s: Session, id: u64, now: u64) {
+    let watch = s.watching.get(id) ?? return
+    // A buffered sample from before the event is not a heartbeat. Once
+    // payload has moved for several more seconds the path is healthy.
+    if now <= watch.progress { return }
+    if now - watch.since >= HANDOFF_GRACE / 2 {
+        let _ = s.watching.remove(id)
+    } else {
+        watch.progress = now
+        s.watching.insert(id, watch)
+    }
+}
+
+fn Session.check_route(mut s: Session, bus: Bus, now: u64) {
+    if s.watching.is_empty() { return }
+    if s.offline() || s.limit() != 0 { s.watching.clear(); return }
+    let elapsed = Vec.new<u64>()
+    for id in s.watching.keys_view() {
+        let watch = s.watching.get(id) ?? continue
+        if now >= watch.progress && now - watch.progress >= HANDOFF_GRACE { elapsed.push(id) }
+    }
+    for id in elapsed {
+        let _ = s.watching.remove(id)
+        if bus.stopped(id) || !s.writers.contains(id) { continue }
+        let _ = s.interrupted.insert(id)
+        bus.interrupt(id)
+        s.changed = true
+    }
 }

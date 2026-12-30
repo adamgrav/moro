@@ -1,0 +1,172 @@
+namespace desk
+
+// Exercise the real session, journal and notification bridge. Drive the
+// clock through the grace period without switching the machine's network.
+fn check_handoffs(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/handoff.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let link = Item { name: "moving.bin", host: "example.net", source: Source { url: "https://example.net/moving" } }
+    assert s.q.add(db, mut vault, [link])? == 1
+    let pump = EventPump {}
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(first) = bus.jobs.try_recv() else { fail fault("Missing first worker") }
+    let id = first.id
+    pump.environment(mut s, bus, db, 4)?
+    assert s.watching.is_empty() && s.route == first.plan.route + 1
+    if true {
+        let fd = s.q.jobs[0].stage.open()?
+        defer std.sys.Fs.close_quiet(move fd)
+        write_block(fd, 0, std.bytes.of_str("twelve bytes"))?
+    }
+    s.progress(0, 3, 42, std.sys.Clock.now())
+    s.q.prefs.bandwidth = 8192
+    pump.environment(mut s, bus, db, 4)?
+    assert s.watching.is_empty()
+    s.q.prefs.bandwidth = 0
+    pump.environment(mut s, bus, db, 4)?
+    let watch = s.watching.get(id) ?? fail fault("Missing watch")
+    pump.environment(mut s, bus, db, 4)?
+    // No false heartbeats from buffered or duplicate byte counts.
+    s.progress(0, 5, 42, watch.since - 1)
+    s.progress(0, 5, 42, watch.since + HANDOFF_GRACE)
+    assert (s.watching.get(id) ?? fail fault("Lost watch")).progress == watch.since
+    s.check_route(bus, watch.since + HANDOFF_GRACE - 1)
+    assert !bus.stopped(id)
+    s.check_route(bus, watch.since + HANDOFF_GRACE)
+    assert s.interrupted.contains(id) && bus.stopped(id) && s.watching.is_empty()
+    s.dispatch(bus, db, mut vault)?
+    assert bus.jobs.len() == 0 && s.writers.contains(id)
+    s.control(bus, db, [0], .Pause)?
+    s.apply(bus, db, mut vault, .Problem { id, issue: canceled() })?
+    assert db.load(path)?.jobs[0].phase == .Paused && !s.writers.contains(id)
+    s.control(bus, db, [0], .Resume)?
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(next) = bus.jobs.try_recv() else { fail fault("Missing resumed worker") }
+    assert next.id == id && next.plan.route == s.route && s.q.jobs[0].bytes == 12
+    s.progress(0, 12, 42, std.sys.Clock.now())
+    pump.environment(mut s, bus, db, 4)?
+    let loss = Fault { message: "Socket closed", loss: .Interrupted, retry: true, reason: .Transport,
+        generation: .Some(next.plan.route) }
+    s.apply(bus, db, mut vault, .Problem { id, issue: loss })?
+    assert s.q.jobs[0].phase == .Queued && s.q.jobs[0].failures == 0 && s.watching.is_empty()
+    s.dispatch(bus, db, mut vault)?
+    let .Ok(last) = bus.jobs.try_recv() else { fail fault("Missing final worker") }
+    assert last.plan.route != next.plan.route && last.id == id
+    s.progress(0, 12, 42, std.sys.Clock.now())
+    pump.environment(mut s, bus, db, 4)?
+    s.check_route(bus, std.sys.Clock.now() + HANDOFF_GRACE)
+    // A definitive certificate failure in flight wins over an automatic stop.
+    let cert = Fault { message: "Certificate rejected", reason: .Transport, generation: .Some(last.plan.route) }
+    s.apply(bus, db, mut vault, .Problem { id, issue: cert })?
+    assert s.q.jobs[0].phase == .Failed && !bus.stopped(id) && s.writers.is_empty()
+
+    // With a real partial, a long outage can cross multiple retry periods,
+    // a relaunch and a user pause. Cold URLs and short bodies remain bounded.
+    let absent = Fault { message: "Unreachable", loss: .Unreachable, retry: true, reason: .Transport }
+    for _ in 0..10 { s.q.failed(db, 0, absent)? }
+    let restored = db.load(path)?
+    restored.recover(db)?
+    let saved = restored.jobs[0]
+    assert saved.phase == .Waiting && saved.failures == 5 && saved.bytes == 12
+    assert saved.wait_reason == .Transport && saved.after >= seconds() + 295
+    let j = saved.clone()
+    j.bytes = 0
+    j.problem(absent, seconds())
+    assert j.phase == .Failed
+    j.bytes = 12
+    j.problem(Fault { message: "Short body", retry: true, reason: .Transport, loss: .Interrupted }, seconds())
+    assert j.phase == .Failed
+    j.problem(Fault { message: "Busy", retry: true, wait: 1800 }, seconds())
+    assert j.phase == .Failed && j.server_wait() && j.after > seconds()
+    s.control(bus, db, [0], .Pause)?
+    pump.environment(mut s, bus, db, 16)?
+    s.dispatch(bus, db, mut vault)?
+    assert bus.jobs.len() == 0 && db.load(path)?.jobs[0].phase == .Paused
+    s.control(bus, db, [0], .Resume)?
+    for _ in 0..7 { s.q.failed(db, 0, absent)? }
+    pump.environment(mut s, bus, db, 1)?
+    pump.environment(mut s, bus, db, 4)?
+    s.dispatch(bus, db, mut vault)?
+    assert s.q.jobs[0].phase == .Busy && bus.jobs.len() == 1 && s.q.jobs[0].bytes == 12
+    s.q.jobs[0].stage.discard()
+}
+
+// Same interface, two live workers, one stale TCP stream. The other
+// connection must survive intact, even when notifications are repeated.
+fn exercise_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str) needs { Library } fails { Fault } {
+    let pump = EventPump {}
+    s.q.prefs.parallel = 2
+    s.q.prefs.per_host = 2
+    for name in ["stall", "moving"] {
+        let item = Item { name: name.clone(), source: Source { url: "$base/$name" }, host: "127.0.0.1" }
+        assert s.q.add(db, mut vault, [item])? == 1
+    }
+    let began = std.sys.Clock.now()
+    let armed = false
+    loop {
+        if std.sys.Clock.now() - began > 20000000000 { fail fault("Stalled during handoff") }
+        s.tick(bus, db, mut vault)?
+        for j in s.q.jobs {
+            if j.phase == .Failed { fail fault(j.issue) }
+            assert j.failures == 0
+        }
+        // The stalled response can stop before its first periodic counter.
+        // Its opening sample still means we have a live transfer.
+        if !armed && s.rates.len() == 2 && s.q.jobs[1].bytes > 0 {
+            pump.environment(mut s, bus, db, 4)?
+            assert s.watching.len() == 2
+            armed = true
+        }
+        if s.q.jobs[0].phase == .Done && s.q.jobs[1].phase == .Done {
+            assert armed && s.watching.is_empty() && s.writers.is_empty()
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+// The first process sees an online route reevaluation, a replacement
+// interface and sleep. A new process then reopens the durable checkpoint.
+fn exercise_mega_handoff(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let fresh = s.q.jobs.is_empty()
+    s.default_path(lab_path(dir)?)?
+    if fresh {
+        let path = std.sys.Fs.read_text("$dir/key") ?? fail bad_key()
+        let .Some(share) = moro.share(path) else { fail bad_key() }
+        let source = Source { id: share.handle.clone(), key: share.key.clone() }
+        let file = Item { name: "moving.bin", source, host: "mega.nz" }
+        assert s.q.add(db, mut vault, [file])? == 1
+        s.schedule = true
+    }
+    let pump = EventPump {}
+    let started = std.sys.Clock.now()
+    let lap: u64 = 0
+    loop {
+        if std.sys.Clock.now() - started > 20000000000 { fail fault("MEGA handoff stalled") }
+        s.tick(bus, db, mut vault)?
+        let j = s.q.jobs[0]
+        if j.phase == .Failed { fail fault(j.issue) }
+        assert j.failures == 0
+        if !fresh {
+            if j.phase == .Done { return }
+        } else if s.sleeping && s.writers.is_empty() {
+            let saved = db.load(dir)?
+            assert lap == 3 && j.phase == .Queued && j.bytes == lap * 195136 + 11
+            assert saved.jobs[0].bytes == j.bytes && saved.jobs[0].phase == .Queued
+            return
+        } else if j.phase == .Busy && !s.offline() && s.rates.contains(j.id) &&
+            present("${j.stage.dir}/partial") is .Some(stat) && stat.len >= lap * 195136 + 195147 {
+            if lap == 0 { pump.environment(mut s, bus, db, 4)? }
+            else if lap == 1 { pump.environment(mut s, bus, db, 20)? }
+            else { pump.environment(mut s, bus, db, 18)? }
+            lap += 1
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}

@@ -12,6 +12,7 @@ fn Session.freeze(mut s: Session, bus: Bus, issue: Fault) needs { Timer, std.sys
         if !s.recycling.is_empty() { bus.retain_archives(true) }
         s.attempt = PasswordAttempt {}
         s.rates.clear()
+        s.watching.clear()
         s.interrupted.clear()
         s.q.quota_probe = 0
         s.outcome(.Failed)
