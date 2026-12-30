@@ -37,8 +37,8 @@ with origin.serve(StatusTransfer) as base, tempfile.TemporaryDirectory() as tmp:
     assert prefix and origin.DATA.startswith(prefix) and not (Path(tmp) / "keep").exists()
 
 
-for mode in ("shift", "reorder"):
+for mode in ("shift", "reorder", "connections"):
     with tempfile.TemporaryDirectory() as tmp:
         result = subprocess.run([sys.argv[1], tmp, "http://127.0.0.1:1", "", mode], timeout=15, capture_output=True)
         assert result.returncode == 0, (mode, result.returncode, result.stderr[-1100:])
-print("AppKit controls, queue reordering, menu bar, background delivery and disk checks passed")
+print("AppKit controls, download routing, queue reordering, menu bar, background delivery and disk checks passed")

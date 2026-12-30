@@ -619,6 +619,7 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     if after > now && (j.phase == .Waiting || j.phase == .Queued) {
         let interval = moro.interval(after - now)
         if j.host == "mega.nz" && s.q.prefs.mega_after > now { return "Quota · $interval" }
+        if j.wait_reason == .ProxyDelay { return "Proxy · $interval" }
         return "Retry in $interval"
     }
     if s.hold_starts && !s.offline() && (j.phase == .Waiting || j.phase == .Queued) {
@@ -627,14 +628,15 @@ fn state_text(s: Session, j: Job, now: u64) -> str needs { std.sys.Clock } {
     match j.phase {
         .Busy => {
             if j.removing { return "Removing…" }
+            if j.on_backup { return "On backup" }
             let rate = s.rate(j.id)
             if rate > 0 && j.size > j.bytes { return "${moro.interval((j.size - j.bytes) / rate)} left" }
             if j.bytes == 0 { "Connecting…" } else { "Downloading" }
         }
         .Publishing => "Finishing…"
         .Queued | .Waiting => if s.offline() { "Offline" } else { "Queued" }
-        .Failed => "Needs attention"
-        .Paused => "Paused"
+        .Failed => if j.wait_reason == .Proxy { "Check proxy" } else { "Needs attention" }
+        .Paused => if j.wait_reason == .Proxy { "Proxy unavailable" } else { "Paused" }
         .Done => if j.holding.is_some() { "Moving to Trash…" }
             else if j.original_missing { "Check original" }
             else if j.issue == WAIT_PARTS { "Waiting for parts" }

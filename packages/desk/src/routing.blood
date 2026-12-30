@@ -1,0 +1,150 @@
+namespace desk
+
+// New transfers inherit the selected provider policy. Each individual job
+// stores at most one explicitly approved backup. The setting is consulted
+// again before use so disabling a backup also stops pending switches.
+@derive(std.Json, Copy, Eq)
+enum HostRule { All, Only, Except }
+
+@derive(std.Json, Eq)
+struct Routing {
+    primary: DownloadPath = DownloadPath { kind: .Direct }
+    backup: Option<DownloadPath> = .None
+    rule: HostRule = .All
+    hosts: str = ""
+    mega: bool = false
+}
+
+fn Routing.mode(r: Routing) -> u64 {
+    if r.backup.is_some() { 2 } else if r.primary.required() { 1 } else { 0 }
+}
+
+fn DownloadPath.label(p: DownloadPath) -> str {
+    match p.kind {
+        .Environment => "Previous default"
+        .Direct => "System connection"
+        .Connect => "HTTP CONNECT · ${p.port}"
+        .Socks5h => "SOCKS5 · ${p.port}"
+    }
+}
+
+// Rules match exact web source hosts before redirection. Store only plain
+// lower-case labels. Do not retain URL paths, ports, credentials or wildcards.
+fn rule_hosts(text: str) -> Option<str> {
+    if text.is_empty() || text.len() > 2048 { return .None }
+    let result = ""
+    let seen: Set<str> = Set.new()
+    for entry in std.text.split(text, ",") {
+        let host = std.text.ascii_lower_str(entry.trim().clone())
+        if host.is_empty() || host.len() > 253 || moro.provider(host) != .Direct { return .None }
+        for label in std.text.split(host, ".") {
+            if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return .None }
+            for c in label.chars() {
+                if c != '-' && (c < 'a' || c > 'z') && (c < '0' || c > '9') { return .None }
+            }
+        }
+        if !seen.insert_str_view(host) { continue }
+        if seen.len() > 32 { return .None }
+        if !result.is_empty() { result.push(", ") }
+        result.push(host)
+        if result.len() > 2048 { return .None }
+    }
+    .Some(move result)
+}
+
+fn Routing.valid(r: Routing) -> bool {
+    if !r.primary.valid() || r.primary.kind == .Environment { return false }
+    if r.backup is .Some(other) {
+        if !r.primary.required() || !other.valid() || !other.required() || r.primary.port == other.port { return false }
+        if r.rule != .All {
+            let .Some(labels) = rule_hosts(r.hosts) else { return false }
+            return labels == r.hosts
+        }
+    } else if r.mega { return false }
+    r.hosts.is_empty() && r.rule == .All
+}
+
+fn Routing.includes(r: Routing, host: str) -> bool {
+    if r.backup.is_none() || host.is_empty() { return false }
+    let name = std.text.ascii_lower_str(host)
+    let provider = moro.provider(name)
+    if provider == .Mega { return r.mega }
+    if provider != .Direct { return false }
+    if r.rule == .All { return true }
+    let included = for label in std.text.split(r.hosts, ", ") {
+        if name == label { break true }
+    } else { false }
+    if r.rule == .Only { included } else { !included }
+}
+
+fn Queue.alternative(q: Queue, host: str) -> Option<DownloadPath> {
+    let r = q.prefs.routing
+    if r.primary != q.path || !r.includes(host) { return .None }
+    r.backup
+}
+
+fn Queue.permits(q: Queue, path: DownloadPath, host: str) -> bool {
+    path.valid() && (!path.required() || path == q.path || q.alternative(host) == .Some(path))
+}
+
+fn Job.valid_route(j: Job) -> bool {
+    if !j.path.valid() || (j.on_backup && !j.path.required()) { return false }
+    let .Some(next) = j.backup else { return true }
+    !j.on_backup && j.path.required() && next.valid() && next.required() && next.port != j.path.port
+}
+
+fn Job.changeable(j: Job) -> bool {
+    !j.removing && j.phase != .Busy && j.phase != .Publishing && j.phase != .Done
+}
+
+fn Session.configure_routes(mut s: Session, r: Routing) {
+    if r == s.q.prefs.routing && s.q.path == r.primary { return }
+    s.q.path = r.primary
+    s.q.prefs.routing = r.clone()
+    s.route += 1
+    s.stream_hint = moro.StreamHint {}
+    s.schedule = true
+    s.changed = true
+}
+
+// Only the transfer worker can report connection loss. Never infer it from
+// response text. A completed refusal, server wait, TLS or integrity error
+// remains on its original path. No automatic return to the system route.
+fn Fault.disconnected(issue: Fault) -> bool {
+    issue.retry && issue.loss != .None && !issue.canceled && !issue.journal &&
+        (issue.reason == .Transport || issue.reason == .Proxy) && issue.wait == 0 && issue.quota_wait == 0
+}
+
+// Called after the old writer has stopped. A pending manual Pause or Remove
+// never reaches this point. Commit first. A failed write must not start a
+// new attempt or expose an uncommitted binding to the UI.
+fn Session.connection_failure(mut s: Session, db: Store, i: u64, issue: Fault) -> bool needs { SQL, std.sys.Fs } fails { Fault } {
+    let j = s.q.jobs[i]
+    if j.phase != .Busy || !j.path.required() || j.removing || s.writers.contains(j.id) || s.offline() { return false }
+    let waiting = j.host == "mega.nz" && s.q.prefs.mega_after != 0
+    let change = !waiting && issue.disconnected() && j.path == s.q.path && j.backup.is_some() &&
+        j.backup == s.q.alternative(j.host)
+    let stopped = issue.reason == .Proxy && issue.loss == .Unreachable && issue.disconnected()
+    if !change && !stopped { return false }
+    let job = j.clone()
+    if present("${job.stage.dir}/partial") is .Some(file) && job.stage.same(file) { job.bytes = file.len }
+    if change {
+        let .Some(backup) = job.backup else { return false }
+        job.path = backup
+        job.backup = .None
+        job.on_backup = true
+        job.phase = .Queued
+        job.issue = "Trying the backup proxy"
+        job.wait_reason = .Other
+    } else {
+        job.phase = .Paused
+        job.issue = "Proxy unavailable. Reconnect it or change this file’s connection."
+        job.wait_reason = .Proxy
+    }
+    db.save(job)?
+    s.q.jobs[i] = move job
+    s.stream_hint = moro.StreamHint {}
+    s.changed = true
+    s.schedule = true
+    true
+}

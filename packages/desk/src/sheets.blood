@@ -14,7 +14,7 @@ const FORGET_PASSWORDS: u64 = 88
 const CHOOSE: u64 = 10000
 
 @derive(Copy, Eq)
-enum Panel { Closed, Paste, Settings, Review, Unlock, Password, Details, Organize }
+enum Panel { Closed, Paste, Settings, Review, Unlock, Password, Details, Organize, Connection }
 
 struct Sheet {
     mode: Panel = .Closed
@@ -34,6 +34,8 @@ struct Sheet {
     dir: u64 = 0
     destination: str = ""
     root: Location = Location {}
+    routes: RouteFields = RouteFields {}
+    connections: Vec<DownloadPath> = Vec.new()
     tabs: u64 = 0
     pages: Vec<u64> = Vec.new()
     menu_bar: u64 = 0
@@ -245,7 +247,7 @@ fn setting(pane: u64, y: f64, title: str, enabled: bool) -> u64 needs { Mac } {
 fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
     let p = sheet(t, .Settings, Point { x: 544.0, y: 493.0 }, "Settings", "", "Save")
     p.tabs = make(c"NSSegmentedControl")
-    let labels: Vec<str> = ["General", "Transfers", "Archives"]
+    let labels: Vec<str> = ["General", "Transfers", "Archives", "Connection"]
     set(p.tabs, c"setSegmentCount:", labels.len())
     for i in 0..labels.len() {
         let _ = Mac.two(p.tabs, Mac.sel(c"setLabel:forSegment:"), ns(labels[i]), i)
@@ -316,6 +318,8 @@ fn settings_sheet(t: Theme, prefs: Prefs) -> Sheet needs { Mac } {
     p.cleanup = setting(p.pane, 220.0, "Move original archives to Trash after verified extraction", prefs.trash_archives)
     caption(p.pane, frame(45.0, 250.0, 473.0, 21.0), "Only for new downloads. Changed or unverified volumes are kept.", 12.0, 0.0, t.dim)
     p.pane = main
+    p.routes = connection_settings(p.pages[CONNECTION_TAB], t, prefs.routing)
+    p.update_routes()
     p
 }
 
@@ -324,4 +328,5 @@ fn Sheet.tab(p: Sheet, picked: u64) needs { Mac } {
     set(p.window, c"makeFirstResponder:", 0)
     set(p.tabs, c"setSelectedSegment:", picked)
     for i in 0..p.pages.len() { set(p.pages[i], c"setHidden:", if i == picked { 0 } else { 1 }) }
+    if p.mode == .Settings { p.update_routes() }
 }

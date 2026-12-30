@@ -1,0 +1,49 @@
+namespace desk
+
+fn connection_scene(out: str, t: Theme, name: str) -> bool needs { Mac, Graphics, Timer, std.sys.Clock } {
+    let demo = samples()
+    let form = settings_sheet(t, demo.q.prefs)
+    form.tab(CONNECTION_TAB)
+    if !capture(form.pane, "$out/system-$name.png") { return false }
+    let f = form.routes
+    set(f.mode, c"selectItemAtIndex:", 1)
+    set(f.primary.port, c"setStringValue:", ns("3128"))
+    form.update_routes()
+    if !capture(form.pane, "$out/specific-$name.png") { return false }
+    set(f.mode, c"selectItemAtIndex:", 2)
+    set(f.backup.port, c"setStringValue:", ns("1080"))
+    form.update_routes()
+    if !capture(form.pane, "$out/failover-$name.png") { return false }
+    set(f.rule, c"selectItemAtIndex:", 1)
+    set(f.hosts, c"setStringValue:", ns("docs.example.org, media.example.org"))
+    set(f.mega, c"setState:", 1)
+    form.update_routes()
+    if !capture(form.pane, "$out/hosts-$name.png") { return false }
+    let routes = f.read() ?? return false
+    set(f.backup.port, c"setStringValue:", ns("70000"))
+    form.update_routes()
+    if !capture(form.pane, "$out/invalid-$name.png") { return false }
+    demo.configure_routes(routes)
+    let backup = routes.backup ?? return false
+    demo.q.jobs[1].path = backup
+    demo.q.jobs[1].on_backup = true
+    demo.q.jobs[4].phase = .Paused
+    demo.q.jobs[4].issue = "Proxy unavailable. Reconnect it or change this file’s connection."
+    demo.q.jobs[4].path = routes.primary
+    demo.q.jobs[4].wait_reason = .Proxy
+    let choice = change_sheet(t, demo, demo.q.jobs[4])
+    set(choice.category, c"selectItemAtIndex:", choice.connections.len())
+    choice.update_choice(demo)
+    if !capture(choice.pane, "$out/change-$name.png") { return false }
+    let details = details_sheet(t, demo, demo.q.jobs[1])
+    if !capture(details.pane, "$out/backup-$name.png") { return false }
+    demo.q.jobs[3].phase = .Waiting
+    demo.q.jobs[3].wait_reason = .ProxyDelay
+    demo.q.jobs[3].after = seconds() + 180
+    demo.q.jobs[3].path = routes.primary
+    let ui = Window.open(demo.q.prefs)
+    defer act(ui.id, c"close")
+    appearance(ui.id, if t.dark { 2 } else { 1 })
+    ui.show(mut demo)
+    capture(ui.root, "$out/proxies-$name.png")
+}

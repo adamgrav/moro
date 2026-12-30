@@ -1,0 +1,64 @@
+namespace desk
+
+// Changing a file is explicit and independent of the default for new jobs.
+// Hide the menu entirely in a system-only queue.
+fn Session.can_change(s: Session, j: Job) -> bool {
+    j.changeable() && !s.writers.contains(j.id) && (j.path.kind != .Direct || s.q.path.required())
+}
+
+fn Job.connection_note(j: Job, q: Queue) -> str {
+    let path = j.path.label()
+    if !q.permits(j.path, j.host) { return "$path · No longer configured" }
+    if j.on_backup { return "$path · Using backup" }
+    if j.path == q.path && j.backup is .Some(other) && j.backup == q.alternative(j.host) {
+        return "$path · Backup ${other.label()}"
+    }
+    path
+}
+
+fn Sheet.route_choice(p: Sheet) -> Option<DownloadPath> needs { Mac } {
+    let i = get(p.category, c"indexOfSelectedItem")
+    if i == 0 { return .None }
+    p.connections.get_cloned(i - 1)
+}
+
+fn Sheet.update_choice(p: Sheet, s: Session) needs { Mac } {
+    let allowed = s.q.find(p.retry) is .Some(i) && s.can_change(s.q.jobs[i])
+    let valid = allowed && p.route_choice().is_some()
+    let message = if !allowed { "This file is no longer stopped. Pause it before changing its connection." }
+        else if p.route_choice() is .Some(choice) {
+            if choice.kind == .Direct { "Without a proxy, this host may see your own IP address." }
+            else { "This file will use only the selected proxy, even if it is unavailable." }
+        } else { "Choose one connection for this file. This turns off automatic failover." }
+    if label_value(p.summary) != message { set(p.summary, c"setStringValue:", ns(message)) }
+    set(p.submit, c"setEnabled:", if valid { 1 } else { 0 })
+}
+
+fn change_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac } {
+    let p = sheet(t, .Connection, Point { x: 544.0, y: 334.0 }, "Change Download Connection?", j.title(), "Change")
+    p.retry = j.id
+    set(p.submit, c"setKeyEquivalent:", ns(""))
+    caption(p.pane, frame(26.0, 94.0, 121.0, 22.0), "Current", 13.0, 0.1, t.dim)
+    caption(p.pane, frame(153.0, 94.0, 365.0, 22.0), j.connection_note(s.q), 13.0, 0.12, t.ink)
+    caption(p.pane, frame(26.0, 135.0, 121.0, 22.0), "Use for this file", 13.0, 0.15, t.ink)
+    let choices_list: Vec<str> = ["Choose a connection…"]
+    if s.q.path.required() && (j.path != s.q.path || j.backup.is_some() || j.on_backup) {
+        p.connections.push(s.q.path)
+        choices_list.push(s.q.path.label())
+    }
+    if s.q.alternative(j.host) is .Some(other) && other != j.path {
+        p.connections.push(other)
+        choices_list.push(other.label())
+    }
+    if j.path.kind != .Direct {
+        p.connections.push(DownloadPath { kind: .Direct })
+        choices_list.push("System connection · No proxy")
+    }
+    p.category = choices(p.pane, frame(150.0, 127.0, 371.0, 33.0), choices_list, 0)
+    set(p.category, c"setAccessibilityLabel:", ns("Connection for this file only"))
+    let _ = box(p.pane, frame(26.0, 175.0, 492.0, 1.0), t.rule, 0.0)
+    p.summary = label(p.pane, frame(26.0, 191.0, 492.0, 22.0), "", 13.0, 0.14, t.ink)
+    caption(p.pane, frame(26.0, 220.0, 492.0, 21.0), "Moro checks the partial file before resuming. Any wait still applies.", 12.0, 0.0, t.dim)
+    p.update_choice(s)
+    p
+}

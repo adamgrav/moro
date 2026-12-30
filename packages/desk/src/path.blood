@@ -1,8 +1,8 @@
 namespace desk
 
-// Environment preserves 0.6 behavior on existing rows. The experiment
-// accepts only an explicit direct path or one unauthenticated local proxy.
-// It cannot store a URL, a password, or a list of alternative exits.
+// Environment preserves 0.6 rows. System downloads follow the OS route
+// without asking libcurl to discover environment proxies. Explicit paths
+// always name an unauthenticated IPv4 loopback endpoint.
 @derive(std.Json, Copy, Eq)
 enum PathKind { Environment, Direct, Connect, Socks5h }
 
@@ -56,12 +56,13 @@ fn Wire.check_proxy(w: Wire, count: i32) needs { Curl } fails { Fault } {
 fn Wire.proxy_error(w: Wire, code: i64) -> Fault needs { Curl } {
     let message = match code {
         -1 => "Couldn't connect through the proxy"
+        -2 => "Couldn't connect through the proxy (handshake failed)"
         407 => "Proxy authentication is required"
         _ => "Proxy refused the connection (HTTP $code)"
     }
     let retry = code < 0 || code == 408 || code == 429 || code >= 500
     let wait = if retry && code > 0 { std.num.min(Curl.proxy_delay(w.raw), 86400) } else { 0 }
-    Fault { message, retry, wait, reason: .Proxy }
+    Fault { message, retry, wait, reason: .Proxy, loss: if code == -1 { .Unreachable } else { .None } }
 }
 
 // Changes apply only to future additions. An already-running attempt
@@ -76,16 +77,22 @@ fn Session.default_path(mut s: Session, path: DownloadPath) fails { Fault } {
     s.schedule = true
 }
 
-// Explicit test-host action only. Wait for worker acknowledgement before
+// Wait for worker acknowledgement before
 // changing a binding. Do not lose a partial, an ID or a provider deadline.
 fn Session.bind_path(mut s: Session, db: Store, i: u64, path: DownloadPath) needs { SQL } fails { Fault } {
     let j = s.q.jobs[i].clone()
-    if !path.valid() || (path.required() && path != s.q.path) { fail missing_path() }
-    if s.writers.contains(j.id) || j.removing || j.phase == .Busy || j.phase == .Publishing || j.phase == .Done {
+    if path.kind == .Environment || !s.q.permits(path, j.host) { fail missing_path() }
+    if s.writers.contains(j.id) || !j.changeable() {
         fail fault("Wait for this download to stop")
     }
-    if j.path == path { return }
+    if j.path == path && j.backup.is_none() && !j.on_backup { return }
     j.path = path
+    j.on_backup = false
+    j.backup = .None
+    if !j.server_wait() && j.wait_reason == .Proxy {
+        j.issue = "Connection changed. Resume when ready."
+        j.wait_reason = .Other
+    }
     db.save(j)?
     s.q.jobs[i] = move j
     s.route += 1

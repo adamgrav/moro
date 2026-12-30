@@ -625,7 +625,9 @@ fn check_window(folder: str, origin: str, move decoder: Decoder, mode: str) need
     real(ui.id, c"setAlphaValue:", 0.0)
     let bus = Bus.new()
     defer Bus.free(move bus)
-    if mode == "denied-refresh" {
+    if mode == "connections" {
+        route_walk(mut ui, mut s, bus, db, mut vault)?
+    } else if mode == "denied-refresh" {
         denied_refresh(mut ui, mut s, bus, db, mut vault)?
     } else if mode.starts_with("locked-") {
         unlock_refresh(mut ui, mut s, bus, db, mut vault, mode == "locked-restored")?

@@ -1,6 +1,6 @@
 # Transfer paths and saved-link checks
 
-This branch is a private 0.7 experiment. It extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. Stash uses the saved-link inspection lane. It never uses the transfer scheduler to check a link.
+Moro 0.7 extends the existing [transfer and recovery design](design.md). It keeps the normal desktop navigation, the system libcurl adapter, the default range policy and the MEGA verification path. Stash uses the saved-link inspection lane. It never uses the transfer scheduler to check a link.
 
 ## Network changes
 
@@ -20,18 +20,29 @@ Moro follows the route macOS gives each socket. Changing VPN exits can leave the
 
 | Binding | Effect |
 | --- | --- |
-| Environment | Preserve the behavior of older queue rows and the ordinary desktop host. |
-| Direct | Disable proxy selection for this transfer, including environment defaults. |
+| Environment | Preserve the behavior of existing rows from before 0.7 that had no explicit path. |
+| Direct | Default for new rows. Follow the system route, ignoring libcurl proxy variables. |
 | CONNECT | Use one HTTP tunnel through the configured loopback port. |
 | SOCKS5h | Use one local SOCKS5 proxy and ask it to resolve the target name. |
 
-Explicit proxy modes accept only a canonical decimal port from 1 through 65535 on IPv4 loopback. No passwords, remote proxy addresses, alternative exits or automatic switching. The native adapter applies the selected policy to each request, including redirects. See libcurl’s [proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html), [exclusion rules](https://curl.se/libcurl/c/CURLOPT_NOPROXY.html) and [tunneling](https://curl.se/libcurl/c/CURLOPT_HTTPPROXYTUNNEL.html).
+Explicit proxy modes accept only a canonical decimal port from 1 through 65535 on IPv4 loopback. The application never takes proxy passwords or remote proxy addresses. The native adapter applies the selected policy to each request, including redirects. See libcurl’s [proxy selection](https://curl.se/libcurl/c/CURLOPT_PROXY.html), [exclusion rules](https://curl.se/libcurl/c/CURLOPT_NOPROXY.html) and [tunneling](https://curl.se/libcurl/c/CURLOPT_HTTPPROXYTUNNEL.html).
 
 * A download uses the selected path for web requests, MEGA download tickets and storage ranges. Link inspection, folder metadata and protected forms keep their ordinary environment behavior. A download setting does not make all app traffic private. The proxy can observe destinations. A connection to an HTTP origin is still plaintext.
 * A choice is a snapshot for an attempt. A later default applies to new jobs. If a job requires a different proxy, dispatch stops before opening the source. It never silently falls back to direct.
 * [The MEGA connection cache](../packages/desk/src/mega.blood) is worker-local. A failure, path change or network generation change invalidates the pool. A late outcome can still impose a server wait but cannot train a new path's speed estimate.
-* `Session.bind_path` is for the test host. It checks writer ownership and commits the new binding before changing the in-memory job. No edit of an active writer, removal, publication or completed result. Any future UI should limit an explicit change to a stopped row and ask for confirmation before retrying. Changing a default alone never edits a queued binding.
+* **Change Connection…** requires choosing and confirming one path for one file. `Session.bind_path` checks writer ownership and commits the new binding before changing the in-memory job. Active transfers, removals, publications and completed results cannot be rebound. An explicit choice removes the automatic backup and leaves pause and wait state intact.
 * The isolated review host can call `lab_path` on startup. A missing setting means direct. A malformed setting is an error. The standard desktop entry point never reads the file.
+
+### Opt-in failover
+
+[Routing](../packages/desk/src/routing.blood) stores at most one backup per job. The primary and backup must use different ports. Only two conditions together allow a switch.
+
+1. The setting approved this backup when the user queued the file and still approves it at the moment of failure. Web rules match complete source hostnames before redirection. Up to 32 ASCII names are supported. An inclusion or exclusion affects failover only. MEGA has its own switch, off by default.
+2. The worker reports a transport loss without a server or tunnel response imposing a restriction. The old writer must have stopped. User actions, offline suspension and existing MEGA gates take precedence. An explicit denial, certificate error, ambiguous negotiation, integrity failure or server delay never authorizes switching.
+
+The job persists its new binding before trying the backup. It cannot bounce back or try a direct connection automatically. An unreachable required proxy without an eligible backup pauses the job. A removed proxy prevents admission. A host failure may still retry on the same connection. Separately, changing VPNs can retire a connection and retry the same route without consuming the backup.
+
+`tests/paths.py` terminates each tunnel locally, verifies the receiving route and checks the actual file after recovery. `routes_walk.blood` exercises settings, validation, rollback, cancellation and per-file confirmation with isolated AppKit controls.
 
 ## Error ownership and time
 
@@ -40,7 +51,7 @@ The [native adapter](../packages/desk/native/curl.c) tracks complete response he
 | Event | Consequence |
 | --- | --- |
 | HTTP 408, 429 or 5xx from a web origin | Retry the affected operation. Preserve an explicit server delay even if automatic attempts run out. |
-| CONNECT 407 | Stop with a proxy authentication message. The experiment has no authentication flow. |
+| CONNECT 407 | Stop with a proxy authentication message. Moro does not prompt for proxy credentials. |
 | Retryable proxy refusal | Keep a per-job delay distinct from the MEGA limit. |
 | MEGA quota from a download | Keep the latest shared deadline across jobs. Admit unrelated web transfers. |
 | MEGA quota from metadata | Hold both further metadata requests and new MEGA transfers. |
@@ -100,4 +111,4 @@ python3 -Bu tests/endurance.py .work/route-smoke "$MORO_7Z" \
   --route connect --window --posts --cycles 8 --interval 0 --crash-every 3 --observe-every 2
 ```
 
-These fixtures exercise explicit routing in test hosts. They do not prove compatibility with a particular proxy product, Keychain prompt behavior, physical sleep or a live quota reset. The proposed desktop controls still need design review.
+These fixtures exercise explicit routing in test hosts. They do not prove compatibility with a particular proxy product, Keychain prompt behavior, physical sleep or a live quota reset.

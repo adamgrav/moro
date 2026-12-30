@@ -83,6 +83,7 @@ pub fn preview_check() -> u8 needs { Mac, Graphics, Timer, std.sys.Clock, std.sy
             prefs.scheduled = true
             prefs.bandwidth = 31457280
             prefs.extract_to = "/Example/Unpacked"
+            if !connection_scene(out, t, name) { return 1 }
             let options = settings_sheet(t, prefs)
             if !capture(options.pane, "$out/settings-$name.png") { return 1 }
             options.tab(1)

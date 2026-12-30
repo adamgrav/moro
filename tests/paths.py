@@ -159,6 +159,8 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
                 lo, hi = map(int, self.path.rsplit("/", 1)[1].split("-"))
                 assert 0 <= lo <= hi < len(file.data)
                 payload = file.content[lo:hi + 1]
+                if mode == "tamper" and lo == 0:
+                    payload = bytes([payload[0] ^ 1]) + payload[1:]
                 if mode == "handoff":
                     ticket = int(self.path.split("/")[2])
                     if ticket <= 3:
@@ -214,12 +216,21 @@ def servers(mode="web", *, file=None, refuse=0, tls=None, delay=0, host="127.0.0
     with contextlib.ExitStack() as stack:
         state.paths = {}
         for label in ["direct", "connect", "socks5h"]:
-            server = stack.enter_context(Server(("127.0.0.1", 0), Handler))
+            server = stack.enter_context(Server(("127.0.0.1", 0), Handler, bind_and_activate=False))
             server.label = label
-            thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
-            thread.start()
-            stack.callback(thread.join)
-            stack.callback(server.shutdown)
+            server.server_bind()
+
+            def activate(listener=server):
+                listener.server_activate()
+                thread = threading.Thread(target=listener.serve_forever, kwargs={"poll_interval": .01})
+                thread.start()
+                stack.callback(thread.join)
+                stack.callback(listener.shutdown)
+
+            if mode == "both" and label == "socks5h":
+                state.activate_backup = activate
+            else:
+                activate()
             if label == "direct":
                 state.port = server.server_port
                 base = f"http://127.0.0.1:{state.port}"
@@ -312,12 +323,7 @@ def verify(binary):
             run(binary, s, "web", [f"connect:{closed.getsockname()[1]}"], err="Proxy true")
         assert not s.transfer and not s.handshakes
     print("Explicit paths, redirects, refusal, remote hostnames, cancellation and environment checks passed")
-    with tempfile.TemporaryDirectory() as d:
-        cert, key = Path(d) / "cert.pem", Path(d) / "key.pem"
-        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                        "-subj", "/CN=localhost", "-keyout", key, "-out", cert], capture_output=True, check=True)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(cert, key)
+    with fixture_tls() as ctx:
         for channel in ["direct", "connect", "socks5h"]:
             with servers(tls=ctx) as s:
                 run(binary, s, "tls", [channel], err="certificate")
@@ -416,6 +422,101 @@ def moving_mega(binary):
     print("MEGA resumed through online change, replacement, sleep and relaunch with fresh tickets at", begins)
 
 
+@contextlib.contextmanager
+def fixture_tls():
+    with tempfile.TemporaryDirectory() as d:
+        cert, key = Path(d) / "cert.pem", Path(d) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=localhost", "-keyout", key, "-out", cert], capture_output=True, check=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        yield ctx
+
+
+def automatic(binary):
+    def attempt(s, mode, *, primary="connect", closed=False, file=None):
+        backup = "socks5h" if primary == "connect" else "connect"
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as blocked:
+            root = Path(tmp)
+            (root / "test-key").write_bytes(os.urandom(32))
+            if file:
+                (root / "key").write_text("/file/xxxxxxxx#" + file.key)
+            blocked.bind(("127.0.0.1", 0))
+            spec = f"{primary}:{blocked.getsockname()[1]}" if closed else s.paths[primary]
+            blocked.close()  # a genuinely refused port, not a silent SYN timeout
+            (root / "DownloadPath").write_text(spec)
+            (root / "backup").write_text(s.paths[backup])
+            env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+            env.update(no_proxy="*", NO_PROXY="*", ALL_PROXY="http://127.0.0.1:1")
+
+            def launch(step):
+                result = subprocess.run([binary, s.base, root, "path-auto-" + step], env=env,
+                                        capture_output=True, timeout=28)
+                assert not result.returncode, (step, s.mode, result, s.transfer, s.handshakes)
+                assert b"127.0.0.1" not in result.stderr and not s.failures
+                if file:
+                    assert all(file.key.encode() not in p.read_bytes() for p in root.glob("store*"))
+
+            launch(mode)
+            path = root / "transfer.bin"
+            if mode == "both":
+                assert not path.exists() and not s.handshakes and not s.transfer
+                s.activate_backup()
+                launch("restart")
+            if mode in ["finish", "included", "both"]:
+                expected = file.data if file else (b"replacement" if s.mode == "changed" else UNEVEN)
+                assert path.read_bytes() == expected and not list(root.glob(".moro-*"))
+                assert s.transfer[-1][0] == backup
+                assert all(t[0] == backup for t in s.transfer) if closed else s.transfer[0][0] == primary
+            else:
+                assert not path.exists()
+                assert all(t[0] == primary for t in s.handshakes + s.transfer), s.handshakes
+            assert not any(t[0] == "direct" for t in s.transfer)
+
+    for primary in ["connect", "socks5h"]:
+        for case in ["specific", "excluded", "included"]:
+            with servers() as s:
+                attempt(s, case, primary=primary, closed=True)
+                assert len(s.transfer) == int(case == "included")
+        for mode in ["drop", "changed", "reject-range"]:
+            with servers(mode) as s:
+                attempt(s, "finish", primary=primary)
+                assert s.transfer[1][-1] == f"bytes={PREFIX}-"
+                assert all(t[0] != primary for t in s.transfer[1:])
+    with servers("both") as s:
+        attempt(s, "both", closed=True)
+        assert len(s.transfer) == 1
+    print("Both tunnel orders, host exclusions, validator changes, one switch, stop and relaunch passed")
+
+    for code in (401, 403, 404, 407, 408, 429, 451, 503, 509):
+        with servers(f"error-{code}") as s:
+            attempt(s, "wait" if code in [408, 429, 503, 509] else "denied")
+            assert len(s.transfer) == 1
+    for code in (403, 407, 429, 503, 509):
+        with servers(refuse=code) as s:
+            attempt(s, "tunnel" if code >= 429 else "denied")
+            assert not s.transfer and len(s.handshakes) == 1
+    with servers(refuse=1) as s:
+        attempt(s, "refused", primary="socks5h")
+        assert len(s.handshakes) == 1 and not s.transfer
+    with fixture_tls() as ctx, servers(tls=ctx) as s:
+        attempt(s, "certificate")
+        assert len(s.handshakes) == 1 and not s.transfer
+    print("Authentication, refusals, certificates, origin and proxy deadlines never switched")
+
+    small = File(2 * MIB + 33, "transfer.bin")
+    for mode, expected in [("drop", "finish"), ("drop", "conservative"),
+                           ("error-509", "quota"), ("error-429", "wait"), ("tamper", "integrity")]:
+        with servers(mode, file=small) as s:
+            attempt(s, expected, file=small)
+            tickets = [r for r in s.transfer if r[1] == "ticket"]
+            assert len(tickets) == 1 + (expected == "finish"), s.transfer
+            if expected == "finish":
+                assert tickets[0][2] != tickets[1][2]
+                assert s.transfer[-1][1].startswith(f"/storage/{PREFIX // 16 * 16}-")
+    print("MEGA opt-in, fresh tickets, verified partial resume, quota, tamper and default isolation passed")
+
+
 def session(binary):
     def trigger(mode):
         result = subprocess.run([binary, s.base, root, "path-" + mode], env=env, capture_output=True, timeout=14)
@@ -490,5 +591,6 @@ def session(binary):
 
 
 if __name__ == "__main__":
+    automatic(sys.argv[1])
     session(sys.argv[1])
     verify(sys.argv[1])

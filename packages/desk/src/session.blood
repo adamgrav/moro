@@ -315,7 +315,7 @@ fn Session.dispatch(mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs
             if s.q.jobs[i].phase != .Queued { s.schedule = true; continue }
         }
         let path = s.q.jobs[i].path
-        if path.required() && path != s.q.path {
+        if !s.q.permits(path, s.q.jobs[i].host) {
             s.failed(db, i, missing_path())?
             s.schedule = true
             continue
@@ -390,7 +390,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
             }
             // The old socket can fail before the grace period expires.
             // Reacquire on the current route without charging an attempt.
-            if s.watching.contains(id) && issue.loss != .None && !issue.server_wait() && issue.quota_wait == 0 &&
+            if s.watching.contains(id) && issue.disconnected() &&
                 (issue.generation ?? s.route) != s.route && !bus.stopped(id) {
                 let _ = s.interrupted.insert(id)
                 bus.interrupt(id)
@@ -405,7 +405,7 @@ fn Session.apply(mut s: Session, bus: Bus, db: Store, mut vault: Vault, move eve
                 s.q.jobs[i].honor_wait(issue, seconds() + 1)
             }
             if s.acknowledge(bus, db, id)? is .Some(i) {
-                s.failed(db, i, issue)?
+                if !s.connection_failure(db, i, issue)? { s.failed(db, i, issue)? }
             } else if issue.quota_wait != 0 { db.settings(s.q.prefs)? }
         }
         .Listed { batch } => s.scan_done(bus, db, mut vault, move batch)

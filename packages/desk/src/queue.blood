@@ -123,7 +123,8 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
         let collection = if !item.collection.is_empty() { item.collection.clone() }
             else if item.source.folder.is_empty() { batch.clone() }
             else { digest(item.source.folder) }
-        fresh.push(Job { id, sealed, collection, path: q.path, cleanup: q.prefs.trash_archives, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
+        fresh.push(Job { id, sealed, collection, path: q.path, backup: q.alternative(item.host),
+            cleanup: q.prefs.trash_archives, known_parts: item.known_parts, fingerprint: tag, name: moro.save_name(item.name, 0), host: item.host.clone(),
             size: item.size, group: item.path.clone(), folder: path, root: place })
         id += 1
     }

@@ -1,0 +1,148 @@
+namespace desk
+
+// Synthetic routes only. Both listeners terminate in tests/paths.py.
+// No public host, proxy or application preferences are used here.
+fn exercise_routes(mut s: Session, bus: Bus, db: Store, mut vault: Vault, base: str, mode: str) needs { Library } fails { Fault } {
+    let dir = s.q.prefs.destination.clone()
+    let fresh = s.q.jobs.is_empty()
+    if fresh {
+        let rule = Routing { primary: lab_path(dir)? }
+        if mode != "specific" {
+            let backup = std.sys.Fs.read_text("$dir/backup") ?? fail bad_key()
+            rule.backup = DownloadPath.parse(backup)
+            assert rule.backup.is_some()
+            rule.mega = mode != "conservative"
+            if mode == "excluded" { rule.rule = .Except; rule.hosts = "127.0.0.1" }
+            if mode == "included" { rule.rule = .Only; rule.hosts = "127.0.0.1" }
+        }
+        let p = s.q.prefs.clone()
+        p.routing = rule.clone()
+        s.archive_settings(bus, db, p)?
+        s.configure_routes(rule)
+        let url = if mode == "certificate" { "https${base[4..]}" } else { base.clone() }
+        let item = Item { name: "transfer.bin", source: Source { url: "$url/file" }, host: "127.0.0.1" }
+        if !absent("$dir/key") {
+            let key = std.sys.Fs.read_text("$dir/key") ?? fail bad_key()
+            let .Some(share) = moro.share(key) else { fail bad_key() }
+            item.source = Source { id: share.handle.clone(), key: share.key.clone() }
+            item.host = "mega.nz"
+        }
+        assert s.q.add(db, mut vault, [item])? == 1
+        assert s.q.jobs[0].path == rule.primary
+        assert s.q.jobs[0].backup.is_some() == rule.includes(s.q.jobs[0].host)
+    } else {
+        assert mode == "restart" && s.q.jobs[0].on_backup && s.q.jobs[0].phase == .Paused
+        assert s.q.jobs[0].path != s.q.path && s.q.jobs[0].backup.is_none()
+        s.control(bus, db, [0], .Resume)?
+    }
+    s.schedule = true
+    let start = std.sys.Clock.now()
+    loop {
+        if std.sys.Clock.now() - start > 23000000000 { fail fault("Automatic path test stalled") }
+        s.tick(bus, db, mut vault)?
+        let j = s.q.jobs[0]
+        if j.phase != .Busy && j.phase != .Queued {
+            assert s.writers.is_empty()
+            let persisted = db.load(dir)?
+            assert persisted.prefs.routing == s.q.prefs.routing && persisted.path == s.q.path
+            assert persisted.jobs[0].path == j.path && persisted.jobs[0].phase == j.phase
+            assert persisted.jobs[0].backup == j.backup && persisted.jobs[0].on_backup == j.on_backup
+            let switched = mode == "finish" || mode == "included" || mode == "both" || mode == "restart"
+            assert j.path.required() && switched == j.on_backup && switched == (j.path != s.q.path)
+            if switched { assert j.backup.is_none() }
+            if mode == "both" || mode == "specific" || mode == "excluded" {
+                assert j.phase == .Paused && j.wait_reason == .Proxy && j.issue.contains("unavailable")
+            } else if mode == "wait" || mode == "quota" || mode == "tunnel" {
+                assert j.phase == .Waiting && j.server_wait() && j.after > seconds() + 55
+                assert (j.wait_reason == .ProxyDelay) == (mode == "tunnel")
+                assert (persisted.prefs.mega_after > seconds()) == (mode == "quota")
+                s.control(bus, db, [0], .Pause)?
+                s.control(bus, db, [0], .Resume)?
+                s.network(bus, Connection { changed_route: true })
+                s.dispatch(bus, db, mut vault)?
+                assert s.writers.is_empty() && s.wake > seconds()
+            } else if mode == "denied" || mode == "certificate" || mode == "integrity" {
+                assert j.phase == .Failed
+                if mode == "certificate" { assert j.issue.contains("certificate") }
+            } else if mode == "conservative" || mode == "refused" {
+                assert j.phase == .Waiting && j.failures == 1
+            } else {
+                if j.phase != .Done { fail fault(j.issue) }
+                assert switched && j.failures == 0
+            }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5000000 })
+    }
+}
+
+fn check_route_policy(dir: str) needs { Library } fails { Fault } {
+    let db = Store.open("$dir/policy.db")?
+    defer Store.close(move db)
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(dir)?, Decoder { bin: "", profile: "" })
+    let primary = DownloadPath { kind: .Connect, port: 3128 }
+    let backup = DownloadPath { kind: .Socks5h, port: 1080 }
+    let rule = Routing { primary, backup: .Some(backup) }
+    assert rule.valid() && rule.includes("cdn.example.com") && !rule.includes("mega.nz")
+    assert !rule.includes("lnk.snahp.eu") && !rule.includes("")
+    rule.mega = true
+    assert rule.includes("mega.nz")
+    for bad in ["", "ftp://test", "user:password", "example.com/path", "*", "in valid", ".net", "foo..bar", "-bad", "mega.nz", "x,"] {
+        assert rule_hosts(bad).is_none()
+    }
+    let .Some(names) = rule_hosts("  EXAMPLE.com,cdn.test,example.com ") else { fail missing_path() }
+    assert names == "example.com, cdn.test"
+    rule.rule = .Only
+    rule.hosts = names
+    assert rule.valid() && rule.includes("EXAMPLE.COM") && !rule.includes("sub.example.com")
+    rule.rule = .Except
+    assert !rule.includes("example.com") && rule.includes("sub.example.com")
+    let p = s.q.prefs.clone()
+    p.routing = rule.clone()
+    p.routing.backup = .Some(primary)
+    assert (try db.settings(p)).is_err()
+    p.routing = rule.clone()
+    db.settings(p)?
+    s.configure_routes(rule)
+    let item = Item { name: "pin.bin", source: Source { url: "https://files.test/path" }, host: "files.test" }
+    assert s.q.add(db, mut vault, [item])? == 1
+    let id = s.q.jobs[0].id
+    assert s.q.jobs[0].path == primary && s.q.jobs[0].backup == .Some(backup)
+    let _ = s.q.jobs[0].prepare(db, mut vault)?
+    let staged = s.q.jobs[0].stage.clone()
+    defer staged.discard()
+    let lost = Fault { reason: .Transport, message: "lost", loss: .Interrupted, retry: true }
+    let refusal = Fault { message: "denied" }
+    let .Some(merged) = range_problem(.Some(lost.clone()), refusal.clone()) else { fail missing_path() }
+    assert !merged.disconnected() && merged.message == refusal.message
+    for issue in [refusal, merged, quota(600), canceled(), temporary()] {
+        assert !s.connection_failure(db, 0, issue)?
+    }
+    let _ = s.writers.insert(id)
+    assert !s.connection_failure(db, 0, lost)?
+    let _ = s.writers.remove(id)
+    // A user revocation between launch and a failure takes precedence.
+    s.configure_routes(Routing { primary })
+    assert !s.connection_failure(db, 0, lost)?
+    s.configure_routes(rule)
+    db.run(c"CREATE TRIGGER reject_switch BEFORE UPDATE ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    assert (try s.connection_failure(db, 0, lost)).is_err()
+    assert s.q.jobs[0].path == primary && db.load(dir)?.jobs[0].path == primary
+    db.run(c"DROP TRIGGER reject_switch")?
+    assert s.connection_failure(db, 0, lost)?
+    assert s.q.jobs[0].path == backup && s.q.jobs[0].on_backup && s.q.jobs[0].backup.is_none()
+    // Disabling a route cannot expose a pending transfer on another path.
+    s.configure_routes(Routing {})
+    s.dispatch(bus, db, mut vault)?
+    assert s.q.jobs[0].phase == .Failed && s.q.jobs[0].wait_reason == .Proxy && s.writers.is_empty()
+    assert (try s.bind_path(db, 0, primary)).is_err()
+    s.bind_path(db, 0, DownloadPath { kind: .Direct })?
+    assert s.q.jobs[0].phase == .Failed && !s.q.jobs[0].on_backup
+    assert s.q.jobs[0].id == id && s.q.jobs[0].backup.is_none()
+    db.run(c"UPDATE queue SET payload=json_remove(payload,'$.routing') WHERE id=0")?
+    assert db.load(dir)?.path.kind == .Direct
+}

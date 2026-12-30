@@ -1,0 +1,129 @@
+namespace desk
+
+const CHANGE_ROUTE: u64 = 93
+const CONNECTION_TAB: u64 = 3
+
+@derive(Copy)
+struct ProxyField {
+    group: u64 = 0
+    kind: u64 = 0
+    port: u64 = 0
+}
+
+struct RouteFields {
+    mode: u64 = 0
+    primary: ProxyField = ProxyField {}
+    backup: ProxyField = ProxyField {}
+    automatic: u64 = 0
+    rule: u64 = 0
+    hosts: u64 = 0
+    all: u64 = 0
+    mega: u64 = 0
+    system: u64 = 0
+    single: u64 = 0
+    error: u64 = 0
+}
+
+fn route_group(parent: u64, y: f64, height: f64) -> u64 needs { Mac } {
+    let v = view(parent)
+    place(v, 0.0, y, 544.0, height)
+    v
+}
+
+fn proxy_field(pane: u64, t: Theme, y: f64, name: str, path: DownloadPath) -> ProxyField needs { Mac } {
+    let group = route_group(pane, y, 36.0)
+    caption(group, frame(26.0, 8.0, 102.0, 22.0), name, 13.0, 0.18, t.ink)
+    let mode = if path.kind == .Socks5h { 1 } else { 0 }
+    let kind = choices(group, frame(155.0, 0.0, 149.0, 33.0), ["HTTP CONNECT", "SOCKS5"], mode)
+    set(kind, c"setAccessibilityLabel:", ns("$name protocol"))
+    set(kind, c"setToolTip:", ns("SOCKS5 resolves hostnames on the proxy. Both protocols use a local proxy without a password."))
+    align(group, frame(310.0, 8.0, 91.0, 22.0), "127.0.0.1:", 13.0, 0.0, t.dim, 2)
+    let value = if path.port == 0 { "" } else { "${path.port}" }
+    let port = line_field(group, frame(410.0, 2.0, 108.0, 28.0), "$name port", "Port", value)
+    ProxyField { group, kind, port }
+}
+
+fn ProxyField.read(f: ProxyField, role: str) -> DownloadPath needs { Mac } fails { Fault } {
+    let protocol = if get(f.kind, c"indexOfSelectedItem") == 0 { "connect" } else { "socks5h" }
+    let value = label_value(f.port)
+    if value.len() > 32 { fail fault("Enter a $role port from 1 to 65535.") }
+    DownloadPath.parse("$protocol:${value.trim()}") ?? fail fault("Enter a $role port from 1 to 65535.")
+}
+
+fn RouteFields.read(f: RouteFields) -> Routing needs { Mac } fails { Fault } {
+    let mode = get(f.mode, c"indexOfSelectedItem")
+    if mode == 0 { return Routing {} }
+    let r = Routing { primary: f.primary.read("primary")? }
+    if mode == 1 { return r }
+    let other = f.backup.read("backup")?
+    if other.port == r.primary.port { fail fault("Choose different ports for the two proxies.") }
+    r.backup = .Some(other)
+    r.mega = get(f.mega, c"state") == 1
+    r.rule = match get(f.rule, c"indexOfSelectedItem") { 1 => .Only, 2 => .Except, _ => .All }
+    if r.rule != .All {
+        r.hosts = rule_hosts(label_value(f.hosts)) ?? fail fault("Enter up to 32 web hostnames, separated by commas. Set MEGA below.")
+    }
+    if mode != 2 || !r.valid() { fail fault("Check the download connection settings.") }
+    r
+}
+
+fn show_group(v: u64, on: bool) needs { Mac } {
+    let hidden = if on { 0 } else { 1 }
+    if get(v, c"isHidden") != hidden { set(v, c"setHidden:", hidden) }
+}
+
+fn Sheet.update_routes(p: Sheet) needs { Mac } {
+    let f = p.routes
+    let mode = get(f.mode, c"indexOfSelectedItem")
+    let all = get(f.rule, c"indexOfSelectedItem") == 0
+    show_group(f.primary.group, mode != 0)
+    show_group(f.backup.group, mode == 2)
+    show_group(f.automatic, mode == 2)
+    show_group(f.system, mode == 0)
+    show_group(f.single, mode == 1)
+    show_group(f.hosts, !all)
+    show_group(f.all, all)
+    let error = match move (try f.read()) {
+        .Ok(_) => ""
+        .Err(reason) => reason.message.clone()
+    }
+    if label_value(f.error) != error { set(f.error, c"setStringValue:", ns(error)) }
+    let active = get(p.tabs, c"selectedSegment") == CONNECTION_TAB
+    let enabled = if !active || error.is_empty() { 1 } else { 0 }
+    if get(p.submit, c"isEnabled") != enabled { set(p.submit, c"setEnabled:", enabled) }
+}
+
+fn connection_settings(pane: u64, t: Theme, r: Routing) -> RouteFields needs { Mac } {
+    caption(pane, frame(26.0, 8.0, 196.0, 22.0), "New downloads", 13.0, 0.18, t.ink)
+    let mode = choices(pane, frame(281.0, 0.0, 240.0, 33.0),
+        ["System connection", "Specific proxy", "Automatic failover"], r.mode())
+    set(mode, c"setAccessibilityLabel:", ns("Connection for new downloads"))
+    let system = route_group(pane, 49.0, 177.0)
+    let _ = box(system, frame(26.0, 0.0, 492.0, 1.0), t.rule, 0.0)
+    symbol(system, frame(24.0, 18.0, 32.0, 32.0), "network", 21.0, 0.16, t.accent)
+    caption(system, frame(67.0, 21.0, 450.0, 21.0), "Follow the Mac’s network connection", 13.0, 0.2, t.ink)
+    caption(system, frame(67.0, 48.0, 452.0, 21.0), "macOS decides whether your downloads use the VPN.", 13.0, 0.0, t.ink)
+    caption(system, frame(67.0, 69.0, 452.0, 21.0), "If it disconnects, transfers may resume without it.", 13.0, 0.0, t.ink)
+    caption(system, frame(67.0, 104.0, 452.0, 21.0), "Moro doesn’t add a proxy in this mode.", 12.0, 0.0, t.dim)
+    let primary = proxy_field(pane, t, 40.0, "Primary", r.primary)
+    let backup = proxy_field(pane, t, 78.0, "Backup", r.backup ?? DownloadPath { kind: .Socks5h })
+    let single = route_group(pane, 94.0, 140.0)
+    let _ = box(single, frame(26.0, 0.0, 492.0, 1.0), t.rule, 0.0)
+    caption(single, frame(26.0, 21.0, 492.0, 21.0), "Use a proxy running on this Mac without a username or password.", 13.0, 0.0, t.ink)
+    caption(single, frame(26.0, 46.0, 492.0, 21.0), "If it’s unreachable, downloads pause until you resume them.", 13.0, 0.0, t.ink)
+    caption(single, frame(26.0, 82.0, 492.0, 21.0), "SOCKS5 resolves hostnames through the proxy.", 12.0, 0.0, t.dim)
+    let automatic = route_group(pane, 116.0, 123.0)
+    caption(automatic, frame(26.0, 8.0, 205.0, 22.0), "Web failover", 13.0, 0.18, t.ink)
+    let rule = choices(automatic, frame(281.0, 0.0, 240.0, 33.0),
+        ["All web hosts", "Only these hosts", "All except these hosts"], match r.rule { .All => 0, .Only => 1, .Except => 2 })
+    set(rule, c"setAccessibilityLabel:", ns("Web hosts allowed to use the backup"))
+    let hosts = line_field(automatic, frame(26.0, 36.0, 492.0, 28.0), "Exact source hostnames", "files.example.org, media.example.org", r.hosts)
+    set(hosts, c"setToolTip:", ns("Exact source hostnames before redirects, separated by commas. No URLs or wildcards."))
+    let all = label(automatic, frame(26.0, 39.0, 492.0, 21.0), "Try the backup once if the connection fails. Never switch to direct.", 12.0, 0.0, t.dim)
+    let mega = setting(automatic, 69.0, "Allow MEGA downloads to switch to the backup", r.mega)
+    caption(automatic, frame(45.0, 96.0, 472.0, 20.0), "Switching can change your public IP. Host limits and waits still apply.", 12.0, 0.0, t.dim)
+    let error = label(pane, frame(26.0, 238.0, 492.0, 21.0), "", 12.0, 0.12, t.red)
+    let _ = box(pane, frame(26.0, 265.0, 492.0, 1.0), t.rule, 0.0)
+    caption(pane, frame(26.0, 277.0, 492.0, 21.0), "Link checks and Snahp forms always use your usual connection.", 12.0, 0.0, t.dim)
+    RouteFields { mode, primary, backup, automatic, rule, hosts, all, mega, system, single, error }
+}

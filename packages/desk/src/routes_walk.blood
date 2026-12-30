@@ -1,0 +1,93 @@
+namespace desk
+
+// Exercise the real controls and database without allowing a worker to run.
+fn route_walk(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault: Vault) needs { Interface } fails { Fault } {
+    ui.show(mut s)
+    ui.click(mut s, bus, db, mut vault, SETTINGS)?
+    assert get(ui.sheet.tabs, c"segmentCount") == 4
+    set(ui.sheet.tabs, c"setSelectedSegment:", CONNECTION_TAB)
+    ui.handle(mut s, bus, db, mut vault, SETTINGS_PAGE)?
+    let mode = ui.sheet.routes.mode
+    let primary = ui.sheet.routes.primary
+    let backup = ui.sheet.routes.backup
+    assert get(mode, c"indexOfSelectedItem") == 0 && s.q.path.kind == .Direct
+    assert visible_label(ui.sheet.pane, "VPN") && get(primary.group, c"isHidden") == 1
+    set(mode, c"selectItemAtIndex:", 1)
+    ui.questions(mut s)
+    assert get(primary.group, c"isHidden") == 0 && get(backup.group, c"isHidden") == 1
+    assert visible_label(ui.sheet.pane, "primary port") && get(ui.sheet.submit, c"isEnabled") == 0
+    set(primary.port, c"setStringValue:", ns("3128"))
+    ui.questions(mut s)
+    assert get(ui.sheet.submit, c"isEnabled") != 0
+    set(mode, c"selectItemAtIndex:", 2)
+    ui.questions(mut s)
+    assert get(backup.group, c"isHidden") == 0 && get(ui.sheet.routes.mega, c"state") == 0
+    for bad in ["007", "3128", "70000", "0", "127.0.0.1:1000", "name@example.org"] {
+        set(backup.port, c"setStringValue:", ns(bad))
+        ui.questions(mut s)
+        assert !label_value(ui.sheet.routes.error).is_empty() && get(ui.sheet.submit, c"isEnabled") == 0
+    }
+    set(backup.port, c"setStringValue:", ns("1080"))
+    set(ui.sheet.routes.rule, c"selectItemAtIndex:", 1)
+    ui.questions(mut s)
+    assert get(ui.sheet.routes.hosts, c"isHidden") == 0 && get(ui.sheet.submit, c"isEnabled") == 0
+    set(ui.sheet.routes.hosts, c"setStringValue:", ns("https://example.net/private"))
+    ui.sheet.tab(0)
+    ui.handle(mut s, bus, db, mut vault, ACCEPT)?
+    assert get(ui.sheet.tabs, c"selectedSegment") == CONNECTION_TAB
+    assert get(ui.sheet.submit, c"isEnabled") == 0 && s.q.prefs.routing.mode() == 0
+    set(ui.sheet.routes.hosts, c"setStringValue:", ns("Files.TEST, files.test, web.test"))
+    ui.questions(mut s)
+    assert get(ui.sheet.submit, c"isEnabled") == 1
+    db.run(c"CREATE TRIGGER reject_config BEFORE INSERT ON queue BEGIN SELECT RAISE(ABORT,'test'); END;")?
+    assert (try ui.handle(mut s, bus, db, mut vault, ACCEPT)).is_err()
+    assert s.q.path.kind == .Direct && ui.sheet.mode == .Settings && db.load(".")?.path.kind == .Direct
+    db.run(c"DROP TRIGGER reject_config")?
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    let cfg = db.load(".")?.prefs.routing.clone()
+    assert cfg == s.q.prefs.routing && cfg.primary.kind == .Connect && cfg.primary.port == 3128
+    assert cfg.hosts == "files.test, web.test" && cfg.includes("web.test") && !cfg.includes("mega.nz")
+    let .Some(other) = cfg.backup else { fail missing_path() }
+    assert other.port == 1080 && other.kind == .Socks5h
+    ui.click(mut s, bus, db, mut vault, SETTINGS)?
+    ui.sheet.tab(CONNECTION_TAB)
+    assert ui.sheet.routes.read()? == cfg
+    set(ui.sheet.routes.mega, c"setState:", 1)
+    ui.click(mut s, bus, db, mut vault, DISMISS)?
+    assert s.q.prefs.routing == cfg
+    let item = Item { name: "test.bin", host: "files.test", source: Source { url: "https://files.test/test" } }
+    assert s.q.add(db, mut vault, [item])? == 1
+    s.q.failed(db, 0, Fault { reason: .Proxy, retry: true, message: "Later", wait: 680 })?
+    let id = s.q.jobs[0].id
+    let deadline = s.q.jobs[0].after
+    s.changed = true
+    ui.show(mut s)
+    ui.list.selected = id
+    ui.handle(mut s, bus, db, mut vault, CHANGE_ROUTE)?
+    assert ui.sheet.mode == .Connection && ui.sheet.retry == id
+    assert get(ui.sheet.submit, c"isEnabled") == 0 && ui.sheet.connections.len() == 3
+    assert !ui.keyboard(s, test_key(ui.sheet.window, 36, true, false)) && pop_action() == 0
+    set(ui.sheet.category, c"selectItemAtIndex:", 3)
+    ui.questions(mut s)
+    assert visible_label(ui.sheet.pane, "own IP") && get(ui.sheet.submit, c"isEnabled") == 1
+    ui.click(mut s, bus, db, mut vault, DISMISS)?
+    assert s.q.jobs[0].path == cfg.primary && s.q.jobs[0].backup == cfg.backup
+    ui.file_action(mut s, bus, db, mut vault, 0, CHANGE_ROUTE)?
+    set(ui.sheet.category, c"selectItemAtIndex:", 2)
+    let _ = s.writers.insert(id)
+    ui.questions(mut s)
+    assert get(ui.sheet.submit, c"isEnabled") == 0
+    ui.handle(mut s, bus, db, mut vault, ACCEPT)?
+    assert s.q.jobs[0].path == cfg.primary
+    let _ = s.writers.remove(id)
+    ui.questions(mut s)
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    let q = db.load(".")?
+    assert q.jobs[0].id == id && q.jobs[0].path == other && q.jobs[0].after == deadline
+    assert q.jobs[0].backup.is_none() && q.jobs[0].wait_reason == .ProxyDelay
+    assert q.prefs.routing == cfg && s.q.path == cfg.primary
+    ui.file_action(mut s, bus, db, mut vault, 0, INFO)?
+    assert visible_label(ui.sheet.pane, "SOCKS5 · 1080")
+    ui.click(mut s, bus, db, mut vault, ACCEPT)?
+    assert bus.jobs.len() == 0 && bus.tools.len() == 0
+}

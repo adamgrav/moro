@@ -12,6 +12,11 @@ fn Window.questions(mut ui: Window, mut s: Session) needs { Mac } {
         if ui.sheet.mode == .Unlock && s.prompt.is_none() { ui.sheet.close(ui.id) }
         return
     }
+    if ui.sheet.mode == .Connection { ui.sheet.update_choice(s); return }
+    if ui.sheet.mode == .Settings && get(ui.sheet.tabs, c"selectedSegment") == CONNECTION_TAB {
+        ui.sheet.update_routes()
+        return
+    }
     if ui.sheet.mode == .Review && s.result is .Some(batch) {
         ui.sheet.render(batch, theme(ui.dark))
         return
@@ -101,7 +106,12 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         }
         return
     }
-    if mode == .Organize && ok {
+    if mode == .Connection && ok {
+        let .Some(choice) = ui.sheet.route_choice() else { return }
+        let .Some(i) = s.q.find(ui.sheet.retry) else { ui.sheet.close(ui.id); return }
+        if !s.can_change(s.q.jobs[i]) { ui.sheet.update_choice(s); return }
+        s.bind_path(db, i, choice)?
+    } else if mode == .Organize && ok {
         let title = label_value(ui.sheet.input)
         let name = label_value(ui.sheet.category)
         if moro.library_label(title).is_none() || moro.library_label(name).is_none() {
@@ -117,6 +127,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         else if ui.list.stash { ui.filter(0) }
     } else if mode == .Settings && ok {
         let prefs = s.q.prefs.clone()
+        prefs.routing = ui.sheet.routes.read() ?? { ui.sheet.tab(CONNECTION_TAB); return }
         prefs.destination = ui.sheet.destination.clone()
         if ui.sheet.root.inode != 0 { prefs.root = ui.sheet.root.picked(prefs.destination)? }
         else if prefs.root.inode == 0 { prefs.root = Location.read(prefs.destination)? }
@@ -145,6 +156,7 @@ fn Window.sheet_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut 
         prefs.parallel = get(ui.sheet.parallel, c"indexOfSelectedItem") + 1
         prefs.per_host = get(ui.sheet.per_host, c"indexOfSelectedItem") + 1
         s.archive_settings(bus, db, prefs)?
+        s.configure_routes(prefs.routing)
         s.request_alerts = prefs.notifications && !s.q.prefs.notifications
         if !prefs.notifications { s.alerts = moro.Alerts {} }
         if prefs.bandwidth != s.q.prefs.bandwidth { s.preset_ends = 0 }
@@ -229,6 +241,8 @@ fn Window.file_action(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut v
         reveal(job.target)
     } else if action == OPEN_OUTPUT {
         reveal(job.extracted)
+    } else if action == CHANGE_ROUTE {
+        if s.can_change(job) { ui.present(change_sheet(theme(ui.dark), s, job)) }
     } else if action == INFO {
         ui.present(details_sheet(theme(ui.dark), s, job))
     } else if action == EXTRACT {
@@ -385,7 +399,7 @@ fn Window.handle(mut ui: Window, mut s: Session, bus: Bus, db: Store, mut vault:
     } else if action >= SORT && action < SORT + 4 {
         ui.list.sort = action - SORT
         ui.list.scroll_to(0.0)
-    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == REFRESH_SHARE || action == FETCH_PARTS {
+    } else if (action >= PRIMARY && action <= OPEN_OUTPUT) || action == REPLACE_LINK || action == RETRY_LINK || action == START_ROW || action == PIN || action == ORGANIZE || action == GET_NEW || action == REFRESH_SHARE || action == FETCH_PARTS || action == CHANGE_ROUTE {
         if ui.list.selection(s.q) is .Some(index) { ui.outline_action(mut s, bus, db, mut vault, index, action)? }
     }
 }

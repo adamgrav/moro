@@ -56,7 +56,8 @@ fn Session.drain(mut s: Session, bus: Bus) needs { Timer } {
 fn Session.reload(mut s: Session, db: Store) needs { Library } fails { Fault } {
     db.run(c"ROLLBACK") ?? ()
     let restored = db.load(s.q.prefs.destination)?
-    restored.path = s.q.path
+    // A test host may have supplied a route without writing preferences.
+    if s.q.path != s.q.prefs.routing.primary { restored.path = s.q.path }
     restored.prefs.mega_after = std.num.max(s.q.prefs.mega_after, restored.prefs.mega_after)
     restored.prefs.lookup_after = std.num.max(s.q.prefs.lookup_after, restored.prefs.lookup_after)
     db.settings(restored.prefs)?

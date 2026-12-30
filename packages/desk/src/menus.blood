@@ -228,6 +228,7 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac, std.s
             item(list, "Resume Archive Parts", START_PARTS)
         }
     }
+    if s.can_change(job) { item(list, "Change Connection…", CHANGE_ROUTE) }
     item(list, "File Details…", INFO)
     separator(list)
     item(list, "Remove from List…", FORGET)
@@ -235,7 +236,7 @@ fn file_menu(s: Session, job: Job, view: u64, x: f64, y: f64) needs { Mac, std.s
 }
 
 fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.sys.Clock } {
-    let p = sheet(t, .Details, Point { x: 556.0, y: 406.0 }, "Download Details", j.title(), "Done")
+    let p = sheet(t, .Details, Point { x: 556.0, y: 444.0 }, "Download Details", j.title(), "Done")
     let folder = if j.group.is_empty() { j.folder.clone() } else { "${j.folder}/${j.group}" }
     let saved = if j.trashed { "Original archive moved to Trash" }
         else if j.original_missing { "Original changed or moved. Check the folder and Trash." }
@@ -247,8 +248,8 @@ fn details_sheet(t: Theme, s: Session, j: Job) -> Sheet needs { Mac, Timer, std.
     }
     let size = if j.size > 0 { moro.size_text(j.size) } else { "Unknown size" }
     let note = if !j.issue.is_empty() { j.issue.clone() } else if !j.extracted.is_empty() { j.extracted.clone() } else { "—" }
-    let labels: Vec<str> = ["Source", "Status", "Transferred", "Save path", "Folder", if !j.issue.is_empty() { "Message" } else { "Extracted" }]
-    let values: Vec<str> = [host_name(j.host), status, "${moro.size_text(j.bytes)} of $size", saved,
+    let labels: Vec<str> = ["Source", "Connection", "Status", "Transferred", "Save path", "Folder", if !j.issue.is_empty() { "Message" } else { "Extracted" }]
+    let values: Vec<str> = [host_name(j.host), j.connection_note(s.q), status, "${moro.size_text(j.bytes)} of $size", saved,
         if j.group.is_empty() { "—" } else { j.group.clone() }, note]
     for i in 0..labels.len() {
         let y = 93.0 + i.to_f64() * 38.0

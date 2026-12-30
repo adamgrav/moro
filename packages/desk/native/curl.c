@@ -318,15 +318,30 @@ long moro_net_proxy_failure(Stream *s) {
     switch (-s->done - 1000) {
         case CURLE_COULDNT_RESOLVE_PROXY:
         case CURLE_COULDNT_CONNECT:
-        case CURLE_PROXY:
             return -1;
+        case CURLE_PROXY:
+            // SOCKS handshake errors include explicit refusals. An
+            // ambiguous tunnel failure must never authorize failover.
+            return -2;
         case CURLE_RECV_ERROR:
         case CURLE_SEND_ERROR:
         case CURLE_GOT_NOTHING:
         case CURLE_OPERATION_TIMEDOUT: {
             curl_off_t ready = 0;
             curl_easy_getinfo(s->easy, CURLINFO_PRETRANSFER_TIME_T, &ready);
-            if (!reply && !ready) return -1;
+            if (!reply && !ready) {
+                // A local port can silently drop SYNs instead of refusing
+                // them. Require positive OS evidence of connection loss.
+                // A timeout during negotiation stays ambiguous.
+                long error = 0, proxy = 0;
+                curl_off_t connected = 0;
+                if (s->done == -1000 - CURLE_OPERATION_TIMEDOUT &&
+                    curl_easy_getinfo(s->easy, CURLINFO_OS_ERRNO, &error) == CURLE_OK && error == ETIMEDOUT &&
+                    curl_easy_getinfo(s->easy, CURLINFO_CONNECT_TIME_T, &connected) == CURLE_OK && !connected &&
+                    curl_easy_getinfo(s->easy, CURLINFO_PROXY_ERROR, &proxy) == CURLE_OK && !proxy)
+                    return -1;
+                return -2;
+            }
             return 0;
         }
         default: return 0;

@@ -70,9 +70,14 @@ fn range_problem(move previous: Option<Fault>, move incoming: Fault) -> Option<F
     let prior = if old.server_wait() { old.wait } else { 0 }
     let next = if incoming.server_wait() { incoming.wait } else { 0 }
     let shared = std.num.max(old.quota_wait, incoming.quota_wait)
-    let winner = if next > prior || (next == prior && incoming.quota_wait > old.quota_wait) {
+    let eligible = old.disconnected() && incoming.disconnected()
+    let refusal = old.disconnected() && !incoming.disconnected()
+    let winner = if next > prior || (next == prior && (incoming.quota_wait > old.quota_wait || refusal)) {
         move incoming
     } else { move old }
+    // A concurrent origin or tunnel refusal wins over a socket error
+    // even when the refusal carries no Retry-After.
+    if !eligible { winner.loss = .None }
     winner.quota_wait = shared
     .Some(move winner)
 }

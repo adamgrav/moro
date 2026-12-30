@@ -62,6 +62,14 @@ The footer shows the combined download rate across active files and a rolling av
 
 Use **…**, right-click or Delete on a row. **Remove from Stash** has a 12-second Undo. Starting a download moves an unorganized bookmark out of Stash. Removing a transfer asks before discarding its owned partial. **Pause Instead** retains progress. **Clear Completed** removes finished rows across filters. It keeps history, files and extracted folders. A waiting archive stays in the list.
 
+### Choose a connection
+
+Most people can leave **Settings → Connection** on **System connection**. macOS routes the download. If your VPN disconnects, macOS may allow downloads to resume over the home connection. Moro has no VPN-only switch. A dropped connection can interrupt the transfer briefly. Moro keeps the partial file and checks whether it can continue safely. A server that changed the file or cannot resume it may require a fresh download.
+
+If you run an HTTP CONNECT or SOCKS5 proxy on this Mac, you can select its local port. **Specific proxy** pauses a download if Moro cannot reach that proxy. **Automatic failover** lets new downloads try a second local proxy once after connection loss. Set which web hosts can switch. MEGA requires a separate opt-in. Switching can change the address the host sees. Host limits, errors and waiting periods never trigger a switch.
+
+The setting covers file transfers and MEGA download tickets. Link checks and Snahp forms keep the usual connection. It applies when a file enters Downloads. See **File Details…** for its saved connection. To change one stopped file, use **… → Change Connection…**. Choosing the system connection explicitly removes the proxy for that file. Any wait still applies. [More about connections](docs/network-07.md).
+
 ### Reorder a queue or set a limit
 
 - **⌘-click** adds or removes a row. **Shift-click** selects a range. A folder and its visible children can overlap in a selection. Each file counts once. Use the [selection bar](docs/bulk-dark.png) to pause, resume, move or remove multiple files.
