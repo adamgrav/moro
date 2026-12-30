@@ -522,6 +522,52 @@ fn check_repeat_cancel(path: str) needs { Library, Work } fails { Fault } {
     assert s.result.is_none() && bus.jobs.len() == 0 && bus.tools.len() == 0
 }
 
+// A temporary proposal can replace one of 20,000 saved links without
+// destroying the original or letting a second independent paste overflow.
+fn check_replace_full(path: str) needs { Library } fails { Fault } {
+    let db = Store.open("$path/replace-full.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    let old = "https://example.net/old"
+    let new = "https://example.net/new"
+    let blocked = saved_link(mut vault, 1, old, "Link unavailable")?
+    let rows: Vec<Saved> = [blocked]
+    for i in 2..=MAX_ROWS {
+        rows.push(Saved { id: i, host: "example.net", name: "Number $i", fingerprint: "key$i", sealed: "", state: .Ready })
+    }
+    s.q.edit_stash(db, Set.new(), move rows)?
+    assert s.q.stash.len() == MAX_ROWS && s.q.stash[0].state == .Blocked
+    assert (try s.inspect(bus, db, mut vault, new, false, 0)).is_err()
+    s.inspect(bus, db, mut vault, new, false, 1)?
+    assert next_reference(bus)? == new && s.q.stash.len() == MAX_ROWS + 1
+    assert (try s.inspect(bus, db, mut vault, new, false, 0)).is_err()
+    let broken = Batch { items: Vec.new(), errors: Vec.new() }
+    broken.miss(new, "Try again later")
+    s.scan_done(bus, db, mut vault, move broken)
+    assert s.q.stash.len() == MAX_ROWS && s.q.stash[0].id == 1
+    s.inspect(bus, db, mut vault, new, false, 1)?
+    assert next_reference(bus)? == new
+    let one = Item { name: "One", host: "example.net", source: Source { url: "https://example.net/one" } }
+    let two = Item { name: "Two", host: "example.net", source: Source { url: "https://example.net/two" } }
+    s.scan_done(bus, db, mut vault, Batch { items: [one, two], errors: Vec.new() })
+    assert !s.inspection_blocked && s.toast.tone == .Failed && s.toast.detail == "Stash is full · Original kept"
+    assert s.q.stash.len() == MAX_ROWS && s.q.stash[0].id == 1
+    s.inspect(bus, db, mut vault, new, false, 1)?
+    assert next_reference(bus)? == new
+    let restored = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    restored.next_inspection(bus, mut vault)?
+    assert next_reference(bus)? == new
+    let file = Item { name: "Replacement", host: "example.net", source: Source { url: new.clone() } }
+    restored.scan_done(bus, db, mut vault, Batch { items: [file], errors: Vec.new() })
+    let saved = db.load(path)?
+    assert saved.stash.len() == MAX_ROWS && saved.stash[0].id == 2 && saved.stash[MAX_ROWS - 1].name == "Replacement"
+    assert saved.jobs.is_empty() && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
 // A share containing one root file has no folder row. Replacing that
 // leaf is still a one-to-one replacement of the user's saved import.
 fn check_replace_root(path: str) needs { Library } fails { Fault } {
@@ -1134,6 +1180,7 @@ fn stash_checks(path: str) needs { Library, Work } fails { Fault } {
     check_replace_member(path)?
     check_card_transfer(path)?
     check_replace_root(path)?
+    check_replace_full(path)?
     check_remove_refresh(path)?
     check_share_refresh(path)?
     check_retry_owner(path)?

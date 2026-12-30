@@ -94,13 +94,17 @@ fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Sav
     q.edit_library(db, drop, move fresh, Map.new(), Map.new())?
 }
 
-fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>, volumes: Map<u64, u64>) needs { SQL } fails { Fault } {
-    // Temporary, sealed requests have their own bounded allowance. Refresh
-    // still works at exactly 20,000 bookmarks and cannot crowd out a paste.
+fn Queue.stash_budget(q: Queue, drop: Set<u64>, fresh: [Saved]) -> StashBudget {
     let budget = StashBudget {}
     for entry in q.stash { if !drop.contains(entry.id) { budget.count(entry) } }
     for entry in fresh { budget.count(entry) }
-    budget.check()?
+    budget
+}
+
+fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>, volumes: Map<u64, u64>) needs { SQL } fails { Fault } {
+    // Temporary, sealed requests have their own bounded allowance. Refresh
+    // still works at exactly 20,000 bookmarks and cannot crowd out a paste.
+    q.stash_budget(drop, fresh).check()?
     db.run(c"BEGIN IMMEDIATE")?
     errdefer { db.run(c"ROLLBACK") ?? () }
     for id in drop.items_view() { db.record(true, id, "")? }
@@ -806,6 +810,20 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     } else if replacement != 0 && batch.items.len() > 0 && batch.failed.is_empty() {
         // A link already consumed by Downloads supplied no new bookmark.
         let _ = drop.remove(replacement)
+    }
+    if provisional && (try s.q.stash_budget(drop, fresh).check()).is_err() {
+        // A new folder can be larger than its predecessor. Discard just
+        // this proposal without blocking subsequent inspections.
+        let release: Set<u64> = Set.new()
+        for e in s.q.stash { if s.checks(e) { let _ = release.insert(e.id) } }
+        s.q.edit_stash(db, release, Vec.new())?
+        batch.items.clear()
+        if s.paste_batch == s.scanning {
+            s.feedback("", replacement, true)
+            s.toast = ImportToast { title: "Couldn’t replace link", detail: "Stash is full · Original kept",
+                tone: .Failed, until: std.sys.Clock.now() + 4000000000 }
+        }
+        return
     }
     let transferred = if inherit.is_empty() || s.undo_cards.is_empty() { "" } else {
         for entry in s.q.stash {

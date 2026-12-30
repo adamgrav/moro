@@ -9,16 +9,25 @@ struct StashBudget {
     bytes: u64 = 0
     checks: u64 = 0
     temporary: u64 = 0
+    proposals: u64 = 0
+    proposal_bytes: u64 = 0
 }
 
 fn StashBudget.count(mut b: StashBudget, e: Saved) {
-    if e.recheck == 0 { b.saved += 1; b.bytes += e.cost() }
-    else { b.checks += 1; b.temporary += e.cost() }
+    if e.recheck != 0 { b.checks += 1; b.temporary += e.cost(); return }
+    b.saved += 1
+    b.bytes += e.cost()
+    // A replacement needs room for the proposal until the original can
+    // be retired atomically. An independent paste never uses this credit.
+    if e.state == .Checking && e.provisional() {
+        b.proposals += 1
+        b.proposal_bytes += e.cost()
+    }
 }
 
 fn StashBudget.check(b: StashBudget) fails { Fault } {
-    if b.bytes > STASH_BYTES { fail fault("Stash is full. Remove some saved links and try again.") }
-    if b.saved > MAX_ROWS { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
+    if b.bytes > STASH_BYTES + std.num.min(b.proposal_bytes, 8388608) { fail fault("Stash is full. Remove some saved links and try again.") }
+    if b.saved > MAX_ROWS + std.num.min(b.proposals, CHECK_WINDOW) { fail fault("Stash holds 20,000 items. Remove some links and retry.") }
     if b.checks > CHECK_WINDOW || b.temporary > 8388608 { fail fault("A refresh is already running. Try again shortly.") }
 }
 
