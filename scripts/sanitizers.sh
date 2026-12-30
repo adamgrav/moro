@@ -14,6 +14,7 @@ for check in asan ubsan tsan; do
     python3 -B tests/paths.py "$probe"
     python3 -B tests/error_headers.py "$probe"
     python3 -B tests/lookup_delay.py "$probe" --queue
+    python3 -B tests/recheck_files.py "$probe"
     if [[ $check != tsan ]]; then
         python3 -B tests/mega.py "$probe"
     fi

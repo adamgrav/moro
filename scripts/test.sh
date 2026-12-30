@@ -12,6 +12,7 @@ python3 -B -m unittest discover -s tests
 python3 -B tests/transfer.py .work/probe
 python3 -B tests/error_headers.py .work/probe
 python3 -B tests/lookup_delay.py .work/probe --queue
+python3 -B tests/recheck_files.py .work/probe
 python3 -B tests/paths.py .work/probe
 python3 -B tests/web_restart.py .work/probe
 python3 -B tests/mega.py .work/probe

@@ -383,6 +383,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let listed: Map<str, u64> = Map.new()
     let replacement: u64 = 0
     let provisional = false
+    let rechecking = false
     let overlap: Set<str> = Set.new()
     let inputs: Set<str> = Set.new()
     for job in s.q.jobs { listed.insert(job.fingerprint.clone(), job.id) }
@@ -392,6 +393,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             let _ = drop.insert(entry.id)
             replacement = entry.replaces
             provisional = entry.provisional()
+            rechecking = entry.recheck != 0
             if entry.replaces == 0 { let _ = inputs.insert_str_view(entry.fingerprint) }
             for input in entry.overlap {
                 let _ = overlap.insert_str_view(input)
@@ -404,7 +406,8 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             blocked.insert(entry.fingerprint.clone(), i)
         }
     }
-    if drop.is_empty() { return }
+    if drop.is_empty() { batch.items.clear(); return }
+    if rechecking && drop.len() < s.dispatched.len() { batch.keep_active_files(inputs) }
     if provisional && batch.items.is_empty() && !batch.failed.is_empty() {
         let reason = batch.failed[0].reason.clone()
         for original in s.q.stash {

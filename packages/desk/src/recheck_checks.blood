@@ -86,9 +86,9 @@ fn check_recheck(path: str) needs { Library, Work } fails { Fault } {
     assert s.result.is_none() && s.q.jobs.is_empty() && s.notice.is_empty() && !s.inspection_blocked
 
     // Cancel a whole group. Even a discarded reply can impose a deadline.
-    let _ = s.recheck(bus, db, mut vault, ids)?
+    let canceling = s.recheck(bus, db, mut vault, ids)?
     assert next_reference(bus)? == root
-    s.cancel_batch(bus, db)?
+    s.cancel_recheck(bus, db, canceling.group)?
     let cutoff = seconds() + 1800
     s.scan_done(bus, db, mut vault, Batch { items: [one.clone()], errors: Vec.new(), mega_after: cutoff })
     assert db.load(path)?.stash.len() == 4 && s.q.stash[1].state == .Ready
@@ -176,4 +176,92 @@ fn check_lookup_delay(path: str, api: str) needs { Library, Work } fails { Fault
     s.tick(bus, db, mut vault)?
     assert !s.blocked() && db.load(path)?.prefs.lookup_after == deadline + 60
     assert s.q.prefs.mega_after == 0 && bus.jobs.len() == 0 && bus.tools.len() == 0
+}
+
+// Resolve the generated direct links through the normal metadata worker.
+// Keep separate pastes with identical volume names in distinct collections.
+fn take_lookup(s: Session, bus: Bus, api: str) -> Batch needs { Work } fails { Fault } {
+    let .Ok(task) = bus.tools.try_recv() else { fail fault("Expected metadata request") }
+    let .Inspect { links, lookup_after } = task else { fail bad_key() }
+    assert lookup_after <= seconds() && s.scanning != 0
+    preview(Origins { mega: api.clone() }, links, lookup_after, bus.updates, bus.answers, bus.cancel)
+}
+
+fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/direct.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    for name in ["first", "second"] {
+        let text = std.sys.Fs.read_text("$path/$name") ?? fail bad_key()
+        s.inspect(bus, db, mut vault, text, false, 0)?
+        let batch = take_lookup(s, bus, api)?
+        assert batch.errors.is_empty()
+        s.scan_done(bus, db, mut vault, move batch)
+    }
+    assert s.q.stash.len() == 72 && s.q.jobs.is_empty()
+    let a = s.q.stash[0].collection.clone()
+    let b = s.q.stash[70].collection.clone()
+    assert a != b && s.q.stash[0].name == s.q.stash[70].name
+    let ids: Set<u64> = Set.new()
+    for entry in s.q.stash { let _ = ids.insert(entry.id) }
+    for pass in 0..2 {
+        let result = s.recheck(bus, db, mut vault, ids)?
+        assert result.queued == 72
+        assert s.recheck(bus, db, mut vault, ids)?.pending == 72
+        let sent: u64 = 0
+        while s.scanning != 0 {
+            let batch = take_lookup(s, bus, api)?
+            s.scan_done(bus, db, mut vault, move batch)
+            sent += 1
+            if sent == 1 { s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" }) }
+            s.next_inspection(bus, mut vault)?
+        }
+        assert s.q.stash.len() == 72 && s.q.jobs.is_empty() && bus.jobs.len() == 0
+        assert bus.tools.len() == 0 && !s.inspection_blocked && s.result.is_none()
+        assert s.q.stash[69].state == (if pass == 0 { SavedState.Blocked } else { SavedState.Ready })
+        for i in 0..72 {
+            let entry = s.q.stash[i]
+            assert ids.contains(entry.id)
+            assert entry.collection == (if i < 70 { a } else { b })
+            if i < 2 || i >= 70 { assert entry.known_parts == 2 }
+            if i == 17 { assert entry.name == "Renamed.txt" }
+        }
+    }
+
+    // Two groups can be held by the metadata service at once. Neither
+    // canceling one nor canceling both may reset the wait or contact it.
+    let selected: Set<u64> = Set.new()
+    let _ = selected.insert(s.q.stash[2].id)
+    s.q.prefs.lookup_after = seconds() + 180
+    let deadline = s.q.prefs.lookup_after
+    db.settings(s.q.prefs)?
+    let first = s.recheck(bus, db, mut vault, selected)?
+    let rest = s.recheck(bus, db, mut vault, ids)?
+    assert first.queued == 1 && rest.queued == 71 && s.checks_held
+    s.cancel_recheck(bus, db, first.group)?
+    s.cancel_recheck(bus, db, first.group)?
+    assert db.load(path)?.stash.len() == 143 && bus.tools.len() == 0
+    s.cancel_recheck(bus, db, rest.group)?
+    s.next_inspection(bus, mut vault)?
+    assert !s.checks_held && bus.tools.len() == 0 && !bus.stopped(0)
+    assert db.load(path)?.prefs.lookup_after == deadline && s.q.stash.len() == 72
+    s.q.prefs.lookup_after = seconds()
+    // A reply arrives after one bookmark has moved to Downloads.
+    // Even an error for the removed link must be ignored.
+    let pair: Set<u64> = Set.new()
+    let _ = pair.insert(s.q.stash[2].id)
+    let _ = pair.insert(s.q.stash[3].id)
+    let other = s.q.stash[3].id
+    assert s.recheck(bus, db, mut vault, pair)?.queued == 2
+    let late = take_lookup(s, bus, api)?
+    assert late.items.len() == 1 && late.failed.len() == 1
+    s.start_saved(db, mut vault, selected, "", Location {})?
+    s.scan_done(bus, db, mut vault, move late)
+    assert db.load(path)?.stash.len() == 71 && s.q.stash.len() == 71
+    assert s.q.stash[2].id == other && s.q.stash[2].name == "Refreshed.txt"
+    assert s.q.jobs.len() == 1 && bus.jobs.len() == 0 && bus.tools.len() == 0 && s.result.is_none()
 }

@@ -22,8 +22,9 @@ fn Saved.reference(e: Saved, mut vault: Vault) -> str needs { Keys } fails { Fau
 }
 
 // The UI can request one group. Reuse the normal inspection lane, seals,
-// per-listing failure handling, removal and restart. Dispatch one listing
-// per batch so a root and a subtree cannot hide each other's missing files.
+// per-listing failure handling, removal and restart. Each folder, subtree
+// or child share owns a separate inspection. Adjacent single-file links
+// from the same collection can use the regular bounded metadata request.
 fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: Set<u64>) -> Recheck needs { Library } fails { Fault } {
     let report = Recheck {}
     let queued: Set<str> = Set.new()
@@ -33,6 +34,9 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
     let fresh: Vec<Saved> = Vec.new()
     let scoped: Set<str> = Set.new()
     let next = s.q.next()
+    let owner = ""
+    let first: u64 = 0
+    let count: u64 = 0
     for e in s.q.stash {
         if !ids.contains(e.id) { continue }
         if e.listing.is_empty() { report.skipped += 1; continue }
@@ -41,9 +45,21 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
         let url = inspection_url(e.reference(mut vault)?)
         if digest(url) != e.listing { fail fault("This bookmark changed. Paste the original share link.") }
         let .Some(addr) = moro.address(url) else { fail bad_key() }
-        if addr.provider != .Mega || moro.share(addr.path).is_none() { fail bad_key() }
+        if addr.provider != .Mega { fail bad_key() }
+        let .Some(share) = moro.share(addr.path) else { fail bad_key() }
         let check = saved_link(mut vault, next + fresh.len(), url, "")?
-        check.batch = check.id
+        if share.folder || e.collection.is_empty() {
+            count = 0
+            check.batch = check.id
+        } else {
+            if count == 0 || count == LOOKUP_SIZE || owner != e.collection {
+                count = 0
+                first = check.id
+                owner = e.collection.clone()
+            }
+            check.batch = first
+            count += 1
+        }
         check.recheck = next
         fresh.push(move check)
     }
@@ -71,4 +87,41 @@ fn Queue.retire_rechecks(q: Queue, mut moved: Set<u64>) {
     for e in q.stash {
         if e.recheck != 0 && gone.contains(e.fingerprint) { let _ = moved.insert(e.id) }
     }
+}
+
+// Only file lookups can share a recheck batch. A user can send one of
+// those bookmarks to Downloads while its lookup is still in flight.
+// Ignore its success or error without losing its siblings or any wait.
+fn Batch.keep_active_files(mut b: Batch, active: Set<str>) needs { Crypto } {
+    let items: Vec<Item> = Vec.new()
+    for item in b.items {
+        if active.contains(item.listing_key()) { items.push(item.clone()) }
+    }
+    b.items = move items
+    let failures = std.mem.replace(mut b.failed, Vec.new())
+    b.errors.clear()
+    for miss in failures {
+        if active.contains(digest(inspection_url(miss.link))) { b.miss(miss.link, miss.reason) }
+    }
+}
+
+// A check can be waiting behind another paste, offline, or held by a
+// provider deadline. Cancel that group without stopping another owner of
+// the inspection lane. An active check follows the usual acknowledgment.
+fn Session.cancel_recheck(mut s: Session, bus: Bus, db: Store, group: u64) needs { SQL, Timer } fails { Fault } {
+    if group == 0 { return }
+    let drop: Set<u64> = Set.new()
+    let foreground = false
+    for entry in s.q.stash {
+        if entry.state != .Checking || entry.recheck != group { continue }
+        if s.checks(entry) { s.cancel_batch(bus, db)?; return }
+        if entry.batch == s.paste_batch { foreground = true }
+        let _ = drop.insert(entry.id)
+    }
+    if drop.is_empty() { return }
+    s.q.edit_stash(db, drop, Vec.new())?
+    if foreground { s.paste_batch = 0 }
+    s.prune_reviews()
+    s.check_pending = true
+    s.changed = true
 }
