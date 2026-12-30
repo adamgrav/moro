@@ -215,20 +215,53 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
         let sent: u64 = 0
         while s.scanning != 0 {
             let batch = take_lookup(s, bus, api)?
+            if sent == 1 && pass == 0 {
+                // Relinking the first sibling and adding the second are one edit.
+                assert s.q.stash[31].known_parts == 1 && s.q.stash[32].name == "Image-32.png"
+                db.run(c"CREATE TRIGGER reject_boundary BEFORE INSERT ON stash WHEN NEW.payload LIKE '%Boundary.part2.rar%' BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+                let trial = batch.clone()
+                assert (try s.complete_scan(db, mut vault, mut trial)).is_err()
+                db.run(c"DROP TRIGGER reject_boundary")?
+                let last = db.load(path)?
+                assert last.stash[31].known_parts == 1 && last.stash[32].name == "Image-32.png"
+                assert s.q.stash[31].known_parts == 1 && s.q.stash[32].name == "Image-32.png"
+            }
             s.scan_done(bus, db, mut vault, move batch)
             sent += 1
             if sent == 1 { s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" }) }
             s.next_inspection(bus, mut vault)?
         }
-        assert s.q.stash.len() == 72 && s.q.jobs.is_empty() && bus.jobs.len() == 0
+        assert sent == 3 && s.q.jobs.is_empty() && bus.jobs.len() == 0
+        assert s.q.stash.len() == (if pass == 0 { 74u64 } else { 72u64 })
+        // A temporary miss on each side must not create evidence that
+        // either link belongs to the other import's volume set.
+        if pass == 0 {
+            for j in 0..2 {
+                let miss = s.q.stash[72+j]
+                assert miss.state == .Blocked && miss.issue == "MEGA is busy"
+                assert miss.witnesses.is_empty() && miss.batch == miss.id
+                assert miss.fingerprint == s.q.stash[67+4*j].listing
+                assert s.q.stash[67+4*j].state == .Ready
+            }
+        }
         assert bus.tools.len() == 0 && !s.inspection_blocked && s.result.is_none()
         assert s.q.stash[69].state == (if pass == 0 { SavedState.Blocked } else { SavedState.Ready })
         for i in 0..72 {
             let entry = s.q.stash[i]
             assert ids.contains(entry.id)
             assert entry.collection == (if i < 70 { a } else { b })
-            if i < 2 || i >= 70 { assert entry.known_parts == 2 }
+            // The final eight replies share one wire request. Two files
+            // in separate imports temporarily look like the same RAR set.
+            if pass == 0 && (i == 68 || i == 70) { assert entry.known_parts == 1 }
+            else if i < 2 || i >= 70 { assert entry.known_parts == 2 }
             if i == 17 { assert entry.name == "Renamed.txt" }
+            if i == 5 || i == 41 || i == 65 { assert entry.known_parts == 3 }
+            if i == 11 || i == 42 || i == 30 { assert entry.known_parts == 1 }
+            if i == 63 || i == 64 { assert entry.known_parts == 2 }
+            if i == 31 || i == 32 {
+                assert entry.name == "Boundary.part${i - 30}.rar"
+                assert entry.known_parts == 2
+            }
         }
     }
 
@@ -264,4 +297,26 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
     assert db.load(path)?.stash.len() == 71 && s.q.stash.len() == 71
     assert s.q.stash[2].id == other && s.q.stash[2].name == "Refreshed.txt"
     assert s.q.jobs.len() == 1 && bus.jobs.len() == 0 && bus.tools.len() == 0 && s.result.is_none()
+
+    // Only the first member is sent to Downloads. A decoder should
+    // never receive that prefix as a complete archive, even on relaunch.
+    let first_part = Set.new<u64>()
+    let _ = first_part.insert(s.q.stash[30].id)
+    assert s.q.stash[30].name == "Boundary.part1.rar"
+    let last = s.q.stash[31].id
+    let rest_ids = s.q.extras(first_part)
+    assert rest_ids.len() == 1 && rest_ids[0] == last
+    s.start_saved(db, mut vault, first_part, path, Location {})?
+    s.q.jobs[1].phase = .Done
+    s.q.jobs[1].target = "$path/Boundary.part1.rar"
+    db.save(s.q.jobs[1])?
+    let resumed = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let .Err(wait) = (try resumed.q.archive(1)) else { fail fault("Partial set admitted") }
+    assert wait.message == WAIT_PARTS
+    let need = resumed.q.available_parts(1)
+    assert need.len() == 1 && need.contains(last)
+    resumed.fetch_parts(db, mut vault, 1, need)?
+    assert resumed.q.jobs.len() == 3 && resumed.q.jobs[2].name == "Boundary.part2.rar"
+    resumed.q.jobs[2].phase = .Done
+    assert resumed.q.archive(1)?.parts.len() == 2
 }

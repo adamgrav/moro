@@ -20,10 +20,27 @@ def verify(binary):
     for i, handle in enumerate(handles):
         part = i % 70
         name = f"Prints.part{part + 1}.rar" if part < 2 else f"Image-{i}.png"
+        if i == 33:
+            name = "Shift.part2.rar"
         rows[handle] = {"s": 111, "at": attr(name, bytes(range(16)))}
     changed = {"s": 111, "at": attr("Renamed.txt", bytes(range(16)))}
 
     latest = {"s": 111, "at": attr("Refreshed.txt", bytes(range(16)))}
+
+    renamed = [{"s": 111, "at": attr(f"Sketch.part{i}.rar", bytes(range(16)))} for i in [1, 2]]
+
+    # Each wire group is 32 direct files. Put siblings and duplicates on
+    # either side, plus one stale name that will disappear in the next reply.
+    refreshed = {
+        handles[i]: {"s": 111, "at": attr(name, bytes(range(16)))}
+        for i, name in {
+            5: "Set.7z.001", 41: "Set.7z.002", 65: "Set.7z.003",
+            11: "Copy.part1.rar", 42: "Copy.part01.rar",
+            30: "Shift.part1.rar", 33: "Now-a-file.png",
+            31: "Boundary.part1.rar", 32: "Boundary.part2.rar",
+            63: "Print.rar", 64: "Print.r00",
+        }.items()
+    }
 
     class Handler(_Handler):
         def do_GET(self):
@@ -37,10 +54,16 @@ def verify(binary):
             response = []
             for key in calls[-1]:
                 observed[key] += 1
-                if key == handles[2] and observed[key] == 4:
+                if key in refreshed and observed[key] >= 2:
+                    response.append(refreshed[key])
+                elif key == handles[2] and observed[key] == 4:
                     response.append(-9)
                 elif key == handles[3] and observed[key] == 4:
                     response.append(latest)
+                elif key in [handles[67], handles[71]] and observed[key] == 2:
+                    response.append(-3)
+                elif key in [handles[68], handles[70]] and observed[key] == 2:
+                    response.append(renamed[0 if key == handles[68] else 1])
                 elif key == handles[69] and observed[key] == 2:
                     response.append(-9)
                 elif key == handles[17] and observed[key] >= 2:
@@ -63,12 +86,13 @@ def verify(binary):
             for file in folder.glob("direct.db*"):
                 assert sample.key.encode() not in file.read_bytes()
             assert not list(folder.glob(".moro-*"))
-            print("MEGA direct listings, HTTP request counts", 4, len(calls) - 5, "over two refreshes")
-            assert list(map(len,calls)) == [32, 32, 6, 2] * 3 + [2], len(calls)
+            print("MEGA direct listings, HTTP requests on import and two checks", 4, len(calls) - 5)
+            assert list(map(len,calls)) == [32, 32, 6, 2] + [32, 32, 8] * 2 + [2], len(calls)
         finally:
             server.shutdown()
             thread.join()
     print("Bulk recheck kept file IDs, rename, recovery and separate multipart sets through restart")
+    print("Cross-request RAR and split families, stale names, duplicate numbers, rollback and extraction gate passed")
 
 
 if __name__ == "__main__":

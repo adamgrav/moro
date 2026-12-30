@@ -172,9 +172,15 @@ fn Item.archive_scope(item: Item, batch: u64) -> str needs { Crypto } {
 }
 
 fn Batch.identify(mut b: Batch, batch: u64) needs { Crypto } {
+    for item in mut b.items { item.collection = item.archive_scope(batch) }
+    b.count_parts()
+}
+
+// A metadata request can cover files from separate pastes. Assign the
+// original collection before counting volumes, including renamed ones.
+fn Batch.count_parts(mut b: Batch) {
     let counts: Map<str, u64> = Map.new()
     for item in mut b.items {
-        item.collection = item.archive_scope(batch)
         let key = volume_key(item.collection, item.path, item.name)
         if key.is_empty() { continue }
         let n = counts.lookup_str(key) ?? 0
@@ -435,10 +441,24 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     let received = batch.items.len()
     if !overlap.is_empty() { s.include_overlap(mut batch.items, overlap, mut vault)? }
     let submitted = batch.items.len()
-    let scopes = s.retry_parts(mut batch.items, blocked, mut vault)?
+    let scopes: Map<str, str> = Map.new()
+    if rechecking {
+        for item in mut batch.items {
+            if item.source.folder.is_empty() {
+                let .Some(i) = known.lookup_str(fingerprint(item.source)) else { fail bad_key() }
+                let old = s.q.stash[i]
+                if old.listing != item.listing_key() { fail bad_key() }
+                item.collection = old.collection.clone()
+            } else { item.collection = item.archive_scope(s.scanning) }
+        }
+        s.q.checked_parts(mut batch, mut drop, mut fresh)
+    } else {
+        scopes = s.retry_parts(mut batch.items, blocked, mut vault)?
+        batch.identify(s.scanning)
+        let expanded = batch.items.len() > submitted
+        s.extend_sets(mut batch.items, known, blocked, listed, scopes, expanded)
+    }
     let replayed = batch.items.len() > submitted
-    batch.identify(s.scanning)
-    s.extend_sets(mut batch.items, known, blocked, listed, scopes, replayed)
     if batch.items.len() > received {
         // Only a verified extension earns the prior selection in Review.
         let current = "${s.scanning}"
@@ -585,12 +605,12 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
             fresh.push(move stale)
         }
     }
-    let standalone = s.standalone_failures(inputs, blocked)
+    let standalone: Set<u64> = if rechecking { Set.new() } else { s.standalone_failures(inputs, blocked) }
     let earlier: Vec<u64> = Vec.new()
     for i in standalone.items_view() {
         if overlap.contains(s.q.stash[i].fingerprint) { earlier.push(i) }
     }
-    let parts = s.partial_parts(drop, fresh, inputs, batch.failed.len() + earlier.len())
+    let parts: Vec<str> = if rechecking { Vec.new() } else { s.partial_parts(drop, fresh, inputs, batch.failed.len() + earlier.len()) }
     let adopt = !standalone.is_empty() && (!parts.is_empty() || batch.all_missed(inputs, overlap, blocked, standalone))
     if adopt {
         for i in earlier {
@@ -613,7 +633,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
         }
         if first_new == 0 { first_new = target }
         let failed = saved_link(mut vault, target, url, miss.reason)?
-        failed.batch = s.scanning
+        failed.batch = if rechecking { target } else { s.scanning }
         if prior is .Some(i) && !(adopt && standalone.contains(i)) {
             failed.batch = s.q.stash[i].batch
             failed.witnesses = s.q.stash[i].witnesses.clone()

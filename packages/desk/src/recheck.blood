@@ -23,8 +23,8 @@ fn Saved.reference(e: Saved, mut vault: Vault) -> str needs { Keys } fails { Fau
 
 // The UI can request one group. Reuse the normal inspection lane, seals,
 // per-listing failure handling, removal and restart. Each folder, subtree
-// or child share owns a separate inspection. Adjacent single-file links
-// from the same collection can use the regular bounded metadata request.
+// or child share owns a separate inspection. Direct files may share a bounded
+// metadata request. The stored import still owns each response.
 fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: Set<u64>) -> Recheck needs { Library } fails { Fault } {
     let report = Recheck {}
     let queued: Set<str> = Set.new()
@@ -34,7 +34,6 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
     let fresh: Vec<Saved> = Vec.new()
     let scoped: Set<str> = Set.new()
     let next = s.q.next()
-    let owner = ""
     let first: u64 = 0
     let count: u64 = 0
     for e in s.q.stash {
@@ -52,10 +51,9 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
             count = 0
             check.batch = check.id
         } else {
-            if count == 0 || count == LOOKUP_SIZE || owner != e.collection {
+            if count == 0 || count == LOOKUP_SIZE {
                 count = 0
                 first = check.id
-                owner = e.collection.clone()
             }
             check.batch = first
             count += 1
@@ -74,6 +72,54 @@ fn Session.recheck(mut s: Session, bus: Bus, db: Store, mut vault: Vault, ids: S
         s.notice = message.clone()
     } }
     report
+}
+
+// A 32-link reply is not the boundary of an archive. Count direct parts
+// in the original import, including results committed before a restart.
+// Never pair a new name with the stale name of a still-pending check.
+fn Queue.checked_parts(q: Queue, mut batch: Batch, mut drop: Set<u64>, mut fresh: Vec<Saved>) {
+    if batch.items.is_empty() { return }
+    // A folder check always covers its complete listing in one batch.
+    if !batch.items[0].source.folder.is_empty() { batch.count_parts(); return }
+    let counts: Map<str, u64> = Map.new()
+    let numbers: Set<str> = Set.new()
+    for item in batch.items {
+        let key = volume_key(item.collection, item.path, item.name)
+        if key.is_empty() { continue }
+        let .Some(v) = moro.volume(item.name) else { continue }
+        if !numbers.insert("${v.number}/$key") { continue }
+        let n = counts.lookup_str(key) ?? 0
+        counts.insert(move key, n + 1)
+    }
+    if counts.is_empty() { return }
+    let pending: Set<str> = Set.new()
+    for old in q.stash {
+        if old.recheck != 0 { let _ = pending.insert_str_view(old.fingerprint) }
+    }
+    let prior: Map<u64, str> = Map.new()
+    for i in 0..q.stash.len() {
+        let old = q.stash[i]
+        if old.state != .Ready || old.shared() || drop.contains(old.id) || pending.contains(old.listing) { continue }
+        let key = volume_key(old.collection, old.group, old.name)
+        let .Some(n) = counts.lookup_str(key) else { continue }
+        let .Some(v) = moro.volume(old.name) else { continue }
+        if numbers.insert("${v.number}/$key") { counts.insert(key.clone(), n + 1) }
+        prior.insert(i, move key)
+    }
+    for item in mut batch.items {
+        let key = volume_key(item.collection, item.path, item.name)
+        item.known_parts = counts.lookup_str(key) ?? 0
+    }
+    // Update earlier siblings in the same transaction. An unavailable
+    // sibling is never evidence for lowering an already confirmed count.
+    for i in prior.keys_view() {
+        let n = counts.lookup_str(prior.lookup(i) ?? "") ?? 0
+        if n <= q.stash[i].known_parts { continue }
+        let old = q.stash[i].clone()
+        old.known_parts = n
+        let _ = drop.insert(old.id)
+        fresh.push(move old)
+    }
 }
 
 // Move an ordinary bookmark to Downloads while it is being checked.
