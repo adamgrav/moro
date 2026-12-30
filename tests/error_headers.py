@@ -1,5 +1,7 @@
 """An error status is definitive at the end of its headers, even if its body never arrives."""
 import json
+import os
+import select
 from pathlib import Path
 import socket
 import subprocess
@@ -34,6 +36,9 @@ def verify(binary, obj, operation, status, mode, expect, *, delay=82):
             self.send_response(status)
             self.send_header("Content-Length", "200")
             if mode == "split":
+                # BaseHTTPRequestHandler buffers status and fields separately
+                # from wfile until flush_headers() or end_headers().
+                self.flush_headers()
                 self.wfile.flush()
                 time.sleep(.09)
             self.send_header("Retry-After", str(delay))
@@ -42,7 +47,8 @@ def verify(binary, obj, operation, status, mode, expect, *, delay=82):
             self.end_headers()
             if mode == "stall":
                 release.wait(4)
-            self.connection.shutdown(socket.SHUT_WR)
+            else:
+                self.connection.shutdown(socket.SHUT_WR)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         base = f"http://127.0.0.1:{server.server_port}"
@@ -54,14 +60,34 @@ def verify(binary, obj, operation, status, mode, expect, *, delay=82):
                 if operation != "web":
                     (folder / "key").write_text("/file/xxxxxxxx#" + obj.key)
                 stamp = time.monotonic()
-                result = subprocess.run([binary, base, tmp, "" if operation == "web" else "mega"],
-                                        capture_output=True, timeout=3)
-                elapsed = time.monotonic() - stamp
+                # Measure the actual diagnostic. ThreadSanitizer can spend
+                # >2 s in process teardown even for a no-argument invocation.
+                # Leave its exit checks enabled and validate their result too.
+                cmd = [binary, base, tmp, "" if operation == "web" else "mega"]
+                with subprocess.Popen(cmd, stderr=subprocess.PIPE, stdout=subprocess.PIPE) as result:
+                    try:
+                        message = b""
+                        while b"\n" not in message and len(message) < 4096:
+                            left = max(0, stamp + 2 - time.monotonic())
+                            if not select.select([result.stderr], [], [], left)[0]:
+                                break
+                            part = os.read(result.stderr.fileno(), 4096)
+                            if not part:
+                                break
+                            message += part
+                        elapsed = time.monotonic() - stamp
+                        release.set()
+                        out, tail = result.communicate(timeout=6)
+                    finally:
+                        if result.poll() is None:
+                            result.kill()
+                            result.wait(timeout=4)
+                assert not out and not tail, (out[:80], tail[:80])
                 assert not [f for f in folder.iterdir() if f.name != "key"]
                 calls = (["ticket"] if operation != "web" else []) + (["body"] if operation != "ticket" else [])
-                info = (operation, status, mode, result.returncode, result.stderr.strip(), events, round(elapsed, 2))
+                info = (operation, status, mode, result.returncode, message.strip(), events, round(elapsed, 2))
                 print(*info, flush=True)
-                assert result.returncode == 1 and expect in result.stderr and events == calls and elapsed < 2, info
+                assert result.returncode == 1 and message.strip() == expect and events == calls and elapsed < 2, info
         finally:
             release.set()
             server.shutdown()
