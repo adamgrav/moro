@@ -78,10 +78,10 @@ fn Queue.next(q: Queue) -> u64 needs { std.sys.Clock } {
 
 // Commit the entire edit before changing the view or starting inspection.
 fn Queue.edit_stash(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>) needs { SQL } fails { Fault } {
-    q.edit_library(db, drop, move fresh, Map.new())?
+    q.edit_library(db, drop, move fresh, Map.new(), Map.new())?
 }
 
-fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>) needs { SQL } fails { Fault } {
+fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<Saved>, restore: Map<str, Card>, volumes: Map<u64, u64>) needs { SQL } fails { Fault } {
     let kept: u64 = 0
     let bytes: u64 = 0
     for entry in q.stash { if !drop.contains(entry.id) { kept += 1; bytes += entry.cost() } }
@@ -92,6 +92,13 @@ fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<S
     errdefer { db.run(c"ROLLBACK") ?? () }
     for id in drop.items_view() { db.record(true, id, "")? }
     for saved in fresh { db.record(true, saved.id, std.json.encode(saved))? }
+    // Any first volume already in Downloads gains its confirmed count
+    // in the same commit as the newly identified siblings.
+    for i in volumes.keys_view() {
+        let job = q.jobs[i].clone()
+        job.known_parts = volumes.lookup(i) ?? job.known_parts
+        db.save(job)?
+    }
     let gone = q.retire_cards(db, drop, fresh)?
     let apply: Set<str> = Set.new()
     if !restore.is_empty() {
@@ -116,6 +123,8 @@ fn Queue.edit_library(mut q: Queue, db: Store, drop: Set<u64>, move fresh: Vec<S
     for key in apply.items_view() {
         if restore.lookup(key) is .Some(card) { q.cards.insert(key.clone(), card.clone()) }
     }
+    for i in volumes.keys_view() { q.jobs[i].known_parts = volumes.lookup(i) ?? q.jobs[i].known_parts }
+    q.stash_changed = true
     q.stash.retain({ entry => !drop.contains(entry.id) })
     let reorder = false
     for saved in fresh {
@@ -442,6 +451,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     if !overlap.is_empty() { s.include_overlap(mut batch.items, overlap, mut vault)? }
     let submitted = batch.items.len()
     let scopes: Map<str, str> = Map.new()
+    let volumes: Map<u64, u64> = Map.new()
     if rechecking {
         for item in mut batch.items {
             if item.source.folder.is_empty() {
@@ -451,7 +461,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
                 item.collection = old.collection.clone()
             } else { item.collection = item.archive_scope(s.scanning) }
         }
-        s.q.checked_parts(mut batch, mut drop, mut fresh)
+        s.q.checked_parts(mut batch, mut drop, mut fresh, known, mut volumes)
     } else {
         scopes = s.retry_parts(mut batch.items, blocked, mut vault)?
         batch.identify(s.scanning)
@@ -643,7 +653,7 @@ fn Session.complete_scan(mut s: Session, db: Store, mut vault: Vault, mut batch:
     }
     if replayed { batch.items.truncate(submitted) }
     if replacement != 0 && !batch.items.is_empty() { let _ = drop.insert(replacement) }
-    s.q.edit_stash(db, drop, move fresh)?
+    s.q.edit_library(db, drop, move fresh, Map.new(), volumes)?
     // Older, restored or background inspections may update the list, but
     // only the foreground paste may change focus and announce its outcome.
     if s.paste_batch != s.scanning { return }
@@ -789,7 +799,7 @@ fn Session.restore(mut s: Session, db: Store) needs { SQL, Timer } fails { Fault
     s.q.keep_proposals(claimed, mut edits, mut saved)
     let n = saved.len()
     let before = s.q.cards.len()
-    s.q.edit_library(db, edits, move saved, s.undo_cards)?
+    s.q.edit_library(db, edits, move saved, s.undo_cards, Map.new())?
     s.undo_cards = Map.new()
     s.undo.clear()
     let note = if n != 0 { "$n restored to Stash" }

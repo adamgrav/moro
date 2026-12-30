@@ -152,7 +152,7 @@ fn Queue.add_to(mut q: Queue, db: Store, mut vault: Vault, items: [Item], destin
     for key in kept.items_view() {
         if updates.remove(key) is .Some(card) { q.cards.insert(key.clone(), move card) }
     }
-    if !moved.is_empty() { q.stash.retain({ entry => !moved.contains(entry.id) }) }
+    if !moved.is_empty() { q.stash_changed = true; q.stash.retain({ entry => !moved.contains(entry.id) }) }
     q.next_id = id
     for job in fresh { q.jobs.push(job.clone()) }
     count

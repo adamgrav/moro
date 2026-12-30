@@ -319,4 +319,69 @@ fn check_file_rechecks(path: str, api: str) needs { Library, Work } fails { Faul
     assert resumed.q.jobs.len() == 3 && resumed.q.jobs[2].name == "Boundary.part2.rar"
     resumed.q.jobs[2].phase = .Done
     assert resumed.q.archive(1)?.parts.len() == 2
+    check_moving_volume(path, api)?
+}
+
+// Move a newly renamed first volume while another direct file from its
+// paste is being checked. No decoder or server has to guess the ordering.
+fn check_moving_volume(path: str, api: str) needs { Library, Work } fails { Fault } {
+    let db = Store.open("$path/moving.db")?
+    defer Store.close(move db)
+    let vault = Vault { temporary: true }
+    defer Vault.close(move vault)
+    let s = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    let bus = Bus.new()
+    defer Bus.free(move bus)
+    for name in ["moving", "apart"] {
+        s.inspect(bus, db, mut vault, std.sys.Fs.read_text("$path/$name") ?? fail bad_key(), false, 0)?
+        let initial = take_lookup(s, bus, api)?
+        s.scan_done(bus, db, mut vault, move initial)
+    }
+    assert s.q.stash.len() == 4 && s.q.stash[0].name == "Relay.part1.rar"
+    let first = Set.new<u64>()
+    let next = Set.new<u64>()
+    let apart = Set.new<u64>()
+    let _ = first.insert(s.q.stash[0].id)
+    let _ = next.insert(s.q.stash[1].id)
+    let _ = apart.insert(s.q.stash[3].id)
+    // A canceled lookup releases the decoder without touching another
+    // import's check, even when both were held by a provider deadline.
+    s.q.prefs.lookup_after = seconds() + 180
+    let a = s.recheck(bus, db, mut vault, next)?
+    let b = s.recheck(bus, db, mut vault, apart)?
+    assert a.queued == 1 && b.queued == 1 && bus.tools.len() == 0
+    s.start_saved(db, mut vault, first, path, Location {})?
+    s.q.jobs[0].phase = .Done
+    s.q.jobs[0].target = "$path/Relay.part1.rar"
+    db.save(s.q.jobs[0])?
+    let id = s.q.jobs[0].id
+    assert !s.unpack(bus, db, mut vault, 0, "")?
+    assert s.q.jobs[0].issue == WAIT_PARTS && s.held_archives.contains(id) && bus.tools.len() == 0
+    s.cancel_recheck(bus, db, a.group)?
+    s.refresh_archive_checks()
+    assert s.held_archives.is_empty() && s.pending.len() == 1 && s.pending[0] == id
+    assert !s.checking_imports.contains(s.q.jobs[0].collection) && s.checking_imports.len() == 1
+    assert s.q.jobs[0].known_parts == 1 && s.q.archive(0)?.parts.len() == 1
+    s.cancel_recheck(bus, db, b.group)?
+    s.q.prefs.lookup_after = 0
+
+    // A failed job write must roll back the new Stash name and count too.
+    assert s.recheck(bus, db, mut vault, next)?.queued == 1
+    let reply = take_lookup(s, bus, api)?
+    assert reply.items.len() == 1 && reply.items[0].name == "Relay.part2.rar"
+    assert !s.unpack(bus, db, mut vault, 0, "")? && s.held_archives.contains(id)
+    db.run(c"CREATE TRIGGER reject_counts BEFORE INSERT ON queue WHEN NEW.id>0 BEGIN SELECT RAISE(ABORT,'rollback test'); END;")?
+    let trial = reply.clone()
+    assert (try s.complete_scan(db, mut vault, mut trial)).is_err()
+    db.run(c"DROP TRIGGER reject_counts")?
+    let before = db.load(path)?
+    assert s.q.stash[0].name == "Image-7.png" && s.q.jobs[0].known_parts == 1
+    assert before.stash[0].name == "Image-7.png" && before.jobs[0].known_parts == 1
+    s.scan_done(bus, db, mut vault, move reply)
+    assert s.q.jobs[0].known_parts == 2 && s.q.stash[0].known_parts == 2
+    let restored = Session.new(db.load(path)?, Decoder { bin: "", profile: "" })
+    restored.tick(bus, db, mut vault)?
+    assert restored.q.jobs[0].known_parts == 2 && restored.q.stash[0].name == "Relay.part2.rar"
+    assert restored.q.jobs[0].issue == WAIT_PARTS && restored.q.available_parts(0).len() == 1
+    assert restored.unpacking == 0 && bus.tools.len() == 0
 }

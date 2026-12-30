@@ -87,6 +87,7 @@ struct Queue {
     quota_probe: u64 = 0
     jobs: Vec<Job>
     stash: Vec<Saved> = Vec.new()
+    stash_changed: bool = true
     next_id: u64 = 1
     history: Map<str, u64> = Map.new()
     cards: Map<str, Card> = Map.new()

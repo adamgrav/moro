@@ -51,6 +51,8 @@ For direct files, count distinct archive numbers in the original import even whe
 
 An authoritative listing can mark a missing child unavailable. A timeout keeps the last good listing. A returning child is available but unchecked. A consumed bookmark cannot be recreated by a late success or failure. The [Stash transaction](../packages/desk/src/stash.blood) also retires an obsolete failure row when an authoritative response confirms removal.
 
+Downloads can proceed during a refresh. If an earlier volume has moved to Downloads, the same transaction updates that job’s confirmed count and the saved listings. A rollback leaves both sides untouched. Extraction of a direct multipart candidate waits while another file in that import is being checked. Stash edits re-evaluate the hold, including a canceled check. A restart rebuilds it from the stored pending extraction and outstanding checks. Once a missing part is confirmed, the normal missing-parts flow applies. No check can authorize a download of the remaining files.
+
 ## Check the changes
 
 Run in `nix develop` on Apple Silicon. The portable core also runs on Linux. See the [validation record](validation.md) for what the fixtures cannot prove.
@@ -59,6 +61,7 @@ Run in `nix develop` on Apple Silicon. The portable core also runs on Linux. See
 | --- | --- |
 | `just test-core` | Portable provider parsing and range decisions. |
 | `just test` | Native flows, real workers, [headers](../tests/error_headers.py), [connection paths](../tests/paths.py), [lookup deadlines](../tests/lookup_delay.py), [bulk checks](../tests/recheck_files.py) and [HTTP restart](../tests/web_restart.py). |
+| `just test-rar` | Encrypted and multipart archives, including the optional public RAR fixtures. |
 | `just test-sanitizers` | The instrumented adapter and worker fixtures under the address, undefined-behavior and thread sanitizers. |
 | `just test-key-refusal` and `just test-timeouts` | Recoverable paste drafts and the full inactivity timer. |
 | `just test-restarts 100` and `just endurance-posts 17 0 3` | Forced quits, archive work, protected posts, quota admission and collision handling. |

@@ -54,7 +54,11 @@ def verify(binary):
             response = []
             for key in calls[-1]:
                 observed[key] += 1
-                if key in refreshed and observed[key] >= 2:
+                if key == handles[6] and observed[key] == 4:
+                    response.append({"s": 111, "at": attr("Relay.part1.rar", bytes(range(16)))})
+                elif key == handles[7] and observed[key] == 5:
+                    response.append({"s": 111, "at": attr("Relay.part2.rar", bytes(range(16)))})
+                elif key in refreshed and observed[key] >= 2:
                     response.append(refreshed[key])
                 elif key == handles[2] and observed[key] == 4:
                     response.append(-9)
@@ -77,22 +81,24 @@ def verify(binary):
         thread.start()
         folder = Path(work)
         try:
-            for name, group in [("first", handles[:70]), ("second", handles[70:])]:
+            for name, group in [("first", handles[:70]), ("second", handles[70:]),
+                                ("moving", handles[6:9]), ("apart", handles[9:10])]:
                 (folder/name).write_text("\n".join(f"https://mega.nz/file/{key}#{sample.key}" for key in group))
             api = f"http://127.0.0.1:{server.server_port}"
             proc = subprocess.run([binary, api, work, "recheck-files"], capture_output=True, timeout=30)
             assert not proc.returncode, (proc, len(calls))
-            assert sum(calls, []) == handles * 3 + handles[2:4]
-            for file in folder.glob("direct.db*"):
+            assert sum(calls, []) == handles * 3 + handles[2:4] + handles[6:10] + handles[7:8]
+            for file in folder.glob("*.db*"):
                 assert sample.key.encode() not in file.read_bytes()
             assert not list(folder.glob(".moro-*"))
-            print("MEGA direct listings, HTTP requests on import and two checks", 4, len(calls) - 5)
-            assert list(map(len,calls)) == [32, 32, 6, 2] + [32, 32, 8] * 2 + [2], len(calls)
+            print("MEGA direct listings, HTTP requests on import and two checks", 4, len(calls) - 8)
+            assert list(map(len,calls)) == [32, 32, 6, 2] + [32, 32, 8] * 2 + [2, 3, 1, 1], len(calls)
         finally:
             server.shutdown()
             thread.join()
     print("Bulk recheck kept file IDs, rename, recovery and separate multipart sets through restart")
     print("Cross-request RAR and split families, stale names, duplicate numbers, rollback and extraction gate passed")
+    print("Moving a first volume, cancel, unrelated listing, cross-table rollback and relaunch passed")
 
 
 if __name__ == "__main__":

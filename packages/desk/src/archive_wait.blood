@@ -31,6 +31,7 @@ fn Session.schedule_archives(mut s: Session) {
         if s.passwords.contains(id) { let _ = answered.insert(id) }
     }
     s.pending.clear()
+    s.held_archives.clear()
     s.archive_wake = 0
     for j in s.q.jobs {
         if j.archive_wait() {
