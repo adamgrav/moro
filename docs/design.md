@@ -17,7 +17,7 @@ Both shortcuts, the paste editor and [Snahp](../packages/desk/src/snahp.blood) u
 
 [Lamina](https://github.com/adamgrav/lamina/tree/1837ec9bfee43d855d8722b9ebd314ee991e9604/packages/lamina) reads the selected content, links and challenge fields in a post. The app supplies the selectors and handles prompts, cookies and same-origin requests. There is no second parser on failure. Pages must fit within 4 MiB and decode as UTF-8. Malformed markup can produce different selections from a browser. See the [boundary checks](preview-06.md#the-next-cell).
 
-The [desktop manifest](../packages/desk/package.blood) pins the 0.1.1 candidate to an exact Git commit on the private `adamgrav/lamina` repository. [The lockfile](../package.lock) records its content hash. After `blood pkg fetch`, a build can use `BLOOD_OFFLINE=1`. When updating, change the revision, regenerate the lockfile, copy the package’s LICENSE, NOTICE.md and licenses directory to [resources/Lamina](../resources/Lamina), and check the version in `resources/NOTICE.txt`. Run `just test`, `just endurance-posts` and `just package`.
+The [desktop manifest](../packages/desk/package.blood) pins Lamina 0.1.1 to an exact Git commit in `adamgrav/lamina`. [The lockfile](../package.lock) records its content hash. After `blood pkg fetch`, a build can use `BLOOD_OFFLINE=1`. When updating, change the revision, regenerate the lockfile, copy the package’s LICENSE, NOTICE.md and licenses directory to [resources/Lamina](../resources/Lamina), and check the version in `resources/NOTICE.txt`. Run `just test`, `just endurance-posts` and `just package`.
 
 ## Outline and selection
 

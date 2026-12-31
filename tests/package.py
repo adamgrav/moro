@@ -1,4 +1,5 @@
 """Check a freshly unpacked app without opening a desktop or a real queue."""
+import os
 from pathlib import Path
 import plistlib
 import re
@@ -31,9 +32,21 @@ def check(app, flavor="standard"):
         assert expected and (resources / "Notices" / "Lamina" / name).read_bytes() == expected
     assert (resources / info["CFBundleIconFile"]).is_file()
     assert (resources / "extract.sb").read_bytes() == Path("resources/extract.sb").read_bytes()
-    for path in ["NOTICE.txt", "7-Zip/License.txt", "7-Zip/copying.txt", "7-Zip/unRarLicense.txt",
-                 "Blood/LICENSE", "Blood/THIRD-PARTY-NOTICES.md", "Blood/UNICODE-LICENSE.txt"]:
-        assert (resources / "Notices" / path).stat().st_size > 0
+    # Verify the original license texts after the signed ZIP round trip.
+    notices = resources / "Notices"
+    originals = {
+        "LICENSE": Path("LICENSE"),
+        "NOTICE.txt": Path("resources/NOTICE.txt"),
+    }
+    for folder, variable, names in [
+        ("7-Zip", "MORO_7Z_DOC", ("License.txt", "copying.txt", "unRarLicense.txt")),
+        ("Blood", "MORO_BLOOD_DIR", ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt")),
+    ]:
+        for name in names:
+            originals[f"{folder}/{name}"] = Path(os.environ[variable]) / name
+    for name, source in originals.items():
+        expected = source.read_bytes()
+        assert expected and (notices / name).read_bytes() == expected, name
     assert not any(p.is_symlink() or p.name.startswith(".") for p in app.rglob("*"))
     for binary in (main, decoder):
         output = subprocess.check_output(["/usr/bin/otool", "-L", binary], text=True)

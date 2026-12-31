@@ -1,3 +1,6 @@
+Moro's original code is MIT licensed by Countermatter. See LICENSE in
+this directory. Third-party components retain the terms listed below.
+
 Moro includes the 7-Zip standalone console program (7zz) by Igor Pavlov.
 The program runs separately. It is licensed under the GNU LGPL with the
 unRAR restriction and additional licences, see the 7-Zip subfolder.

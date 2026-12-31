@@ -44,6 +44,7 @@
                 pkgs.nixfmt
               ]
               ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                pkgs.gitMinimal
                 pkgs.clang
                 pkgs.lld
               ];

@@ -15,7 +15,7 @@ blood build desk.art.main --dev -o "$work/art"
 /usr/bin/plutil -lint resources/Info.plist
 cp resources/Info.plist "$app/Contents/"
 cp resources/extract.sb "$res/"
-cp resources/NOTICE.txt "$res/Notices/"
+cp LICENSE resources/NOTICE.txt "$res/Notices/"
 cp -R resources/Lamina "$res/Notices/"
 cp "$MORO_BLOOD_DIR/"{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$res/Notices/Blood/"
 cp "$MORO_7Z_DOC/"{License.txt,copying.txt,unRarLicense.txt} "$res/Notices/7-Zip/"

@@ -153,7 +153,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 ## Build
 
-The first build needs Git read access to the private `adamgrav/lamina` repository. Fetch the locked revision once before setting `BLOOD_OFFLINE=1`.
+The first build fetches [Lamina 0.1.1](https://github.com/adamgrav/lamina) from GitHub using Git. The [lockfile](package.lock) pins its exact revision and content hash. Run `blood pkg fetch` once with network access before setting `BLOOD_OFFLINE=1`. While Lamina is private, this step requires read access to its repository.
 
 Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and a RAR-capable 7-Zip. No package manager is required to run the built app.
 
@@ -204,3 +204,9 @@ open target/Moro.app
 Moro’s AppKit interface, queue, intake, transfer protocols, MEGA verification, archive handling and icon are written in Blood. The desktop app uses macOS SQLite for persistence and [Lamina](https://github.com/adamgrav/lamina/tree/1837ec9bfee43d855d8722b9ebd314ee991e9604/packages/lamina) for reading protected posts. Public MEGA downloads run without the MEGA SDK. Four C adapters cover libcurl, Keychain access, filesystem checks and a confined child process. Two Swift adapters expose Apple CryptoKit, network and power events, the continuous timer, local time, Finder Trash and local notifications. The only separate executable shipped is 7-Zip. See [the bundled notices](resources/NOTICE.txt) and [7-Zip’s licence](https://www.7-zip.org/license.txt).
 
 Moro encrypts saved links in both lists and removes the encrypted link from each completed row. Names, hostnames, destinations, progress and other queue metadata remain visible in the local database. Downloaded files are ordinary files on disk. Archive answers stay in memory unless you opt in to encrypted storage for a specific archive. Read the [design and data handling notes](docs/design.md) and [validation record](docs/validation.md) before trusting important transfers to this preview.
+
+## Contributing and license
+
+[Contributing](CONTRIBUTING.md) explains how to run the portable tests, work on the Mac app and report a problem without sharing download links.
+
+Moro’s original code is [MIT licensed](LICENSE) by Countermatter. [Third-party notices](resources/NOTICE.txt) cover Lamina, Blood and the separate 7-Zip executable. The app includes the license texts in `Contents/Resources/Notices`.
