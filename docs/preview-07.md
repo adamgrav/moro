@@ -69,6 +69,26 @@ A separate test added an event driver to the local worker test host. It ran the 
 
 At exit, the journal reported 49,991,611,707 HTTP bytes and 109,832,459 MEGA bytes. The web server required the exact validator on each request. The MEGA worker reread 11 overlapping bytes at each restart. No file was published early. This test left the physical Mac awake and used local services with synthetic network events.
 
+### Endurance checks stopped early
+
+The remaining tests were stopped by request on 31 December 2026 at 09:07 CET. Four queues on this revision finished 1,267 batches. Each completed batch verified the bytes of a generated MEGA file, an interrupted web download, a ZIP and the extracted contents. That accounts for **3,801 of the planned 6,912 transfers**. The batch checks included the expected provider wait, retry offset and absence of temporary files. The app recovered from **69 forced quits** within those batches.
+
+| Session | Through last verified batch | Files verified | Forced quits |
+| --- | ---: | ---: | ---: |
+| One continuous Lab window | 9 h 11 min | 939 | 0 |
+| Lab with restarts | 9 h 46 min | 954 | 24 |
+| Required local proxy | 9 h 46 min | 963 | 0 |
+| Primary unavailable, backup allowed | 9 h 46 min | 945 | 45 |
+
+The [mixed workload](../tests/endurance.py) used real local sockets and generated data. The required-proxy trial used the workers alone. The three window trials also resolved protected posts. The continuous window had 53 memory samples as the list grew. The median of its first six readings was 113.6 MiB resident and the last six had a median of 111.8 MiB. That is encouraging but does not rule out leaks. The interrupted tests did not reach the final database, receipt, routing and whole-directory verification.
+
+- **Stash** checked 270 links and began the first automatic six-hour refresh after 6 h 00 min 01 s. The visible link went first. Four simulated failures retried on their own schedules. There were 549 observations in 24 metadata requests before the stop. Two further six-hour cycles and the final database assertions are unverified.
+- **Long outages** reached the 114th scheduled five-minute wait in both queues with the same 852,009-byte partial retained. The test stopped before restoring those listeners. The shorter recovery tests passed. A separate earlier build completed 90 long waits and resumed twice after 28,002 seconds. Its result is excluded from the candidate counts.
+- **Long restart** stopped during the gap between launches. The rapid reopen in the preceding table passed twice, including from a fresh source export. The 12-hour reopen remains unverified.
+- **Earlier failure** on a preceding build involved a 40-second timeout in the ninth proxy batch. An investigation also found that repeated route notifications could grant retries without progress. That case has a fix and regression coverage. The original trace is insufficient to say what caused that one timeout.
+
+The new build continued producing verified batches during the router maintenance window. These local tests do not establish that a transfer traversed a restarted router or a VPN.
+
 ## Transfer measurements
 
 These are local observations on one Mac with Blood 0.0.28. Internet servers, routing and the amount of other work on the Mac will change the numbers. A MiB is 1,048,576 bytes. The app displays decimal MB/s.
