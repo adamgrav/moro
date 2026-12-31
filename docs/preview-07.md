@@ -21,7 +21,7 @@ These preferences apply to new file transfers, including MEGA tickets and storag
 
 The compiler and package changes were separated from the application work. The original source passed the same 119 portable tests on Blood 0.0.25 and 0.0.28. Both ran the nested Stash and queue benchmarks. The final candidate at `de519c0fbb6a` passed 120 portable tests and the native suite. These comparisons used the same saved-link reader revision. The compiler upgrade did not change Moro’s pinned Lamina source.
 
-The [build guide](../README.md#build) lists the prerequisites. Run the commands in `nix develop`. The fixtures use generated data, isolated application state and loopback origins. The RAR checks also use a verified cache of public test archives. No test in this record requires a personal share, account, proxy, Keychain password or existing download queue.
+The [build guide](../README.md#build) lists the prerequisites. Run the commands from the repository root. The fixtures use generated data, isolated application state and loopback origins. The RAR checks also use a verified cache of public test archives. No test in this record requires a personal share, account, proxy, Keychain password or existing download queue.
 
 ### Stash
 

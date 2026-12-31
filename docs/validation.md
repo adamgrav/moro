@@ -102,7 +102,6 @@ A 64 MiB sweep used 135 transfers across nine configurations and five network mo
 ¹ These two experiments limited the adapter buffer to 2 MiB per stream. Backpressure and other allocations still matter. In the 65 ms case the median peak resident sizes were 22.6, 26.1, 41.7 and 60.2 MiB respectively. Eight 2 MiB requests keep the aggregate adapter capacity at 16 MiB while limiting the cost of a single slow response. [Policy tests](../packages/moro/src/ranges_tests.blood) cover the cutoffs. The [integration test](../tests/mega.py) holds all eight sockets open, exercises a resumed transfer that changes window size and checks a quota response behind a stalled head.
 
 ```sh
-nix develop
 just native
 mkdir -p .work
 blood build desk.sample.main --release -o .work/sample
@@ -261,7 +260,6 @@ A single GET won on this sample. Parallel ranges still benefit connections with 
 The optional paired tests expect the macOS JDownloader installation layout with its bundled Java runtime. They copy program files into a fresh temporary directory for each session. [The harness](../tests/worker_bench.py) starts a separate headless JVM with a private home, one file, one chunk per file, clipboard monitoring off, no saved account and a new queue. [The sandbox](../tests/worker.sb) confines writes to the copy and restricts TCP connections to the test origin. The installed application and its live profile stay closed.
 
 ```sh
-nix develop
 just bench-workers /Applications/JDownloader2.app
 just bench-idle /Applications/JDownloader2.app
 just bench-window

@@ -153,12 +153,11 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 ## Build
 
-The first build fetches [Lamina 0.1.1](https://github.com/adamgrav/lamina) from GitHub using Git. The [lockfile](package.lock) pins its exact revision and content hash. Run `blood pkg fetch` once with network access before setting `BLOOD_OFFLINE=1`. While Lamina is private, this step requires read access to its repository.
+Use an Apple silicon Mac with Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. Run the following from the repository root after setting up the [build tools](#build-tools). The finished app runs without a package manager.
 
-Use an Apple silicon Mac with Nix flakes, Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. The flake pins [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and a RAR-capable 7-Zip. No package manager is required to run the built app.
+The first fetch uses Git to download [Lamina 0.1.1](https://github.com/adamgrav/lamina). The [lockfile](package.lock) pins its exact revision and content hash. While Lamina is private, this step requires read access to its repository. Fetch once before setting `BLOOD_OFFLINE=1`.
 
 ```sh
-nix develop
 blood pkg fetch
 just test
 just package
@@ -166,6 +165,20 @@ open target/Moro.app
 ```
 
 `just build` produces the ad hoc signed app. `just package` also creates `target/Moro-macOS-arm64.zip` and a SHA-256 file, unpacks the ZIP, verifies both signatures and tests the bundled extractor. These are local builds without Developer ID signing or notarization.
+
+### Build tools
+
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git, `just`, Python 3.12 or newer and a RAR-capable build of 7-Zip. For a manual setup, export these variables before building.
+
+| Variable | Value |
+| --- | --- |
+| `MORO_7Z` | Absolute path to the standalone `7zz` executable |
+| `MORO_7Z_DOC` | Directory containing that build’s `License.txt`, `copying.txt` and `unRarLicense.txt` |
+| `MORO_BLOOD_DIR` | Blood distribution directory containing `LICENSE`, `THIRD-PARTY-NOTICES.md` and `UNICODE-LICENSE.txt` |
+
+**Optional Nix setup.** The flake supplies the pinned tools and sets these paths. You still need Xcode. With direnv configured, review `.envrc` and run `direnv allow` once. Otherwise, enter `nix develop` once per shell.
+
+### Development commands
 
 | Command | Purpose |
 | --- | --- |

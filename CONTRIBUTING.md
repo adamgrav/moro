@@ -6,16 +6,17 @@ Use invented names, loopback servers and disposable files. Never post real share
 
 ## Portable checks
 
-The [core package](packages/moro) runs on Apple silicon macOS and x86-64 Linux. Install Nix with flakes enabled. Use Xcode on macOS and enable `nix-ld` on NixOS for the upstream compiler. Run from the repository root.
+The [core package](packages/moro) runs on Apple silicon macOS and x86-64 Linux. For these checks you need Blood 0.0.28, Git, Clang and `just`. The desktop packaging paths and 7-Zip are only needed for the app. See [Build tools](README.md#build-tools) for the optional direnv and Nix setup. On NixOS enable `nix-ld` for the upstream compiler.
+
+Run from the repository root.
 
 ```sh
-nix develop
 blood pkg fetch
 export BLOOD_OFFLINE=1 BLOOD_NO_VERDICT_CACHE=1
 just test-core
 ```
 
-The first fetch uses Git and the exact Lamina revision in [package.lock](package.lock). The first Nix invocation also downloads its own inputs. Keep the core deterministic. Put platform-specific work in [desk](packages/desk).
+The first fetch uses Git and the exact Lamina revision in [package.lock](package.lock). Keep the core deterministic. Put platform-specific work in [desk](packages/desk).
 
 ## Mac app
 

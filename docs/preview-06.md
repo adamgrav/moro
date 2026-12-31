@@ -458,7 +458,7 @@ Each of the three source snapshots passed the sanitizer, synthetic power and tim
 
 ## Repeat the checks
 
-Use the [pinned development shell](../README.md#build) in a graphical macOS session. Both earlier executables in the optional commands below must be **private test hosts** from 0.5. Build them in that earlier source tree with `just native`, then `blood build desk.rig.main --release -o .work/old-probe` and `blood build desk.smoke.main --release -o .work/old-smoke`. Keep them separate from the current checkout.
+Use the [build tools](../README.md#build-tools) in a graphical macOS session. Both earlier executables in the optional commands below must be **private test hosts** from 0.5. Build them in that earlier source tree with `just native`, then `blood build desk.rig.main --release -o .work/old-probe` and `blood build desk.smoke.main --release -o .work/old-smoke`. Keep them separate from the current checkout.
 
 ```sh
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_OFFLINE=1

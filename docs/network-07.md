@@ -95,7 +95,7 @@ A known gap in a multipart set also applies in immediate review. Choosing only s
 
 To repeat the changed-file case after `just test-outage`, run `python3 -Bu tests/outage.py .work/outage "$MORO_7Z" --replacement`. Both versions use the real retry intervals.
 
-Run in `nix develop` on Apple Silicon. The portable core also runs on Linux. See the [validation record](validation.md) for what the fixtures cannot prove.
+Run on Apple silicon after setting up the [build tools](../README.md#build-tools). The portable core also runs on Linux. See the [validation record](validation.md) for what the fixtures cannot prove.
 
 | Command | Coverage |
 | --- | --- |

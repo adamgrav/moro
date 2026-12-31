@@ -2,7 +2,7 @@
 
 Moro is a native macOS download manager. Read [the design](docs/design.md) and [validation record](docs/validation.md) before touching transfers or recovery.
 
-- Enter with `nix develop`. Use `blood guide` and the skill next to the pinned compiler. `just native` prepares the Apple CryptoKit adapter before direct desktop builds. The desktop recipes run it automatically.
+- Set up the [build tools](README.md#build-tools). Use `blood guide` and the skill next to the pinned compiler. `just native` prepares the Apple CryptoKit adapter before direct desktop builds. The desktop recipes run it automatically.
 - Use Blood for product logic. Keep `packages/moro` pure, deterministic and portable. Keep platform adapters narrowly scoped. Avoid compatibility layers.
 - Run `just test-core` in the inner loop. Run `just test` for desktop changes, `just test-rar` after archive changes, `just test-sanitizers` for native or concurrency changes and `just package` before delivering a local bundle. Use `just preview` to inspect native views in both appearances.
 - The portable tests and normal desktop suite use synthetic inputs, disposable files and loopback origins. Only the optional RAR fixture fetch contacts public source hosts. Keep real credentials and personal links out of logs, errors, tests, process arguments and commits.
