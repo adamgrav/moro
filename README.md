@@ -155,7 +155,7 @@ There is no browser extension, clipboard watcher, debrid service or background d
 
 Use an Apple silicon Mac with Xcode selected by `xcode-select` and a graphical login session for the AppKit tests. Run the following from the repository root after setting up the [build tools](#build-tools). The finished app runs without a package manager.
 
-The first fetch uses Git to download [Lamina 0.1.1](https://github.com/adamgrav/lamina). The [lockfile](package.lock) pins its exact revision and content hash. While Lamina is private, this step requires read access to its repository. Fetch once before setting `BLOOD_OFFLINE=1`.
+The first fetch uses Git to download [Lamina 0.1.1](https://github.com/adamgrav/lamina). The [lockfile](package.lock) pins its exact revision and content hash. No GitHub sign-in is required. Fetch once before setting `BLOOD_OFFLINE=1`.
 
 ```sh
 blood pkg fetch
